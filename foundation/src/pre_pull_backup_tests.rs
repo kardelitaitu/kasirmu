@@ -150,13 +150,22 @@ fn prune_protects_the_retained_copy_within_the_budget() {
 
 #[test]
 fn prune_of_a_missing_or_unreadable_parent_is_empty() {
-    assert!(prune_pre_pull_backups(Path::new("/"), 0, None).is_empty());
+    assert_eq!(
+        prune_pre_pull_backups(Path::new("/"), 0, None),
+        [] as [PathBuf; 0]
+    );
     let dir = Scratch::new("prune-missing");
     let nowhere = dir.path().join("no-such-dir").join("store.db");
-    assert!(prune_pre_pull_backups(&nowhere, 1, None).is_empty());
+    assert_eq!(
+        prune_pre_pull_backups(&nowhere, 1, None),
+        [] as [PathBuf; 0]
+    );
     // A parent that is a file cannot be listed either.
     let file_parent = dir.touch("not-a-dir").join("store.db");
-    assert!(prune_pre_pull_backups(&file_parent, 1, None).is_empty());
+    assert_eq!(
+        prune_pre_pull_backups(&file_parent, 1, None),
+        [] as [PathBuf; 0]
+    );
 }
 
 #[test]

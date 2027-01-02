@@ -116,7 +116,7 @@ fn an_empty_station_list_means_broadcast_mode() {
     let device = store(&conn)
         .register_kds_device(input("Expo", vec![]))
         .unwrap();
-    assert!(device.station_ids.is_empty());
+    assert_eq!(device.station_ids, [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -241,14 +241,16 @@ fn register_refuses_inexact_identities_and_writes_nothing() {
         ("restaurant_pos_id", |i| {
             i.restaurant_pos_id = "pos 1".into();
         }),
-        ("restaurant_pos_id", |i| i.restaurant_pos_id = String::new()),
+        ("restaurant_pos_id", |i| {
+            i.restaurant_pos_id = String::default();
+        }),
         ("station_ids", |i| {
             i.station_ids = vec![" station-grill".into()];
         }),
         ("station_ids", |i| {
             i.station_ids = vec!["station grill".into()];
         }),
-        ("station_ids", |i| i.station_ids = vec![String::new()]),
+        ("station_ids", |i| i.station_ids = vec![String::default()]),
     ];
     for (field, spoil) in cases {
         let mut bad = input("Grill", vec!["station-grill"]);

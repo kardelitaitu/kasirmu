@@ -141,7 +141,7 @@ async fn the_read_doors_issue_list_get_and_report_a_balance() {
         list_gift_cards_scoped(
             GiftCardFilter {
                 status: Some("active".into()),
-                ..Default::default()
+                ..GiftCardFilter::default()
             },
             token.clone(),
             state.clone(),

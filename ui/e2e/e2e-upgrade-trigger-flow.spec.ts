@@ -71,17 +71,17 @@ test.describe('E2E: Subscription Upgrade Trigger Flow', () => {
     //
     // WHY THIS RE-ENTERS THE SCREEN INSTEAD OF RE-CLICKING A FILTER CHIP.
     // The status/cashier/date filters run CLIENT-SIDE over the array that was
-    // already fetched (SalesHistoryScreen.tsx:528-586), and `load` is memoized on
-    // [sessionToken, l10n] only (the callback ends at :458) -- so a chip click
+    // already fetched (SalesHistoryScreen.tsx:2380-2415), and `load` is memoized on
+    // [sessionToken, l10n] only (the callback ends at :2310) -- so a chip click
     // re-derives `filteredSales` from memory and never refetches. `salesHistoryCapped`
-    // is set ONLY by `load` (SalesHistoryScreen.tsx:448). The previous form of this step
+    // is set ONLY by `load` (SalesHistoryScreen.tsx:2300). The previous form of this step
     // clicked a chip and waited for the teaser to vanish, which could not
     // happen: the mock still reported the cap because no request was made.
     // Leaving the sub-view and re-entering it remounts the screen, so
     // `load()` runs again against the uncapped mock. The exit is the Back button
     // below, NOT a key: this comment formerly claimed F6 toggles (it never did --
-    // `goToSubView` only opens, RetailPosScreen.tsx:496-499), then ESC (which does
-    // close the sub-view at :1854-1857 but also exits the workspace one level up).
+    // `goToSubView` only opens, RetailPosScreen.tsx:1638-1641), then ESC (which does
+    // close the sub-view at :227 but also exits the workspace one level up).
     // The button is the exit the UI offers; the assertions below are unchanged.
     await page.evaluate(() => {
       (window as unknown as { __MOCK_SALES_CAPPED?: boolean }).__MOCK_SALES_CAPPED = false;

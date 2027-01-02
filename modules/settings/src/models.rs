@@ -37,7 +37,7 @@ impl SettingItem {
         Self {
             key: key.into(),
             value: value.into(),
-            updated_at: String::new(),
+            updated_at: String::default(),
         }
     }
 }

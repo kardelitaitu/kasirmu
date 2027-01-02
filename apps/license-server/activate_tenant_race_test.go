@@ -82,7 +82,7 @@ func TestActivate_TenantCreateRaceWebhookKeyAdoptsWinner(t *testing.T) {
 
 	const email = "activate-race-webhook@example.com"
 	const key = "OZ-ACT-RACE-WH01"
-	seedLicenseKey(t, app, key, "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, key, "pro", "unused", futureTestExpiryRFC3339())
 	keyRec, err := app.FindFirstRecordByData("license_keys", "key", key)
 	if err != nil {
 		t.Fatalf("seeded key not found: %v", err)
@@ -143,7 +143,7 @@ func TestActivate_TenantCreateRaceManualKeyHitsExistingTenantGate(t *testing.T) 
 
 	const email = "activate-race-manual@example.com"
 	const key = "OZ-ACT-RACE-MAN1"
-	seedLicenseKey(t, app, key, "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, key, "pro", "unused", futureTestExpiryRFC3339())
 
 	race := &tenantCreateRaceApp{App: app, email: email}
 	rec := activateDirect(race, `{"key":"`+key+`","email":"`+email+`","machine_id":"actracemanmach1"}`)
@@ -205,7 +205,7 @@ func TestActivate_TenantSaveFailureWithoutWinnerStaysError(t *testing.T) {
 
 	const email = "activate-save-fault@example.com"
 	const key = "OZ-ACT-SAVEFLT01"
-	seedLicenseKey(t, app, key, "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, key, "pro", "unused", futureTestExpiryRFC3339())
 
 	rec := activateDirect(&tenantSaveFaultApp{App: app},
 		`{"key":"`+key+`","email":"`+email+`","machine_id":"actsavefltmach1"}`)

@@ -1602,10 +1602,10 @@ fn set_commit_failure_surfaces_and_preserves_the_prior_row() {
         matches!(err, SettingsError::Db(_)),
         "expected a storage error from the failed commit, got {err:?}"
     );
-    drop(repo);
+    drop(repo); // skipcq: RS-E1011 -- not a Copy type; early drop ends the borrow before the reader rolls back
 
     reader.execute_batch("ROLLBACK").unwrap();
-    drop(reader);
+    drop(reader); // skipcq: RS-E1011 -- rusqlite Connection is not Copy; early drop releases the SHARED lock
 
     let repo = SettingsRepository::new(&conn);
     assert_eq!(
@@ -1621,8 +1621,8 @@ fn set_commit_failure_surfaces_and_preserves_the_prior_row() {
         repo.get("store.name").unwrap().as_deref(),
         Some("Toko Baru")
     );
-    drop(repo);
-    drop(conn);
+    drop(repo); // skipcq: RS-E1011 -- not a Copy type; early drop ends the borrow before conn closes
+    drop(conn); // skipcq: RS-E1011 -- rusqlite Connection is not Copy; early drop closes it before removing the dir
     let _ = std::fs::remove_dir_all(&dir);
 }
 

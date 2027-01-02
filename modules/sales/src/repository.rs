@@ -291,12 +291,15 @@ impl<'a> SalesRepository<'a> {
     /// shape; canonical custom rails and the `split` marker
     /// (whose legs live in `payments`) stay legitimate.
     fn validate_sale_coherence(sale: &Sale) -> Result<(), SalesError> {
-        kasirmu_core::validate_sale_charges(sale).map_err(|e| match e {
-            kasirmu_core::CoreError::Validation { field, message } => {
-                SalesError::Validation { field, message }
-            }
-            other => SalesError::validation("sale", other.to_string()),
-        })?;
+        // The money/qty sign-and-ceiling class, shared with every other
+        // sale door rather than restated: coherence alone (parts agreeing
+        // with each other) let a negative total land verbatim.
+        // `validate_sale_money` is the non-positive-qty rule plus
+        // `validate_sale_charges` (sign, ceiling, discount range, tender
+        // and base-conversion coherence), so this door refuses exactly
+        // what the kasirmu-core settlement doors refuse.
+        foundation::sales::validate_sale_money(sale)
+            .map_err(|e| SalesError::validation(e.field, e.message))?;
         if let Some(method) = &sale.payment_method
             && (method.is_empty()
                 || method.chars().any(char::is_control)

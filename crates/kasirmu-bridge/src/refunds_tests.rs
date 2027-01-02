@@ -124,8 +124,8 @@ fn refund_nonexistent_sale_fails() {
 ///
 /// WHY IT MATTERS BEYOND "bad input". `total_spent_minor` is an increment on
 /// completion (sales_lifecycle.rs:56) and a CLAMPED subtraction on refund
-/// (db/refunds.rs:570 -> reverse_customer_spend_on_refund at :1025 -> the
-/// `MAX(total_spent_minor - ?1, 0)` floor at db/customers.rs:404), so refunding
+/// (db/refunds.rs:830 -> reverse_customer_spend_on_refund at :1313 -> the
+/// `MAX(total_spent_minor - ?1, 0)` floor at db/customers.rs:453), so refunding
 /// a sale that never completed reverses spend
 /// that was never accrued: the floor eats the reversal, and the later
 /// transition to completed then adds the FULL sale on top of a base that
@@ -364,7 +364,7 @@ fn process_refund_unchecked_happy_and_arithmetic_refusals() {
     )
     .expect("happy refund");
     assert_eq!(ok.total_minor, 350);
-    assert!(!ok.refund_id.is_empty());
+    assert_ne!(ok.refund_id, "");
     assert_eq!(
         Store::new(&conn)
             .list_refunds_for_sale("sale-1")
@@ -469,11 +469,11 @@ async fn refund_scoped_doors_process_list_lookup_and_gates() {
         .expect("list refunds");
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].total.minor_units, 700);
-    assert!(
+    assert_eq!(
         list_refunds_scoped(&ctx, &process_token, "ghost-sale")
             .await
-            .expect("list ghost")
-            .is_empty()
+            .expect("list ghost"),
+        []
     );
 
     let found = lookup_sale_by_receipt_barcode_scoped(&ctx, &process_token, "BC-SLICE10")

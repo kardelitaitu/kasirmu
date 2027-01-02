@@ -497,6 +497,15 @@ impl KasirpkArchive {
                 .by_index(i)
                 .map_err(|e| PluginError::Archive(e.to_string()))?;
 
+            // zip 9: `name()` is fallible — a name that is not valid
+            // UTF-8 refuses. Resolve it once, before the unix-type
+            // and directory checks below, so every refusal can name
+            // the entry; an unreadable name is refused by index,
+            // since the name itself cannot be shown honestly.
+            let raw_name = file.name().map_err(|e| {
+                PluginError::Archive(format!("entry {i} has an unreadable name ({e}) — rejected"))
+            })?;
+
             // A recorded unix file type must be a regular file or a
             // directory. A symlink (or fifo/device/socket) entry is
             // refused even though this extractor would write it as a
@@ -508,8 +517,7 @@ impl KasirpkArchive {
                 let file_type = mode & 0o170000;
                 if file_type != 0 && file_type != 0o100000 && file_type != 0o040000 {
                     return Err(PluginError::Archive(format!(
-                        "entry '{}' has a non-regular unix file type — rejected",
-                        file.name()
+                        "entry '{raw_name}' has a non-regular unix file type — rejected"
                     )));
                 }
             }
@@ -521,13 +529,13 @@ impl KasirpkArchive {
             // an archive validate here while another extractor
             // creates the directory it names.
             if file.is_dir() {
-                sanitise_entry_name(file.name().strip_suffix('/').unwrap_or(file.name()))?;
+                sanitise_entry_name(raw_name.strip_suffix('/').unwrap_or(&raw_name))?;
                 continue;
             }
 
             // Reject traversal / absolute / drive-prefixed entry names at parse
             // time so a malicious archive fails closed (PLG-01).
-            let name = sanitise_entry_name(file.name())?;
+            let name = sanitise_entry_name(&raw_name)?;
 
             // Ambiguous identity is refused, not resolved per door: a
             // second entry whose normalised name repeats an earlier one
@@ -658,7 +666,18 @@ impl KasirpkArchive {
             let mut data = Vec::new();
             file.take(MAX_ENTRY_UNCOMPRESSED_SIZE + 1)
                 .read_to_end(&mut data)
-                .map_err(|e| PluginError::Archive(e.to_string()))?;
+                .map_err(|e| {
+                    // zip 9 refuses a stream expanding past its declared
+                    // size during the read itself; surface that as the
+                    // same named cap refusal the post-read check gives.
+                    if e.to_string().contains("larger than its declared") {
+                        PluginError::Archive(format!(
+                            "entry {name} exceeds maximum uncompressed size ({MAX_ENTRY_UNCOMPRESSED_SIZE} bytes)"
+                        ))
+                    } else {
+                        PluginError::Archive(e.to_string())
+                    }
+                })?;
             if data.len() as u64 > MAX_ENTRY_UNCOMPRESSED_SIZE {
                 return Err(PluginError::Archive(format!(
                     "entry '{name}' exceeds maximum uncompressed size ({MAX_ENTRY_UNCOMPRESSED_SIZE} bytes)"

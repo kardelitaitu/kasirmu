@@ -15,6 +15,94 @@ interface DebtRemindersCardProps {
   currency: string;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function deriveDebtSummary(
+  receivables: Receivable[],
+  payables: PayableDto[],
+  storeTz: string | null,
+) {
+  // Both bounds used to be read from `new Date().toISOString().slice(0, 10)` — the UTC
+  // day. ui/src/hooks/useStoreTimezone.ts:11-17 documents that defect: for a store that
+  // has crossed midnight the window ends YESTERDAY and a bill due on the third day is
+  // never counted; for a store behind UTC it starts tomorrow, so a bill due TODAY is in
+  // neither the overdue nor the due-soon set. Anchor to the store's day instead, the
+  // same way the analytics tiles do. `isoDaysAgo` takes a signed offset: -3 is ahead.
+  const todayStr = isoToday(storeTz);
+  const threeDaysFromNow = isoDaysAgo(-3, storeTz);
+
+  const activeRecs = receivables.filter((r) => r.status === 'open' || r.status === 'partial');
+  const recOverdue = activeRecs.filter((r) => r.isOverdue);
+  const recDueSoon = activeRecs.filter(
+    (r) => !r.isOverdue && r.dueDate && r.dueDate >= todayStr && r.dueDate <= threeDaysFromNow,
+  );
+  // One outstanding total per currency. Each receivable carries its own balance
+  // currency, so a single `reduce` stamped with the workspace code reported a sum
+  // of rupiah and dollars as if it were rupiah.
+  const recTotals = sumRowsByCurrency(
+    activeRecs.map((r) => ({ total_minor: r.balance.minor_units, currency: r.balance.currency })),
+  );
+
+  const activePays = payables.filter((p) => p.status === 'open' || p.status === 'partial');
+  const payOverdue = activePays.filter((p) => p.isOverdue);
+  const payDueSoon = activePays.filter(
+    (p) => !p.isOverdue && p.dueDate && p.dueDate >= todayStr && p.dueDate <= threeDaysFromNow,
+  );
+  const payTotals = sumRowsByCurrency(
+    activePays.map((p) => ({ total_minor: p.balance.minor_units, currency: p.balance.currency })),
+  );
+
+  const isAllHealthy =
+    recOverdue.length === 0 &&
+    recDueSoon.length === 0 &&
+    payOverdue.length === 0 &&
+    payDueSoon.length === 0;
+
+  return { recOverdue, recDueSoon, recTotals, payOverdue, payDueSoon, payTotals, isAllHealthy };
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function DebtBadges({
+  overdueCount,
+  dueSoonCount,
+  failed,
+  failedId,
+  failedText,
+}: {
+  overdueCount: number;
+  dueSoonCount: number;
+  failed: boolean;
+  failedId: string;
+  failedText: string;
+}) {
+  return (
+    <div className="dashboard-debt-badges">
+      {overdueCount > 0 && (
+        <span className="dashboard-debt-badge dashboard-debt-badge--danger">
+          <Localized id="dashboard-overdue-count" vars={{ count: overdueCount }}>
+            <span>{overdueCount} overdue</span>
+          </Localized>
+        </span>
+      )}
+      {dueSoonCount > 0 && (
+        <span className="dashboard-debt-badge dashboard-debt-badge--warning">
+          <Localized id="dashboard-due-soon-count" vars={{ count: dueSoonCount }}>
+            <span>{dueSoonCount} due soon</span>
+          </Localized>
+        </span>
+      )}
+      {failed ? (
+        <span className="dashboard-debt-badge dashboard-debt-badge--warning" role="alert">
+          <Localized id={failedId}>{failedText}</Localized>
+        </span>
+      ) : overdueCount === 0 && dueSoonCount === 0 ? (
+        <span className="dashboard-debt-badge dashboard-debt-badge--ok">
+          <Localized id="dashboard-debt-panel-ok">Up to date</Localized>
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 /**
  * Debt & Credit Reminders card for Dashboard — surfaces overdue and due-soon
  * customer kasbon (AR) and vendor bills (AP) with one-click navigation.
@@ -104,35 +192,15 @@ export function DebtRemindersCard({ sessionToken, currency }: DebtRemindersCardP
   // never counted; for a store behind UTC it starts tomorrow, so a bill due TODAY is in
   // neither the overdue nor the due-soon set. Anchor to the store's day instead, the
   // same way the analytics tiles do. `isoDaysAgo` takes a signed offset: -3 is ahead.
-  const todayStr = isoToday(storeTz);
-  const threeDaysFromNow = isoDaysAgo(-3, storeTz);
-
-  const activeRecs = receivables.filter((r) => r.status === 'open' || r.status === 'partial');
-  const recOverdue = activeRecs.filter((r) => r.isOverdue);
-  const recDueSoon = activeRecs.filter(
-    (r) => !r.isOverdue && r.dueDate && r.dueDate >= todayStr && r.dueDate <= threeDaysFromNow,
-  );
-  // One outstanding total per currency. Each receivable carries its own balance
-  // currency, so a single `reduce` stamped with the workspace code reported a sum
-  // of rupiah and dollars as if it were rupiah.
-  const recTotals = sumRowsByCurrency(
-    activeRecs.map((r) => ({ total_minor: r.balance.minor_units, currency: r.balance.currency })),
-  );
-
-  const activePays = payables.filter((p) => p.status === 'open' || p.status === 'partial');
-  const payOverdue = activePays.filter((p) => p.isOverdue);
-  const payDueSoon = activePays.filter(
-    (p) => !p.isOverdue && p.dueDate && p.dueDate >= todayStr && p.dueDate <= threeDaysFromNow,
-  );
-  const payTotals = sumRowsByCurrency(
-    activePays.map((p) => ({ total_minor: p.balance.minor_units, currency: p.balance.currency })),
-  );
-
-  const isAllHealthy =
-    recOverdue.length === 0 &&
-    recDueSoon.length === 0 &&
-    payOverdue.length === 0 &&
-    payDueSoon.length === 0;
+  const {
+    recOverdue,
+    recDueSoon,
+    recTotals,
+    payOverdue,
+    payDueSoon,
+    payTotals,
+    isAllHealthy,
+  } = deriveDebtSummary(receivables, payables, storeTz);
 
   const fmt = (minor: number) => formatMoney({ minor_units: minor, currency });
   // Aging rows and buckets carry their OWN currency (AR-AGING-MIXED-CURRENCY-01),
@@ -296,35 +364,15 @@ export function DebtRemindersCard({ sessionToken, currency }: DebtRemindersCardP
             </Localized>
           </div>
 
-          <div className="dashboard-debt-badges">
-            {recOverdue.length > 0 && (
-              <span className="dashboard-debt-badge dashboard-debt-badge--danger">
-                <Localized id="dashboard-overdue-count" vars={{ count: recOverdue.length }}>
-                  <span>{recOverdue.length} overdue</span>
-                </Localized>
-              </span>
-            )}
-            {recDueSoon.length > 0 && (
-              <span className="dashboard-debt-badge dashboard-debt-badge--warning">
-                <Localized id="dashboard-due-soon-count" vars={{ count: recDueSoon.length }}>
-                  <span>{recDueSoon.length} due soon</span>
-                </Localized>
-              </span>
-            )}
-            {recsFailed ? (
-              // "Up to date" is an affirmative claim about the merchant's debtors. It was
-              // reachable from a receivables read that never answered.
-              <span className="dashboard-debt-badge dashboard-debt-badge--warning" role="alert">
-                <Localized id="dashboard-debt-receivables-failed">
-                  Could not load receivables
-                </Localized>
-              </span>
-            ) : recOverdue.length === 0 && recDueSoon.length === 0 ? (
-              <span className="dashboard-debt-badge dashboard-debt-badge--ok">
-                <Localized id="dashboard-debt-panel-ok">Up to date</Localized>
-              </span>
-            ) : null}
-          </div>
+          {/* "Up to date" is an affirmative claim about the merchant's debtors. It was
+              reachable from a receivables read that never answered. */}
+          <DebtBadges
+            overdueCount={recOverdue.length}
+            dueSoonCount={recDueSoon.length}
+            failed={recsFailed}
+            failedId="dashboard-debt-receivables-failed"
+            failedText="Could not load receivables"
+          />
 
           <div className="dashboard-debt-actions">
             <button
@@ -377,33 +425,13 @@ export function DebtRemindersCard({ sessionToken, currency }: DebtRemindersCardP
                 </Localized>
               </div>
 
-                <div className="dashboard-debt-badges">
-                  {payOverdue.length > 0 && (
-                    <span className="dashboard-debt-badge dashboard-debt-badge--danger">
-                      <Localized id="dashboard-overdue-count" vars={{ count: payOverdue.length }}>
-                        <span>{payOverdue.length} overdue</span>
-                      </Localized>
-                    </span>
-                  )}
-                  {payDueSoon.length > 0 && (
-                    <span className="dashboard-debt-badge dashboard-debt-badge--warning">
-                      <Localized id="dashboard-due-soon-count" vars={{ count: payDueSoon.length }}>
-                        <span>{payDueSoon.length} due soon</span>
-                      </Localized>
-                    </span>
-                  )}
-                  {paysFailed ? (
-                    <span className="dashboard-debt-badge dashboard-debt-badge--warning" role="alert">
-                      <Localized id="dashboard-debt-payables-failed">
-                        Could not load payables
-                      </Localized>
-                    </span>
-                  ) : payOverdue.length === 0 && payDueSoon.length === 0 ? (
-                    <span className="dashboard-debt-badge dashboard-debt-badge--ok">
-                      <Localized id="dashboard-debt-panel-ok">Up to date</Localized>
-                    </span>
-                  ) : null}
-                </div>
+                <DebtBadges
+                  overdueCount={payOverdue.length}
+                  dueSoonCount={payDueSoon.length}
+                  failed={paysFailed}
+                  failedId="dashboard-debt-payables-failed"
+                  failedText="Could not load payables"
+                />
               </>
             ) : (
               // No payables read ran on this shell, so there is no figure and no badge

@@ -96,7 +96,7 @@ async fn empty_config_registers_nothing_and_is_not_an_error() {
     let report = apply_config(&reg, &HardwareConfig::empty()).await;
     assert!(report.ok());
     assert_eq!(report.registered_count(), 0);
-    assert!(reg.printer_ids().await.is_empty());
+    assert_eq!(reg.printer_ids().await, [] as [std::string::String; 0]);
 }
 
 #[tokio::test]
@@ -222,7 +222,7 @@ async fn one_unusable_entry_does_not_stop_the_rest() {
         terminals: vec![TerminalConfig {
             id: "edc".into(),
             connection: TerminalConnection::Wired {
-                port: String::new(), // unusable
+                port: String::default(), // unusable
                 baud: 9600,
             },
             info: info("x"),
@@ -273,7 +273,7 @@ async fn blank_port_entries_are_skipped_not_registered() {
         terminals: vec![TerminalConfig {
             id: "edc".into(),
             connection: TerminalConnection::Wired {
-                port: String::new(),
+                port: String::default(),
                 baud: 9600,
             },
             info: info("x"),
@@ -483,8 +483,11 @@ fn an_unconfigured_device_claims_no_port() {
         autodetect_scanners: true,
         ..HardwareConfig::empty()
     };
-    assert!(claimed_ports(&cfg).is_empty());
-    assert!(claimed_ports(&HardwareConfig::empty()).is_empty());
+    assert_eq!(claimed_ports(&cfg), [] as [std::string::String; 0]);
+    assert_eq!(
+        claimed_ports(&HardwareConfig::empty()),
+        [] as [std::string::String; 0]
+    );
 }
 
 #[tokio::test]
@@ -518,8 +521,8 @@ async fn autodetect_binds_scanners_and_reports_exactly_those() {
         report.rejected
     );
     assert_eq!(report.registered, reg.scanner_ids().await);
-    assert!(reg.printer_ids().await.is_empty());
-    assert!(reg.drawer_ids().await.is_empty());
+    assert_eq!(reg.printer_ids().await, [] as [std::string::String; 0]);
+    assert_eq!(reg.drawer_ids().await, [] as [std::string::String; 0]);
 }
 
 #[tokio::test]
@@ -559,7 +562,7 @@ async fn loopback_terminal_registers_and_does_not_claim_ports() {
     let report = apply_config(&reg, &cfg).await;
     assert!(report.registered.contains(&"terminal:term-sim".to_string()));
     assert!(reg.terminal("term-sim").await.is_some());
-    assert!(claimed_ports(&cfg).is_empty());
+    assert_eq!(claimed_ports(&cfg), [] as [std::string::String; 0]);
 }
 
 #[allow(dead_code)]
@@ -588,8 +591,8 @@ async fn blank_printer_ids_are_skipped_not_registered() {
     let report = apply_config(&reg, &cfg).await;
     assert_eq!(report.registered_count(), 0, "{report}");
     assert_eq!(report.skipped.len(), 2, "{report}");
-    assert!(reg.printer_ids().await.is_empty());
-    assert!(reg.drawer_ids().await.is_empty());
+    assert_eq!(reg.printer_ids().await, [] as [std::string::String; 0]);
+    assert_eq!(reg.drawer_ids().await, [] as [std::string::String; 0]);
 }
 
 #[tokio::test]
@@ -666,7 +669,7 @@ async fn directly_constructed_blank_connections_are_skipped() {
             printer(
                 "bt",
                 Connection::Bluetooth {
-                    port: String::new(),
+                    port: String::default(),
                 },
             ),
             printer(
@@ -681,8 +684,8 @@ async fn directly_constructed_blank_connections_are_skipped() {
     let report = apply_config(&reg, &cfg).await;
     assert_eq!(report.registered_count(), 0, "{report}");
     assert_eq!(report.skipped.len(), 3, "{report}");
-    assert!(reg.printer_ids().await.is_empty());
-    assert!(reg.drawer_ids().await.is_empty());
+    assert_eq!(reg.printer_ids().await, [] as [std::string::String; 0]);
+    assert_eq!(reg.drawer_ids().await, [] as [std::string::String; 0]);
 }
 
 #[tokio::test]
@@ -696,7 +699,7 @@ async fn blank_display_drawer_and_terminal_ids_are_skipped() {
             info: info("pole"),
         }],
         drawers: vec![DrawerConfig {
-            id: String::new(),
+            id: String::default(),
             port: "COM4".into(),
             baud: 9600,
             info: info("till"),
@@ -714,9 +717,9 @@ async fn blank_display_drawer_and_terminal_ids_are_skipped() {
     let report = apply_config(&reg, &cfg).await;
     assert_eq!(report.registered_count(), 0, "{report}");
     assert_eq!(report.skipped.len(), 3, "{report}");
-    assert!(reg.display_ids().await.is_empty());
-    assert!(reg.drawer_ids().await.is_empty());
-    assert!(reg.terminal_ids().await.is_empty());
+    assert_eq!(reg.display_ids().await, [] as [std::string::String; 0]);
+    assert_eq!(reg.drawer_ids().await, [] as [std::string::String; 0]);
+    assert_eq!(reg.terminal_ids().await, [] as [std::string::String; 0]);
 }
 
 #[tokio::test]
@@ -931,7 +934,7 @@ fn terminal_connection_normalized_trims_and_refuses_blank() {
     );
     assert_eq!(
         normalized_terminal_connection(&TerminalConnection::Loopback {
-            address: String::new(),
+            address: String::default(),
         }),
         None
     );
@@ -1055,7 +1058,7 @@ fn report_ok_is_false_when_anything_was_rejected() {
 async fn wireless_terminal_with_blank_target_is_skipped_not_registered() {
     for target in [
         crate::drivers::edc::WirelessTarget::Bluetooth("  ".into()),
-        crate::drivers::edc::WirelessTarget::Network(String::new()),
+        crate::drivers::edc::WirelessTarget::Network(String::default()),
     ] {
         assert_eq!(
             normalized_terminal_connection(&TerminalConnection::Wireless { target }),
@@ -1094,7 +1097,7 @@ async fn skipped_report_keys_name_the_category() {
         }],
         drawers: vec![DrawerConfig {
             id: "till".into(),
-            port: String::new(),
+            port: String::default(),
             baud: 9600,
             info: info("till"),
         }],

@@ -1744,7 +1744,7 @@ fn register_kds_device_and_retrieve() {
         station_ids: vec!["station-grill".into(), "station-bar".into()],
     };
     let device = s.register_kds_device(input).unwrap();
-    assert!(!device.id.is_empty());
+    assert_ne!(device.id, "");
     assert_eq!(device.name, "Expo Screen");
     assert_eq!(device.restaurant_pos_id, "resto-1");
     assert_eq!(device.station_ids, vec!["station-grill", "station-bar"]);
@@ -2131,7 +2131,7 @@ fn get_devices_filtered_by_restaurant_pos() {
     let resto2_devices = s.list_kds_devices_for_restaurant("resto-2").unwrap();
     assert_eq!(resto2_devices.len(), 1);
     let empty = s.list_kds_devices_for_restaurant("resto-99").unwrap();
-    assert!(empty.is_empty());
+    assert_eq!(empty, []);
 }
 
 #[test]
@@ -4162,7 +4162,7 @@ fn ingest_kds_order_refuses_blank_padded_or_control_identities() {
         (
             "blank sale id",
             "sale_id",
-            Box::new(|o, _, _| o.sale_id = String::new()),
+            Box::new(|o, _, _| o.sale_id = String::default()),
         ),
         (
             "padded sale id",
@@ -4197,7 +4197,7 @@ fn ingest_kds_order_refuses_blank_padded_or_control_identities() {
         (
             "blank line id",
             "kds_line_id",
-            Box::new(|_, l, _| l.id = String::new()),
+            Box::new(|_, l, _| l.id = String::default()),
         ),
         (
             "padded line order id",
@@ -4222,7 +4222,7 @@ fn ingest_kds_order_refuses_blank_padded_or_control_identities() {
         (
             "blank target",
             "target_instance_id",
-            Box::new(|_, _, t| t[0] = String::new()),
+            Box::new(|_, _, t| t[0] = String::default()),
         ),
         (
             "padded target",

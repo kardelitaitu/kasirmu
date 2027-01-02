@@ -38,7 +38,7 @@ func TestSubscriptionTimesAbsurdBillingPeriodEndFallsBack(t *testing.T) {
 	for _, ends := range []time.Time{
 		now.AddDate(10, 0, 2),
 		now.AddDate(100, 0, 0),
-		time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC),
+		time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC), // fixed-date: absurd provider period-end input the ten-year bound must reject, never a validity window
 	} {
 		starts, exp := subscriptionTimes(mk(start, ends), "pro")
 		if got := parse(starts); !got.Equal(start.Truncate(time.Second)) {

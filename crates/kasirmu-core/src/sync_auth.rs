@@ -362,13 +362,37 @@ pub async fn mint_token(server_url: &str, client_credentials: Option<(&str, &str
 /// P2); servers configured with `OZ_ADMIN_KEY` reject minting without it.
 #[cfg(feature = "sync-http")]
 pub async fn request_token(url: &str, admin_key: Option<&str>) -> TokenResult {
-    let token_url = format!("{}/api/v1/tokens", url.trim_end_matches('/'));
     // Operator sync credential, explicit legacy opt-in (ADR-87 D9
     // Stage A): scopeless minting now defaults to the dashboard
     // preset, which cannot push images, publish topology, or sync
     // memos on this unpaired fallback. The paired path above uses
     // client credentials and binds the terminal preset server-side.
-    let body = serde_json::json!({"label": "pos-terminal", "full_access": true});
+    request_token_with_legacy_opt_in(url, admin_key, true).await
+}
+
+/// Demoted fallback mint: a paired terminal whose stored credential
+/// could not be decrypted (or is half-present) must not widen into
+/// the legacy full-access grant -- an integrity failure choosing a
+/// stronger auth path is exactly the demotion hazard. Label-only
+/// body, so the server binds its scopeless dashboard preset; no
+/// client credentials and no full_access are presented.
+#[cfg(feature = "sync-http")]
+pub async fn request_token_demoted_fallback(url: &str, admin_key: Option<&str>) -> TokenResult {
+    request_token_with_legacy_opt_in(url, admin_key, false).await
+}
+
+#[cfg(feature = "sync-http")]
+async fn request_token_with_legacy_opt_in(
+    url: &str,
+    admin_key: Option<&str>,
+    legacy_opt_in: bool,
+) -> TokenResult {
+    let token_url = format!("{}/api/v1/tokens", url.trim_end_matches('/'));
+    let body = if legacy_opt_in {
+        serde_json::json!({"label": "pos-terminal", "full_access": true})
+    } else {
+        serde_json::json!({"label": "pos-terminal"})
+    };
 
     let client = match hardened_http_client_builder(std::time::Duration::from_secs(15)).build() {
         Ok(c) => c,
@@ -460,6 +484,17 @@ pub async fn request_token(url: &str, admin_key: Option<&str>) -> TokenResult {
 /// Stub when sync-http is disabled.
 #[cfg(not(feature = "sync-http"))]
 pub async fn request_token(_url: &str, _admin_key: Option<&str>) -> TokenResult {
+    TokenResult {
+        ok: false,
+        token: None,
+        status: "sync-http feature is disabled".into(),
+        expires_at: None,
+    }
+}
+
+/// Stub when sync-http is disabled.
+#[cfg(not(feature = "sync-http"))]
+pub async fn request_token_demoted_fallback(_url: &str, _admin_key: Option<&str>) -> TokenResult {
     TokenResult {
         ok: false,
         token: None,

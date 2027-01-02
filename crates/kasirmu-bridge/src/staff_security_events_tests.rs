@@ -70,7 +70,7 @@ fn profile() -> ProfileArgs {
         monthly_take_home_minor: Some(5_000_000),
         emergency_contact_name: Some("Bob".into()),
         emergency_contact_phone: Some("+14155550987".into()),
-        ..Default::default()
+        ..ProfileArgs::default()
     }
 }
 
@@ -432,5 +432,5 @@ async fn a_denied_update_records_no_security_event() {
         matches!(denied, Err(BridgeError::PermissionDenied(_))),
         "{denied:?}"
     );
-    assert!(audit_rows(&bridge).await.is_empty());
+    assert_eq!(audit_rows(&bridge).await, []);
 }

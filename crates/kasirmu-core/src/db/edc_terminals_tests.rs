@@ -51,8 +51,8 @@ fn create_returns_the_stored_row() {
         created.is_active,
         "a new terminal is active unless told otherwise"
     );
-    assert!(!created.created_at.is_empty());
-    assert!(!created.updated_at.is_empty());
+    assert_ne!(created.created_at, "");
+    assert_ne!(created.updated_at, "");
 }
 
 #[test]
@@ -117,7 +117,7 @@ fn create_rejects_a_blank_or_whitespace_name() {
             "{name:?} must not be a terminal name"
         );
     }
-    assert!(store.list_edc_terminals().expect("list").is_empty());
+    assert_eq!(store.list_edc_terminals().expect("list"), []);
 }
 
 #[test]
@@ -258,7 +258,7 @@ fn a_blank_vendor_and_model_become_none_not_empty_strings() {
     let store = Store::new(&conn);
     let mut row = input();
     row.vendor = Some("   ".into());
-    row.model = Some(String::new());
+    row.model = Some(String::default());
     let created = store.create_edc_terminal(&row).expect("create");
     assert_eq!(created.vendor, None);
     assert_eq!(created.model, None);
@@ -377,12 +377,7 @@ fn update_can_deactivate_a_terminal() {
     store
         .update_edc_terminal(&created.id, &off)
         .expect("update");
-    assert!(
-        store
-            .list_active_edc_terminals()
-            .expect("active")
-            .is_empty()
-    );
+    assert_eq!(store.list_active_edc_terminals().expect("active"), []);
     assert_eq!(store.list_edc_terminals().expect("all").len(), 1);
 }
 
@@ -394,7 +389,7 @@ fn delete_removes_the_row() {
     let store = Store::new(&conn);
     let created = store.create_edc_terminal(&input()).expect("create");
     store.delete_edc_terminal(&created.id).expect("delete");
-    assert!(store.list_edc_terminals().expect("list").is_empty());
+    assert_eq!(store.list_edc_terminals().expect("list"), []);
 }
 
 #[test]
@@ -456,7 +451,7 @@ fn each_rejection_names_the_field_the_form_should_highlight() {
         match err {
             CoreError::Validation { field, message } => {
                 assert_eq!(field, expected_field, "wrong field blamed: {message}");
-                assert!(!message.is_empty());
+                assert_ne!(message, "");
             }
             other => panic!("expected Validation, got {other:?}"),
         }
@@ -596,7 +591,7 @@ fn update_edc_refuses_inexact_id_and_control_text_and_keeps_the_row() {
     for bad_id in [
         format!(" {} ", created.id),
         "edc\u{7}1".into(),
-        String::new(),
+        String::default(),
         "   ".into(),
     ] {
         let err = store.update_edc_terminal(&bad_id, &valid).unwrap_err();
@@ -671,7 +666,7 @@ fn update_edc_refuses_inexact_id_and_control_text_and_keeps_the_row() {
     // Blank optional vendor/model still become None, not a refusal.
     let mut blank = valid;
     blank.vendor = Some("   ".into());
-    blank.model = Some(String::new());
+    blank.model = Some(String::default());
     let updated = store
         .update_edc_terminal(&created.id, &blank)
         .expect("blank optionals");

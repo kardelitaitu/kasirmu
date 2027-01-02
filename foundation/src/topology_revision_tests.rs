@@ -214,8 +214,8 @@ fn pin_result_graph_and_retention_constant() {
         2,
         "org-1".into(),
         "actor-1".into(),
-        String::new(),
-        String::new(),
+        String::default(),
+        String::default(),
         None,
     );
     assert!(row.0.is_none());

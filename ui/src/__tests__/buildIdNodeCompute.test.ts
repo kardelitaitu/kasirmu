@@ -22,8 +22,9 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 // with no outDir, `tsc -b` wrote `src/build-id.node.js` beside the .ts and a
 // specifier of `@/build-id.node` resolved to that compiled JS, so this suite
 // exercised STALE code while the .ts sat at 0/15 coverage (measured 2026-12-27).
-// If this file ever reports 0% again, look for a stray sibling `.js` emit from
-// an old build before suspecting the test.
+// The import below also names the `.ts` source explicitly, so even a stray
+// sibling `.js` emit from an old build cannot shadow it. If this file ever
+// reports 0% again, suspect that specifier before suspecting the test.
 
 
 const execFileSync = vi.hoisted(() => vi.fn());
@@ -32,7 +33,7 @@ const execFileSync = vi.hoisted(() => vi.fn());
 // `import { execFileSync }` through the module's default namespace too.
 vi.mock('node:child_process', () => ({ execFileSync, default: { execFileSync } }));
 
-import { computeBuildId, buildIdDefine } from '@/build-id.node';
+import { computeBuildId, buildIdDefine } from '@/build-id.node.ts';
 
 describe('build id from git', () => {
   beforeEach(() => { execFileSync.mockReset(); });
@@ -82,6 +83,6 @@ describe('build id from git', () => {
     const define = buildIdDefine();
     expect(Object.keys(define)).toEqual(['__BUILD_ID__']);
     // The payload is a JSON string literal, because vite substitutes it into source.
-    expect(JSON.parse(define['__BUILD_ID__']!)).toBe('def5678');
+    expect(JSON.parse(define.__BUILD_ID__)).toBe('def5678');
   });
 });

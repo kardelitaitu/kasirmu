@@ -21,6 +21,60 @@ export interface AddProductModalProps {
   canEditCost?: boolean;
 }
 
+interface NewProductFields {
+  sku: string;
+  name: string;
+  category: string;
+  categories: CategoryDto[];
+  priceValue: number | null;
+  costValue: number | null;
+  currency: string;
+  stockQty: number | '';
+  lowThreshold: number | '';
+  highThreshold: number | '';
+  canEditCost: boolean;
+  brand: string;
+  rackLocation: string;
+  notes: string;
+  unit: string;
+  isActive: boolean;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function buildNewProduct(fields: NewProductFields): ProductDto {
+  const {
+    sku, name, category, categories, priceValue, costValue, currency,
+    stockQty, lowThreshold, highThreshold, canEditCost, brand,
+    rackLocation, notes, unit, isActive,
+  } = fields;
+  return {
+    sku: sku.trim().toUpperCase(),
+    name: name.trim(),
+    category: category || categories[0]?.name || 'General',
+    price: {
+      minor_units: priceValue ?? 0,
+      currency,
+    },
+    barcode: null,
+    in_stock: (stockQty === '' ? 0 : Math.max(0, stockQty)) > 0,
+    stock_qty: Math.max(0, stockQty === '' ? 0 : stockQty),
+    tax_rate_ids: [],
+    created_at: new Date().toISOString(),
+    price_updated_at: new Date().toISOString(),
+    product_type: 'retail',
+    low_stock_threshold: Math.max(0, lowThreshold === '' ? 0 : lowThreshold),
+    high_stock_threshold: Math.max(0, highThreshold === '' ? 0 : highThreshold),
+    cost_minor: canEditCost ? (costValue ?? 0) : 0,
+    brand: brand.trim() || null,
+    rack_location: rackLocation.trim() || null,
+    notes: notes.trim() || null,
+    unit: unit.trim() || null,
+    is_active: isActive,
+    default_supplier_id: null,
+    popularity_score: 0,
+  };
+}
+
 export const AddProductModal: React.FC<AddProductModalProps> = ({
   categories,
   isOpen,
@@ -98,32 +152,24 @@ export const AddProductModal: React.FC<AddProductModalProps> = ({
     if (!name.trim() || !sku.trim()) return;
     if (priceUnparsable || costUnparsable) return;
 
-    const newProduct: ProductDto = {
-      sku: sku.trim().toUpperCase(),
-      name: name.trim(),
-      category: category || categories[0]?.name || 'General',
-      price: {
-        minor_units: priceValue ?? 0,
-        currency,
-      },
-      barcode: null,
-      in_stock: (stockQty === '' ? 0 : Math.max(0, stockQty)) > 0,
-      stock_qty: Math.max(0, stockQty === '' ? 0 : stockQty),
-      tax_rate_ids: [],
-      created_at: new Date().toISOString(),
-      price_updated_at: new Date().toISOString(),
-      product_type: 'retail',
-      low_stock_threshold: Math.max(0, lowThreshold === '' ? 0 : lowThreshold),
-      high_stock_threshold: Math.max(0, highThreshold === '' ? 0 : highThreshold),
-      cost_minor: canEditCost ? (costValue ?? 0) : 0,
-      brand: brand.trim() || null,
-      rack_location: rackLocation.trim() || null,
-      notes: notes.trim() || null,
-      unit: unit.trim() || null,
-      is_active: isActive,
-      default_supplier_id: null,
-      popularity_score: 0,
-    };
+    const newProduct = buildNewProduct({
+      sku,
+      name,
+      category,
+      categories,
+      priceValue,
+      costValue,
+      currency,
+      stockQty,
+      lowThreshold,
+      highThreshold,
+      canEditCost,
+      brand,
+      rackLocation,
+      notes,
+      unit,
+      isActive,
+    });
 
     onSave(newProduct);
     onClose();

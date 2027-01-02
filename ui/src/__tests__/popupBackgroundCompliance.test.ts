@@ -170,6 +170,65 @@ function blockEnd(clean: string, braceStart: number, end: number): number {
   return pos;
 }
 
+/** Count an abandoned at-block's inner blocks WITHOUT turning them into rules. */
+function walkSkippedAtBlock(
+  clean: string, bodyStart: number, bodyEnd: number, label: string, stats: WalkStats | undefined,
+): void {
+  stats?.skippedAtBlocks.push(label.slice(0, 60));
+  let j = bodyStart;
+  while (j < bodyEnd) {
+    const inner = clean.indexOf('{', j);
+    if (inner === -1 || inner >= bodyEnd) break;
+    const step = clean.slice(j, inner).trim().replace(/\s+/g, ' ');
+    const entry = (label + ' > ' + step).slice(0, 90);
+    stats?.nestedRules.push(entry);
+    stats?.stillHidden.push(entry);
+    j = blockEnd(clean, inner, bodyEnd);
+  }
+}
+
+/** Walk one at-block: descend into the conditional ones, count the rest. */
+function walkAtBlock(
+  clean: string,
+  bodyStart: number,
+  bodyEnd: number,
+  selector: string,
+  label: string,
+  at: string,
+  stats: WalkStats | undefined,
+  rules: CssRule[],
+): void {
+  stats?.atBlocks.push(label.slice(0, 60));
+  // A nested at-block is itself a block living inside an at-block.
+  if (at) stats?.nestedRules.push((at + ' > ' + label).slice(0, 90));
+  if (DESCEND.test(selector)) {
+    walkContainer(clean, bodyStart, bodyEnd, at ? at + ' > ' + label : label, stats, rules);
+  } else {
+    walkSkippedAtBlock(clean, bodyStart, bodyEnd, label, stats);
+  }
+}
+
+/** Record one style rule, and its descent from an at-block when it has one. */
+function recordWalkedRule(
+  clean: string,
+  braceStart: number,
+  bodyStart: number,
+  bodyEnd: number,
+  selector: string,
+  label: string,
+  at: string,
+  stats: WalkStats | undefined,
+  rules: CssRule[],
+): void {
+  const line = clean.slice(0, braceStart).split('\n').length;
+  rules.push({ selector, body: clean.slice(bodyStart, bodyEnd), at, line });
+  if (at) {
+    const entry = (at + ' > ' + label).slice(0, 90);
+    stats?.nestedRules.push(entry);
+    stats?.descendedRules.push(entry);
+  }
+}
+
 /** Walk one container of the masked stylesheet: top level, or inside an at-block. */
 function walkContainer(
   clean: string, start: number, end: number, at: string, stats: WalkStats | undefined, rules: CssRule[],
@@ -185,35 +244,9 @@ function walkContainer(
     const label = selector.replace(/\s+/g, ' ');
 
     if (selector.startsWith('@')) {
-      stats?.atBlocks.push(label.slice(0, 60));
-      // A nested at-block is itself a block living inside an at-block.
-      if (at) stats?.nestedRules.push((at + ' > ' + label).slice(0, 90));
-      if (DESCEND.test(selector)) {
-        walkContainer(clean, bodyStart, bodyEnd, at ? at + ' > ' + label : label, stats, rules);
-      } else {
-        // Count the body's blocks WITHOUT turning them into rules.
-        stats?.skippedAtBlocks.push(label.slice(0, 60));
-        let j = bodyStart;
-        while (j < bodyEnd) {
-          const inner = clean.indexOf('{', j);
-          if (inner === -1 || inner >= bodyEnd) break;
-          const step = clean.slice(j, inner).trim().replace(/\s+/g, ' ');
-          const entry = (label + ' > ' + step).slice(0, 90);
-          stats?.nestedRules.push(entry);
-          stats?.stillHidden.push(entry);
-          j = blockEnd(clean, inner, bodyEnd);
-        }
-      }
-      i = close;
-      continue;
-    }
-
-    const line = clean.slice(0, braceStart).split('\n').length;
-    rules.push({ selector, body: clean.slice(bodyStart, bodyEnd), at, line });
-    if (at) {
-      const entry = (at + ' > ' + label).slice(0, 90);
-      stats?.nestedRules.push(entry);
-      stats?.descendedRules.push(entry);
+      walkAtBlock(clean, bodyStart, bodyEnd, selector, label, at, stats, rules);
+    } else {
+      recordWalkedRule(clean, braceStart, bodyStart, bodyEnd, selector, label, at, stats, rules);
     }
     i = close;
   }
@@ -315,6 +348,77 @@ describe('popup surfaces have visible backgrounds', () => {
   // widened harvest from a doubled denominator.
   const gradedClasses = new Set<string>();
 
+  /** Whether a rule's primary class sits outside the graded popup roots
+   *  (no class, or an overlay/child/state class), counting the rejection. */
+  function isPopupBoundary(cls: string | null, rule: CssRule): boolean {
+    if (!cls || IS_OVERLAY.test(cls) || IS_CHILD.test(cls) || IS_STATE.test(cls)) {
+      stats.boundary++;
+      if (getBackground(rule.body) === null) stats.boundaryNoBg++;
+      return true;
+    }
+    return false;
+  }
+
+  /** Grade one parsed rule of one sheet against the popup-background rules. */
+  function gradePopupRule(
+    rule: CssRule,
+    declarations: Map<string, string>,
+    gradedFile: string,
+    relPath: string,
+  ): void {
+    stats.parsed++;
+    // Skip pseudo-elements
+    if (IS_PSEUDO.test(rule.selector)) { stats.pseudo++; return; }
+
+    // Must contain a popup-like class
+    if (!POPUP_ROOT.test(rule.selector)) { stats.notRoot++; return; }
+
+    // Get the primary class — skip child/state/overlay classes
+    const cls = primaryClass(rule.selector);
+    if (isPopupBoundary(cls, rule) || !cls) return;
+
+    // PER CLASS: the background graded is the class's own declaration, or the one
+    // the cascade hands it from a sibling rule. Read alone, an at-block rule that
+    // overrides only `animation:` is a missing background that does not exist.
+    const own = getBackground(rule.body);
+    const bg = own ?? getBackground(declarations.get(cls) ?? rule.body);
+    if (own === null && bg !== null) stats.mergedFrom++;
+    stats.graded++;
+    gradedClasses.add(gradedFile + ' { ' + cls);
+    // Identity, not address: a line number would make this baseline fail when an
+    // unrelated edit above it moves the rule, which is not a rule leaving the door.
+    const gradedSelector = rule.selector.trim().replace(/\s+/g, ' ');
+    gradedAt.push(gradedFile + ' { ' + gradedSelector);
+    gradedMembers.push({ file: gradedFile, selector: gradedSelector, at: rule.at });
+
+    // No background at all, for this class anywhere in the sheet
+    if (bg === null) {
+      failures.push(
+        `${relPath}:${rule.line} — ${rule.at ? rule.at + ' > ' : ''}${rule.selector}\n` +
+        `  No background/background-color declaration, nor on any other rule that` +
+        ` writes .${cls} in this sheet (its own and its at-block rules were merged)`,
+      );
+      return;
+    }
+
+    // Transparent / none / inherit
+    if (NO_BG.test(bg)) {
+      failures.push(
+        `${relPath}:${rule.line} — ${rule.selector}\n` +
+        `  Background is "${bg}" (must be visible)`,
+      );
+      return;
+    }
+
+    // Translucent overlay token used on a popup container
+    if (TRANSLUCENT_TOKEN.test(bg)) {
+      failures.push(
+        `${relPath}:${rule.line} — ${rule.selector}\n` +
+        `  Uses --color-bg-overlay (${bg}) — too translucent for readable text`,
+      );
+    }
+  }
+
   for (const filePath of cssFiles) {
     const content = readFileSync(filePath, 'utf-8');
     const rules = extractRules(content, stats);
@@ -325,60 +429,8 @@ describe('popup surfaces have visible backgrounds', () => {
     // that writes it, from the top level and from inside every descended at-block.
     const declarations = declarationsByClass(rules);
 
-    for (const rule of rules) { stats.parsed++;
-      // Skip pseudo-elements
-      if (IS_PSEUDO.test(rule.selector)) { stats.pseudo++; continue; }
-
-      // Must contain a popup-like class
-      if (!POPUP_ROOT.test(rule.selector)) { stats.notRoot++; continue; }
-
-      // Get the primary class — skip child/state/overlay classes
-      const cls = primaryClass(rule.selector);
-      if (!cls) { stats.boundary++; if (getBackground(rule.body) === null) stats.boundaryNoBg++; continue; }
-      if (IS_OVERLAY.test(cls)) { stats.boundary++; if (getBackground(rule.body) === null) stats.boundaryNoBg++; continue; }
-      if (IS_CHILD.test(cls)) { stats.boundary++; if (getBackground(rule.body) === null) stats.boundaryNoBg++; continue; }
-      if (IS_STATE.test(cls)) { stats.boundary++; if (getBackground(rule.body) === null) stats.boundaryNoBg++; continue; }
-
-      // PER CLASS: the background graded is the class's own declaration, or the one
-      // the cascade hands it from a sibling rule. Read alone, an at-block rule that
-      // overrides only `animation:` is a missing background that does not exist.
-      const own = getBackground(rule.body);
-      const bg = own ?? getBackground(declarations.get(cls) ?? rule.body);
-      if (own === null && bg !== null) stats.mergedFrom++;
-      stats.graded++;
-      gradedClasses.add(gradedFile + ' { ' + cls);
-      // Identity, not address: a line number would make this baseline fail when an
-      // unrelated edit above it moves the rule, which is not a rule leaving the door.
-      const gradedSelector = rule.selector.trim().replace(/\s+/g, ' ');
-      gradedAt.push(gradedFile + ' { ' + gradedSelector);
-      gradedMembers.push({ file: gradedFile, selector: gradedSelector, at: rule.at });
-
-      // No background at all, for this class anywhere in the sheet
-      if (bg === null) {
-        failures.push(
-          `${relPath}:${rule.line} — ${rule.at ? rule.at + ' > ' : ''}${rule.selector}\n` +
-          `  No background/background-color declaration, nor on any other rule that` +
-          ` writes .${cls} in this sheet (its own and its at-block rules were merged)`,
-        );
-        continue;
-      }
-
-      // Transparent / none / inherit
-      if (NO_BG.test(bg)) {
-        failures.push(
-          `${relPath}:${rule.line} — ${rule.selector}\n` +
-          `  Background is "${bg}" (must be visible)`,
-        );
-        continue;
-      }
-
-      // Translucent overlay token used on a popup container
-      if (TRANSLUCENT_TOKEN.test(bg)) {
-        failures.push(
-          `${relPath}:${rule.line} — ${rule.selector}\n` +
-          `  Uses --color-bg-overlay (${bg}) — too translucent for readable text`,
-        );
-      }
+    for (const rule of rules) {
+      gradePopupRule(rule, declarations, gradedFile, relPath);
     }
   }
 

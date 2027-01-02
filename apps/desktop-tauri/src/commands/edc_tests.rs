@@ -99,7 +99,10 @@ async fn the_profile_bootstrap_alone_never_invents_a_card_terminal() {
     let report = platform_startup::hardware::register_hardware(&registry, &profile).await;
     assert!(report.ok(), "{report}");
     assert!(registry.printer(DEFAULT_TERMINAL_ID).await.is_some());
-    assert!(registry.terminal_ids().await.is_empty());
+    assert_eq!(
+        registry.terminal_ids().await,
+        [] as [std::string::String; 0]
+    );
 }
 
 #[test]

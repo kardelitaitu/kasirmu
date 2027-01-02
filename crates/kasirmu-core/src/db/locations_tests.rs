@@ -247,8 +247,8 @@ fn set_primary_location_promotes_and_demotes() {
     let second = LocationProfile {
         id: uuid::Uuid::now_v7().to_string(),
         name: "Branch 2".into(),
-        address: String::new(),
-        tax_id: String::new(),
+        address: String::default(),
+        tax_id: String::default(),
         currency: "USD".into(),
         timezone: "UTC".into(),
         is_primary: false,
@@ -290,8 +290,8 @@ fn delete_second_store() {
     let second = LocationProfile {
         id: uuid::Uuid::now_v7().to_string(),
         name: "Branch 2".into(),
-        address: String::new(),
-        tax_id: String::new(),
+        address: String::default(),
+        tax_id: String::default(),
         currency: "USD".into(),
         timezone: "UTC".into(),
         is_primary: false,
@@ -329,8 +329,8 @@ fn delete_store_with_workspace_instances_rejected() {
     let second = LocationProfile {
         id: "store-branch".into(),
         name: "Branch".into(),
-        address: String::new(),
-        tax_id: String::new(),
+        address: String::default(),
+        tax_id: String::default(),
         currency: "USD".into(),
         timezone: "UTC".into(),
         is_primary: false,
@@ -381,8 +381,8 @@ fn delete_store_with_user_access_rejected() {
     let second = LocationProfile {
         id: "store-b2".into(),
         name: "Branch 2".into(),
-        address: String::new(),
-        tax_id: String::new(),
+        address: String::default(),
+        tax_id: String::default(),
         currency: "USD".into(),
         timezone: "UTC".into(),
         is_primary: false,
@@ -505,8 +505,8 @@ fn create_store_with_is_primary_true_rejected_by_db() {
     let second = LocationProfile {
         id: "branch-p".into(),
         name: "Branch P".into(),
-        address: String::new(),
-        tax_id: String::new(),
+        address: String::default(),
+        tax_id: String::default(),
         currency: "USD".into(),
         timezone: "UTC".into(),
         is_primary: true, // would create a second primary
@@ -616,8 +616,8 @@ fn multiple_locations_distinct_currencies() {
     let p1 = LocationProfile {
         id: "usd-store".into(),
         name: "USD Branch".into(),
-        address: String::new(),
-        tax_id: String::new(),
+        address: String::default(),
+        tax_id: String::default(),
         currency: "USD".into(),
         timezone: "UTC".into(),
         is_primary: false,
@@ -629,8 +629,8 @@ fn multiple_locations_distinct_currencies() {
     let p2 = LocationProfile {
         id: "eur-store".into(),
         name: "EUR Branch".into(),
-        address: String::new(),
-        tax_id: String::new(),
+        address: String::default(),
+        tax_id: String::default(),
         currency: "EUR".into(),
         timezone: "UTC".into(),
         is_primary: false,
@@ -779,8 +779,8 @@ fn enforce_location_quota_pro_allows_two_locations() {
     let second = LocationProfile {
         id: "store-2".into(),
         name: "Branch 2".into(),
-        address: String::new(),
-        tax_id: String::new(),
+        address: String::default(),
+        tax_id: String::default(),
         currency: "USD".into(),
         timezone: "UTC".into(),
         is_primary: false,
@@ -827,8 +827,8 @@ fn enforce_location_quota_premium_allows_four() {
         let p = LocationProfile {
             id: format!("store-{i}"),
             name: format!("Branch {i}"),
-            address: String::new(),
-            tax_id: String::new(),
+            address: String::default(),
+            tax_id: String::default(),
             currency: "USD".into(),
             timezone: "UTC".into(),
             is_primary: false,
@@ -847,8 +847,8 @@ fn enforce_location_quota_premium_allows_four() {
     let p = LocationProfile {
         id: "store-3".into(),
         name: "Branch 3".into(),
-        address: String::new(),
-        tax_id: String::new(),
+        address: String::default(),
+        tax_id: String::default(),
         currency: "USD".into(),
         timezone: "UTC".into(),
         is_primary: false,
@@ -875,8 +875,8 @@ fn enforce_location_quota_enterprise_unlimited() {
         let p = LocationProfile {
             id: format!("store-{i}"),
             name: format!("Branch {i}"),
-            address: String::new(),
-            tax_id: String::new(),
+            address: String::default(),
+            tax_id: String::default(),
             currency: "USD".into(),
             timezone: "UTC".into(),
             is_primary: false,
@@ -939,8 +939,8 @@ fn ticket_prefix_duplicate_within_tenant_refused_by_index() {
     let second = LocationProfile {
         id: "loc-2".into(),
         name: "Second".into(),
-        address: String::new(),
-        tax_id: String::new(),
+        address: String::default(),
+        tax_id: String::default(),
         currency: "USD".into(),
         timezone: "UTC".into(),
         is_primary: false,
@@ -1115,8 +1115,8 @@ fn creating_a_location_refuses_a_malformed_currency() {
     let bad = LocationProfile {
         id: uuid::Uuid::now_v7().to_string(),
         name: "Branch Bad Currency".into(),
-        address: String::new(),
-        tax_id: String::new(),
+        address: String::default(),
+        tax_id: String::default(),
         currency: "US".into(),
         timezone: "UTC".into(),
         is_primary: false,
@@ -1184,7 +1184,7 @@ fn creating_a_location_enqueues_location_created_and_backfills_the_primary() {
     let (store, primary_id) = setup(&store_db);
     // The seeded primary was written directly (provisioning/migration seat),
     // so the queue starts empty — the existing-install shape.
-    assert!(pending_location_rows(&store_db).is_empty());
+    assert_eq!(pending_location_rows(&store_db), []);
 
     store
         .create_location_profile(&sync_profile("branch-2", "Branch 2"))
@@ -1457,7 +1457,7 @@ fn upsert_never_demotes_the_local_primary_and_ignores_stale_updates() {
         store.get_location_profile(&id).unwrap().unwrap().name,
         "Renamed Remotely"
     );
-    assert!(pending_location_rows(&store_db).is_empty());
+    assert_eq!(pending_location_rows(&store_db), []);
 }
 
 #[test]
@@ -1569,6 +1569,41 @@ fn non_boolean_is_primary_refuses_instead_of_projecting_primary() {
         assert!(
             matches!(err, CoreError::Db(_)) && err.to_string().contains("is_primary"),
             "delete must refuse stored {corrupt} by name, got {err:?}"
+        );
+        // Pull-side delete must not treat the corrupt row as an
+        // ordinary non-primary branch and delete it.
+        let tx = store_db.unchecked_transaction().unwrap();
+        let err = store
+            .delete_location_profile_in_tx(&tx, "corrupt")
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CoreError::Validation {
+                    field: "is_primary",
+                    ..
+                }
+            ),
+            "pull delete must refuse stored {corrupt}, got {err:?}"
+        );
+        tx.rollback().unwrap();
+        // Promoting the corrupt row must not launder it into a real
+        // primary by overwriting the flag with 1, and the seeded
+        // primary must survive the refusal.
+        let err = store.set_primary_location("corrupt").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CoreError::Validation {
+                    field: "is_primary",
+                    ..
+                }
+            ),
+            "set-primary must refuse stored {corrupt}, got {err:?}"
+        );
+        assert_eq!(
+            store.get_primary_location().unwrap().unwrap().id,
+            primary_id
         );
         // Sync upsert must not launder the corrupt flag into a real
         // primary (with no other primary, `existing != 0` wrote 1).

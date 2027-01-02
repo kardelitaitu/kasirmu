@@ -674,7 +674,8 @@ fn registry_error_is_send_and_sync() {
 /// is a full-access role regardless of which individual keys it also lists. The
 /// Owner preset is exactly that -- `permissions: &["*"]` at rbac_presets.rs:75,
 /// with no other key -- and `validate_grant("*", allow_global)` exists to make
-/// the OTHER direction refusable (rbac.rs:682 returns GlobalWildcardDenied).
+/// the OTHER direction refusable (permission_registry.rs:711 returns
+/// GlobalWildcardDenied).
 ///
 /// Nothing checked the direction that matters at seed time. `seed_default_roles`
 /// (crates/kasirmu-core/src/db/staff.rs:72-95) writes every preset's permission

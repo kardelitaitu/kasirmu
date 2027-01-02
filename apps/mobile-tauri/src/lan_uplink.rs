@@ -193,7 +193,7 @@ pub(crate) fn table_lease_claim_uplink(
     terminal_id: &str,
     acquired_at: String,
 ) -> (String, Option<String>) {
-    let refused = || (String::new(), None);
+    let refused = || (String::default(), None);
     let Some(tab_id) =
         foundation::identity::trimmed_identity_strict_control(Some(tab_id.to_string()))
     else {

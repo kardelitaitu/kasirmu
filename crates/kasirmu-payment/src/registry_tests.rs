@@ -406,7 +406,7 @@ async fn tenant_a_outage_does_not_open_tenant_b_breaker() {
         max_retries: 0,
         failure_threshold: 1,
         cooldown_duration: Duration::from_secs(60),
-        ..Default::default()
+        ..crate::resilience::ResilientProcessorConfig::default()
     };
 
     let mock_a = Arc::new(

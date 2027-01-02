@@ -188,10 +188,10 @@ function extractTokens(css: string, themeSelector: string): Record<string, strin
 
 /* ── Contrast pair definitions ──────────────────────────────── */
 
-function buildPairs(
-  tokens: Record<string, string>,
-  theme: string,
-): ContrastPair[] {
+/** Background, accent, danger and button-foreground tokens, with the
+ *  dark-theme defaults a missing token falls back to. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function backgroundAccentTokens(tokens: Record<string, string>) {
   const bgMain = tokens['--color-bg'] || '#07111d';
   const bgElevated = tokens['--color-bg-elevated'] || 'rgba(16, 82, 188, 0.08)';
   const bgSurface = tokens['--color-bg-surface'] || 'rgba(16, 82, 188, 0.05)';
@@ -204,6 +204,12 @@ function buildPairs(
   const accentFg = tokens['--color-accent-fg'] || '#ffffff';
   const accentHoverFg = tokens['--color-accent-hover-fg'] || '#ffffff';
   const accentActiveFg = tokens['--color-accent-active-fg'] || '#ffffff';
+  return { bgMain, bgElevated, bgSurface, bgInput, accent, accentHover, accentActive, danger, dangerFg, accentFg, accentHoverFg, accentActiveFg };
+}
+
+/** Foreground, semantic, focus-ring and subtle-highlight tokens. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function foregroundSemanticTokens(tokens: Record<string, string>) {
   const accentSubtle = tokens['--color-accent-subtle'] || 'rgba(16, 82, 188, 0.18)';
   const accentSubtleFg = tokens['--color-accent-subtle-fg'] || '#0a0a0a';
   const fg = tokens['--color-fg'] || '#f0f6ff';
@@ -217,6 +223,15 @@ function buildPairs(
   const warning = tokens['--color-warning'] || '#fbbf24';
   const info = tokens['--color-info'] || '#60a5fa';
   const link = tokens['--color-link'] || '#73b2e0';
+  return { accentSubtle, accentSubtleFg, fg, fgPrimary, fgSecondary, fgTertiary, fgDisabled, fgInverse, borderFocus, success, warning, info, link };
+}
+
+function buildPairs(
+  tokens: Record<string, string>,
+  theme: string,
+): ContrastPair[] {
+  const { bgMain, bgElevated, bgSurface, bgInput, accent, accentHover, accentActive, danger, dangerFg, accentFg, accentHoverFg, accentActiveFg } = backgroundAccentTokens(tokens);
+  const { accentSubtle, accentSubtleFg, fg, fgPrimary, fgSecondary, fgTertiary, fgDisabled, fgInverse, borderFocus, success, warning, info, link } = foregroundSemanticTokens(tokens);
 
   return [
     // ── Body text on backgrounds ──
@@ -431,6 +446,7 @@ describe('WCAG AA colour contrast compliance', () => {
             if (err instanceof Error && err.message.startsWith('Cannot parse')) {
               throw new Error(
                 `[${label}] Parse error for ${pair.fgLabel}/${pair.bgLabel}: ${err.message}`,
+                { cause: err },
               );
             }
             throw err;

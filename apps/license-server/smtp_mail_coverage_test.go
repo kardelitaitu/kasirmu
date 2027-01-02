@@ -153,14 +153,7 @@ func serveScriptedSMTP(conn net.Conn, script smtpScript) {
 	conn.SetDeadline(time.Now().Add(10 * time.Second))
 	r := textproto.NewReader(bufio.NewReader(conn))
 	w := textproto.NewWriter(bufio.NewWriter(conn))
-	greeting := script.greeting
-	if greeting == "" {
-		greeting = "220 localhost ESMTP scripted"
-	}
-	if greeting == "-" { // hang up instead of greeting
-		return
-	}
-	if err := w.PrintfLine("%s", greeting); err != nil {
+	if !writeSMTPGreeting(w, script) {
 		return
 	}
 	inData := false
@@ -170,72 +163,111 @@ func serveScriptedSMTP(conn net.Conn, script smtpScript) {
 			return
 		}
 		if inData {
-			if line == "." {
-				inData = false
-				reply := script.replies["DATA-END"]
-				if reply == "" {
-					reply = "250 ok"
-				}
-				w.PrintfLine("%s", reply)
-			}
+			inData = handleSMTPDataLine(w, script, line)
 			continue
 		}
-		upper := strings.ToUpper(line)
-		verb := strings.Fields(upper)[0]
-		switch verb {
-		case "EHLO", "HELO":
-			lines := script.ehlo
-			if lines == nil {
-				lines = []string{"250-localhost", "250-AUTH PLAIN LOGIN", "250-STARTTLS", "250 OK"}
-			}
-			for _, l := range lines {
-				w.PrintfLine("%s", l)
-			}
-		case "STARTTLS":
-			if reply, ok := script.replies["STARTTLS"]; ok {
-				w.PrintfLine("%s", reply)
-				continue
-			}
-			w.PrintfLine("220 Go ahead")
-			tlsConn := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{*script.cert}})
-			if err := tlsConn.Handshake(); err != nil {
-				return
-			}
-			conn = tlsConn
-			r = textproto.NewReader(bufio.NewReader(conn))
-			w = textproto.NewWriter(bufio.NewWriter(conn))
-		case "DATA":
-			reply := script.replies["DATA"]
-			if reply == "" {
-				reply = "354 go ahead"
-			}
-			w.PrintfLine("%s", reply)
-			if script.closeAfterData {
-				return
-			}
-			if strings.HasPrefix(reply, "354") {
-				inData = true
-			}
-		case "QUIT":
-			reply := script.replies["QUIT"]
-			if reply == "" {
-				reply = "221 bye"
-			}
-			w.PrintfLine("%s", reply)
+		verb := strings.Fields(strings.ToUpper(line))[0]
+		var done bool
+		conn, r, w, inData, done = handleSMTPVerb(conn, r, w, script, verb)
+		if done {
 			return
-		default:
-			// AUTH carries its mechanism: key on "AUTH" so a script can
-			// refuse credentials without matching the base64 payload.
-			reply := script.replies[verb]
-			if reply == "" {
-				reply = "250 ok"
-				if verb == "AUTH" {
-					reply = "235 ok"
-				}
-			}
-			w.PrintfLine("%s", reply)
 		}
 	}
+}
+
+// smtpScriptReply returns the scripted reply for key, or fallback.
+func smtpScriptReply(script smtpScript, key, fallback string) string {
+	if reply := script.replies[key]; reply != "" {
+		return reply
+	}
+	return fallback
+}
+
+// writeSMTPGreeting sends the banner, reporting whether to keep serving
+// (a "-" greeting hangs up instead).
+func writeSMTPGreeting(w *textproto.Writer, script smtpScript) bool {
+	greeting := script.greeting
+	if greeting == "" {
+		greeting = "220 localhost ESMTP scripted"
+	}
+	if greeting == "-" { // hang up instead of greeting
+		return false
+	}
+	return w.PrintfLine("%s", greeting) == nil
+}
+
+// handleSMTPDataLine consumes one DATA payload line, reporting whether
+// the server is still in DATA mode.
+func handleSMTPDataLine(w *textproto.Writer, script smtpScript, line string) bool {
+	if line != "." {
+		return true
+	}
+	w.PrintfLine("%s", smtpScriptReply(script, "DATA-END", "250 ok"))
+	return false
+}
+
+// serveSMTPEhlo answers EHLO/HELO with the scripted capability lines.
+func serveSMTPEhlo(w *textproto.Writer, script smtpScript) {
+	lines := script.ehlo
+	if lines == nil {
+		lines = []string{"250-localhost", "250-AUTH PLAIN LOGIN", "250-STARTTLS", "250 OK"}
+	}
+	for _, l := range lines {
+		w.PrintfLine("%s", l)
+	}
+}
+
+// upgradeSMTPStartTLS answers STARTTLS: a scripted reply refuses the
+// upgrade, otherwise the connection is wrapped in TLS. done reports a
+// failed handshake (hang up).
+func upgradeSMTPStartTLS(conn net.Conn, r *textproto.Reader, w *textproto.Writer, script smtpScript) (net.Conn, *textproto.Reader, *textproto.Writer, bool) {
+	if reply, ok := script.replies["STARTTLS"]; ok {
+		w.PrintfLine("%s", reply)
+		return conn, r, w, false
+	}
+	w.PrintfLine("220 Go ahead")
+	tlsConn := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{*script.cert}})
+	if err := tlsConn.Handshake(); err != nil {
+		return conn, r, w, true
+	}
+	return tlsConn, textproto.NewReader(bufio.NewReader(tlsConn)),
+		textproto.NewWriter(bufio.NewWriter(tlsConn)), false
+}
+
+// handleSMTPVerb answers one SMTP command verb, returning the (possibly
+// TLS-upgraded) connection state, whether DATA mode started, and
+// whether to hang up.
+func handleSMTPVerb(conn net.Conn, r *textproto.Reader, w *textproto.Writer, script smtpScript, verb string) (net.Conn, *textproto.Reader, *textproto.Writer, bool, bool) {
+	switch verb {
+	case "EHLO", "HELO":
+		serveSMTPEhlo(w, script)
+	case "STARTTLS":
+		var done bool
+		conn, r, w, done = upgradeSMTPStartTLS(conn, r, w, script)
+		return conn, r, w, false, done
+	case "DATA":
+		reply := smtpScriptReply(script, "DATA", "354 go ahead")
+		w.PrintfLine("%s", reply)
+		if script.closeAfterData {
+			return conn, r, w, false, true
+		}
+		return conn, r, w, strings.HasPrefix(reply, "354"), false
+	case "QUIT":
+		w.PrintfLine("%s", smtpScriptReply(script, "QUIT", "221 bye"))
+		return conn, r, w, false, true
+	default:
+		// AUTH carries its mechanism: key on "AUTH" so a script can
+		// refuse credentials without matching the base64 payload.
+		reply := script.replies[verb]
+		if reply == "" {
+			reply = "250 ok"
+			if verb == "AUTH" {
+				reply = "235 ok"
+			}
+		}
+		w.PrintfLine("%s", reply)
+	}
+	return conn, r, w, false, false
 }
 
 func TestSendMailSMTP_CommandRefusals(t *testing.T) {

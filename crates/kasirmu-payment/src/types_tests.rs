@@ -101,7 +101,7 @@ fn payment_result_debug() {
         amount_charged: Money::zero(usd()),
         message: None,
     };
-    assert!(!format!("{r:?}").is_empty());
+    assert_ne!(format!("{r:?}"), "");
 }
 
 #[test]

@@ -412,20 +412,18 @@ fn s18a_topology_validation_carries_every_id_field() {
 fn s18a_semantic_validation_maps_foundation_error_onto_bridge_error() {
     // A semantic graph with no branch-location node: the foundation code
     // must survive the mapping onto the bridge wire shape verbatim. The
-    // wire endpoints resolve to the workspace node so the
-    // unknown-wire-endpoint gate does not fire first.
+    // workspace's store_profile_id is the semantic marker; a location
+    // wire from a nonexistent "branch" node would now report
+    // unknown-wire-endpoint first and mask the code under test.
     let nodes = vec![serde_json::json!({
-        "id": "ws-1", "type": "workspace", "name": "ws-1", "x": 0.0, "y": 0.0
+        "id": "ws-1", "type": "workspace", "name": "ws-1", "x": 0.0, "y": 0.0,
+        "store_profile_id": "default"
     })];
-    let wires = vec![serde_json::json!({
-        "id": "wire-1", "from_node_id": "ws-1", "to_node_id": "ws-1",
-        "direction": "one-way", "from_port_id": "location-out",
-        "to_port_id": "location-in", "relationship_type": "location"
-    })];
+    let wires = vec![];
     match validate_semantic_json(&nodes, &wires) {
         Err(BridgeError::TopologyValidation { code, message, .. }) => {
             assert_eq!(code, "missing-branch-location");
-            assert!(!message.is_empty());
+            assert_ne!(message, "");
         }
         other => panic!("expected TopologyValidation, got {other:?}"),
     }

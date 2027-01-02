@@ -102,11 +102,11 @@ fn verify_rejects_garbage_signatures() {
 }
 
 // NOTE: the sentinel short-circuit lives behind `#[cfg(debug_assertions)]` at
-// license_verification.rs:391-392 (true when this note was written at 38bfcdd41; the guard is at :397 and the comparison at :398 at HEAD 4a4c5fc9e, six lines lower because 9927adec1 grew the comment above it from 3 lines to 9 — marked, not silently repointed, and re-grepped here rather than copied). In a release build execution falls through
+// crates/kasirmu-license/src/crl.rs:218-219. In a release build execution falls through
 // to `base64::STANDARD.decode("BOOTSTRAP_FREE")`, which fails with
 // `InvalidByte(9, 95)`: offset 9 is the first underscore of the sentinel and 95
 // is that underscore's byte value. The decode error is wrapped at
-// license_verification.rs:399-403 (likewise true at 38bfcdd41; the same six-line shift puts that block at :405-409 at HEAD 4a4c5fc9e) as
+// crates/kasirmu-license/src/crl.rs:247 as
 // `LicenseError::InvalidSubscriptionSignature`, carrying the text
 // "failed to decode base64 signature: InvalidByte(9, 95)".
 //
@@ -1126,7 +1126,7 @@ fn local_payload_verdict_refuses_not_yet_valid_starts_at() {
         issued_at: "2026-12-29T00:00:00Z".into(),
         is_trial: false,
         trial_ends_at: None,
-        features: Default::default(),
+        features: std::collections::HashMap::default(),
     };
     // A period starting tomorrow grants nothing today, under either
     // grant-carrying status, and is not a debug-forgivable lapse.
@@ -1200,7 +1200,7 @@ fn local_payload_verdict_refuses_future_issued_at() {
         issued_at: issued_at.into(),
         is_trial: false,
         trial_ends_at: None,
-        features: Default::default(),
+        features: std::collections::HashMap::default(),
     };
     // Issued tomorrow, period already begun: grants nothing today,
     // under either grant-carrying status, and is not a
@@ -1279,7 +1279,7 @@ fn local_payload_verdict_exact_second_expiry_boundaries() {
         issued_at: "2026-12-29T00:00:00Z".into(),
         is_trial: false,
         trial_ends_at: None,
-        features: Default::default(),
+        features: std::collections::HashMap::default(),
     };
     let at = |rfc3339: &str| {
         chrono::DateTime::parse_from_rfc3339(rfc3339)
@@ -1350,7 +1350,7 @@ fn local_payload_verdict_status_and_malformed_date_refusals() {
         issued_at: "2026-12-29T00:00:00Z".into(),
         is_trial: false,
         trial_ends_at: None,
-        features: Default::default(),
+        features: std::collections::HashMap::default(),
     };
     // Known inactive verdicts: inactive despite future dates, and
     // reported as that status — not as an unrecognised one.
@@ -1443,7 +1443,7 @@ fn local_payload_verdict_extreme_grace_days_fail_closed_without_panic() {
         issued_at: "2026-12-29T00:00:00Z".into(),
         is_trial: false,
         trial_ends_at: None,
-        features: Default::default(),
+        features: std::collections::HashMap::default(),
     };
     let at = |rfc3339: &str| {
         chrono::DateTime::parse_from_rfc3339(rfc3339)

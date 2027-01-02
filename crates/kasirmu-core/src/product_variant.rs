@@ -53,8 +53,8 @@ impl ProductVariant {
             barcode: None,
             sort_order: 0,
             is_active: true,
-            created_at: String::new(),
-            updated_at: String::new(),
+            created_at: String::default(),
+            updated_at: String::default(),
         }
     }
 

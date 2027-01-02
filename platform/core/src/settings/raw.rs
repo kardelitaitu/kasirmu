@@ -202,7 +202,7 @@ impl Settings {
                     settings_bounds_refusal(crate::settings::keys::SYNC_TERMINAL_ID, id).is_none()
                 })
                 .unwrap_or_default(),
-            _ => String::new(),
+            _ => String::default(),
         };
         match conn.execute(
             "INSERT INTO settings (key, value, origin_created_at, origin_terminal_id)

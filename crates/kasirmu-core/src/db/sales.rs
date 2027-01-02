@@ -36,7 +36,7 @@ mod sales_checkout;
 
 #[path = "sales_crud.rs"]
 mod sales_crud;
-pub use sales_crud::{SaleOrigin, validate_sale_charges};
+pub use sales_crud::SaleOrigin;
 
 #[path = "sales_lifecycle.rs"]
 mod sales_lifecycle;

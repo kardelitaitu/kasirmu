@@ -378,7 +378,7 @@ fn a_negative_product_cost_is_refused_on_both_doors() {
 
     let mut attrs = CreateProductAttributes {
         cost_minor: -250,
-        ..Default::default()
+        ..CreateProductAttributes::default()
     };
     let err = s
         .create_product_with_attributes(
@@ -416,7 +416,7 @@ fn a_negative_product_cost_is_refused_on_both_doors() {
     .unwrap();
     let update = UpdateProductAttributes {
         cost_minor: Some(-1),
-        ..Default::default()
+        ..UpdateProductAttributes::default()
     };
     let err = s
         .update_product_attributes("COST-NEG", &update)
@@ -681,7 +681,7 @@ fn wave2_product_cache_hit_and_every_write_invalidates() {
     // Attribute update invalidates.
     let attrs = UpdateProductAttributes {
         brand: Some(Some("Acme".to_string())),
-        ..Default::default()
+        ..UpdateProductAttributes::default()
     };
     s.update_product_attributes("DRINK-001", &attrs).unwrap();
     let after_attrs = s.get_product("DRINK-001").unwrap().unwrap();
@@ -869,7 +869,7 @@ fn wave2_update_attributes_empty_patch_noop_and_set_then_clear() {
     // A real patch against a missing SKU is NotFound.
     let patch = UpdateProductAttributes {
         brand: Some(Some("Acme".to_string())),
-        ..Default::default()
+        ..UpdateProductAttributes::default()
     };
     let err = s.update_product_attributes("NOPE", &patch).unwrap_err();
     assert!(
@@ -881,7 +881,7 @@ fn wave2_update_attributes_empty_patch_noop_and_set_then_clear() {
         brand: Some(Some("Acme".to_string())),
         rack_location: Some(Some("A3".to_string())),
         is_active: Some(false),
-        ..Default::default()
+        ..UpdateProductAttributes::default()
     };
     s.update_product_attributes("DRINK-001", &set).unwrap();
     let p = s.get_product("DRINK-001").unwrap().unwrap().product;
@@ -892,7 +892,7 @@ fn wave2_update_attributes_empty_patch_noop_and_set_then_clear() {
     // Some(None) clears; omitted fields keep their values.
     let clear = UpdateProductAttributes {
         brand: Some(None),
-        ..Default::default()
+        ..UpdateProductAttributes::default()
     };
     s.update_product_attributes("DRINK-001", &clear).unwrap();
     let p = s.get_product("DRINK-001").unwrap().unwrap().product;
@@ -1360,7 +1360,7 @@ fn adr89_update_attributes_captures_patched_fields_excluding_local_only() {
     let noop = UpdateProductAttributes {
         brand: Some(None),
         is_active: Some(true),
-        ..Default::default()
+        ..UpdateProductAttributes::default()
     };
     s.update_product_attributes("DRINK-001", &noop).unwrap();
     assert!(adr89_events(&conn).is_empty(), "same-value patch is a noop");
@@ -1373,7 +1373,7 @@ fn adr89_update_attributes_captures_patched_fields_excluding_local_only() {
         unit: Some(Some("cup".to_string())),
         is_active: Some(false),
         default_supplier_id: Some(None),
-        ..Default::default()
+        ..UpdateProductAttributes::default()
     };
     s.update_product_attributes("DRINK-001", &patch).unwrap();
     let events = adr89_events(&conn);
@@ -1395,7 +1395,7 @@ fn adr89_update_attributes_captures_patched_fields_excluding_local_only() {
     let local_only = UpdateProductAttributes {
         cost_minor: Some(999),
         notes: Some(Some("other note".to_string())),
-        ..Default::default()
+        ..UpdateProductAttributes::default()
     };
     s.update_product_attributes("DRINK-001", &local_only)
         .unwrap();
@@ -1432,7 +1432,7 @@ fn adr89_one_ui_save_coalesces_to_one_event_with_union_of_fields() {
         "DRINK-001",
         &UpdateProductAttributes {
             brand: Some(Some("Acme".to_string())),
-            ..Default::default()
+            ..UpdateProductAttributes::default()
         },
     )
     .unwrap();

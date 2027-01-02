@@ -298,7 +298,7 @@ async fn gift_card_scoped_lifecycle_issue_read_topup_freeze_redeem() {
         &ctx,
         GiftCardFilter {
             status: Some("active".into()),
-            ..Default::default()
+            ..GiftCardFilter::default()
         },
         &manage,
     )
@@ -309,7 +309,7 @@ async fn gift_card_scoped_lifecycle_issue_read_topup_freeze_redeem() {
         &ctx,
         GiftCardFilter {
             search: Some("no-such-card-xyz".into()),
-            ..Default::default()
+            ..GiftCardFilter::default()
         },
         &manage,
     )

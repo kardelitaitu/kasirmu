@@ -7,7 +7,7 @@ Superseded audit stamp: 2026-08-31 · docs-auditor · status: ACCURATE (0 findin
 
 <!-- Audit stamp: 2026-08-31 · docs-auditor · status: ACCURATE (0 findings) · verified against HEAD: GiftCard* types live in modules/loyalty/src/models.rs; manifest.json declares giftcards:view/issue/redeem/manage; GiftCardsModule is a lifecycle-only stub (on_load/on_start log 'stub — no handlers registered yet'); Feature::GiftCards flag exists -->
 
-**Status:** Lifecycle stub with a domain surface — `src/models.rs` re-exports the `GiftCard*` types and the pure decision rules from `foundation` (`loyalty` + `gift_card`); the SQL repository and transactional service still live in core
+**Status:** Promoted 2026-12-31 — command bodies live here and `src/models.rs` re-exports the `GiftCard*` types and pure decision rules from `foundation` (`loyalty` + `gift_card`); the SQL repository and transactional service still live in core
 
 ## Overview
 
@@ -54,9 +54,14 @@ currency guards, settlement bounds, list-query shape, ledger notes) as
 this vertical's API, and `lib.rs` re-exports the types at the crate root.
 The definitions sit in `foundation` because `kasirmu-core`'s checkout
 settlement redeems a card inside its own transaction and core may not
-depend upward on a business module (ADR-61 / C26). `GiftCardsModule`
-itself still only registers with the kernel, declares its dependency on
-`sales`, and logs its lifecycle transitions; no handlers yet.
+depend upward on a business module (ADR-61 / C26). Since 2026-12-31 the
+crate also owns the gift-card command bodies in `src/commands.rs`
+(issue/get/list/balance/redeem/top-up/freeze/unfreeze over a locked
+connection), moved here from `kasirmu-bridge`; the bridge keeps the
+session/permission doors and the error-arm rebuild, so callers must gate
+first. `GiftCardsModule` itself still only registers with the kernel,
+declares its dependency on `sales`, and logs its lifecycle transitions;
+no handlers yet.
 
 Known hazard, pinned not fixed: `GiftCardFilter`'s hand-written `Debug` redacts `search` (it can carry the full bearer card number), but the assembled `GiftCardListQuery` and its `GiftCardListParam`s derive `Debug`, so rendering the query or its params prints that same term as a bound LIKE pattern. The SQL text never contains it. Do not log the query/params until the query types gain a redacting `Debug` (or lose `Debug`); pinned by `list_query_debug_unredacts_the_bearer_search_term_the_filter_redacts`.
 
@@ -68,6 +73,7 @@ Known hazard, pinned not fixed: the sale-scope door checks the store stamp only 
 
 ## Promotion Checklist
 
+- [x] Command bodies in `commands.rs` (2026-12-31, from `kasirmu-bridge`)
 - [x] Domain surface in `models.rs` — the six `GiftCard*` types and the pure
       decision rules are re-exported here (definitions in `foundation`, per
       the tier rule above; moving the definitions into this crate would make
@@ -95,10 +101,13 @@ Nothing on this page had drifted since the 2026-10-11 repair.
 - The flag is still `gift-cards` at `crates/kasirmu-core/src/features.rs:489`, and
   `modules/giftcards/manifest.json` still declares `["sales"]` with the four permissions
   listed.
-- The crate is still lifecycle-only: each hook logs "giftcards module: on_load (stub — no
+- The crate was then lifecycle-only: each hook logs "giftcards module: on_load (stub — no
   handlers registered yet)" and returns `Ok(())`, with no subscription anywhere in it.
+  The hooks still log only; what changed on 2026-12-31 is the command surface
+  above them (see Currently Owns).
 
-The promotion checklist is still unstarted. NOT re-measured: the redemption transaction
+The promotion checklist was then unstarted; its command-bodies item landed
+2026-12-31. NOT re-measured: the redemption transaction
 behaviour its money-bug warning describes.
 
 > last audited 09-12-26 by docs-auditor

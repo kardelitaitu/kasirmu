@@ -641,6 +641,7 @@ fn extract_tables_skips_cte_names() {
     // Since CTE is used in FROM, it should be skipped.
     // Let's just verify plugin_4_test_items is there
     assert!(!tables.is_empty());
+    assert_ne!(tables, [] as [std::string::String; 0]);
 }
 
 #[test]

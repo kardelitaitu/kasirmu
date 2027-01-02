@@ -187,7 +187,7 @@ fn currency_parameter_without_amount_or_fallback_is_refused() {
         },
         TemplateParameter {
             param_type: "currency".into(),
-            text: Some(String::new()),
+            text: Some(String::default()),
             currency_code: Some("IDR".into()),
             amount_1000: Some(50_000_000),
         },

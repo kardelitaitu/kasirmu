@@ -26,8 +26,8 @@ func TestAdminRenewB29_ExtendsFromCurrentExpiryNotNow(t *testing.T) {
 	seededExpiry := findSubFor(t, app, tenantID).GetDateTime("expires_at").Time()
 	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
 
-	// seedDashboardTenant's subscription expires a year out — in the
-	// future at test time. Renewing +30d must extend THAT date.
+	// seedDashboardTenant's subscription expires one year out — in
+	// the future at test time. Renewing +30d must extend THAT date.
 	// The old code anchored at time.Now(): a subscription with months
 	// of paid time left was silently truncated to now+30d.
 	rec := doJSON(mux, http.MethodPost,
@@ -195,15 +195,16 @@ func TestAdminRenew_RefusesPausedOrRevokedSubscription(t *testing.T) {
 			if err != nil || len(subs) == 0 {
 				t.Fatalf("seed sub lookup: %v", err)
 			}
+			seededExpiry := subs[0].GetDateTime("expires_at").Time()
 			subs[0].Set("status", status)
 			if status == "paused" {
-				subs[0].Set("paused_at", time.Now().UTC().AddDate(0, -1, 0).Format(time.RFC3339))
-				subs[0].Set("paused_until", time.Now().UTC().AddDate(0, 1, 0).Format(time.RFC3339))
+				now := time.Now().UTC()
+				subs[0].Set("paused_at", now.AddDate(0, -1, 0))
+				subs[0].Set("paused_until", now.AddDate(0, 1, 0))
 			}
 			if err := app.Save(subs[0]); err != nil {
 				t.Fatalf("set sub %s: %v", status, err)
 			}
-			seededExpiry := subs[0].GetDateTime("expires_at").Time()
 
 			rec := doJSON(mux, http.MethodPost,
 				"/api/v1/admin/tenants/"+tenantID+"/renew",
@@ -260,16 +261,16 @@ func TestAdminRenew_SerializesOnTenantLockAndExtendsFreshExpiry(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 	}
 
-	// A renewal lands under the lock: expiry moves a year past the
-	// seeded snapshot.
-	freshExpiry := futureSeedExpiry().AddDate(1, 0, 0)
+	// A renewal lands under the lock: expiry moves two years out,
+	// past the seeded one-year expiry.
+	freshExpiry := time.Now().UTC().AddDate(2, 0, 0).Truncate(time.Second)
 	subs, err := app.FindRecordsByFilter("subscriptions",
 		"tenant_id = {:tid}", "-starts_at", 1, 0, map[string]any{"tid": tenantID})
 	if err != nil || len(subs) == 0 {
 		unlock()
 		t.Fatalf("seed sub lookup: %v", err)
 	}
-	subs[0].Set("expires_at", freshExpiry.Format(time.RFC3339))
+	subs[0].Set("expires_at", freshExpiry)
 	if err := app.Save(subs[0]); err != nil {
 		unlock()
 		t.Fatalf("land renewal: %v", err)
@@ -285,9 +286,9 @@ func TestAdminRenew_SerializesOnTenantLockAndExtendsFreshExpiry(t *testing.T) {
 		if err := json.Unmarshal([]byte(r.body), &body); err != nil {
 			t.Fatalf("bad JSON: %v", err)
 		}
-		wantExpiry := freshExpiry.Add(30 * 24 * time.Hour).Format(time.RFC3339)
-		if body["expires_at"] != wantExpiry {
-			t.Fatalf("expires_at = %v, want %s (fresh expiry + 30d, not stale snapshot)", body["expires_at"], wantExpiry)
+		want := freshExpiry.Add(30 * 24 * time.Hour).Format(time.RFC3339)
+		if body["expires_at"] != want {
+			t.Fatalf("expires_at = %v, want %s (fresh expiry + 30d, not stale snapshot)", body["expires_at"], want)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("admin renew did not complete after tenant lock released")
@@ -316,16 +317,17 @@ func TestAdminTierOverride_RefusesPausedRevokedExpiredOrGracePeriodSubscription(
 				t.Fatalf("seed sub lookup: %v", err)
 			}
 			subs[0].Set("status", status)
+			now := time.Now().UTC()
 			if status == "expired" || status == "grace_period" {
 				// A lapsed period: expiry in the past, inside what
 				// would be the new tier grace window if the override
 				// flipped the row back to active and re-signed it.
-				subs[0].Set("expires_at", time.Now().UTC().AddDate(0, 0, -12).Format(time.RFC3339))
-				subs[0].Set("grace_until", time.Now().UTC().AddDate(0, 0, 2).Format(time.RFC3339))
+				subs[0].Set("expires_at", now.AddDate(0, 0, -12))
+				subs[0].Set("grace_until", now.AddDate(0, 0, 2))
 			}
 			if status == "paused" {
-				subs[0].Set("paused_at", time.Now().UTC().AddDate(0, -1, 0).Format(time.RFC3339))
-				subs[0].Set("paused_until", time.Now().UTC().AddDate(0, 1, 0).Format(time.RFC3339))
+				subs[0].Set("paused_at", now.AddDate(0, -1, 0))
+				subs[0].Set("paused_until", now.AddDate(0, 1, 0))
 			}
 			if err := app.Save(subs[0]); err != nil {
 				t.Fatalf("set sub %s: %v", status, err)
@@ -369,9 +371,12 @@ func TestAdminTierOverride_RefusesPausedRevokedExpiredOrGracePeriodSubscription(
 // expired/grace_period shape refused above.
 func TestAdminTierOverride_RefusesActiveButLapsedSubscription(t *testing.T) {
 	now := time.Now().UTC()
-	for _, tc := range []struct{ name, expires, grace string }{
-		{"within_old_grace", now.AddDate(0, 0, -12).Format(time.RFC3339), now.AddDate(0, 0, 2).Format(time.RFC3339)},
-		{"beyond_old_grace", "2026-11-01T00:00:00Z", "2026-11-15T00:00:00Z"},
+	for _, tc := range []struct {
+		name           string
+		expires, grace time.Time
+	}{
+		{"within_old_grace", now.AddDate(0, 0, -12), now.AddDate(0, 0, 2)},
+		{"beyond_old_grace", now.AddDate(0, 0, -61), now.AddDate(0, 0, -47)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app, mux := dashboardMux(t)
@@ -448,7 +453,7 @@ func TestAdminTierOverrideAndRenew_RefuseUnknownSubscriptionStatus(t *testing.T)
 				if err != nil || len(subs) == 0 {
 					t.Fatalf("seed sub lookup: %v", err)
 				}
-				// Seeded expiry (a year out) is in the future, so the
+				// Seeded expiry (one year out) is in the future, so the
 				// active-but-lapsed date check cannot mask the status
 				// fallthrough under test.
 				if _, err := app.DB().NewQuery(
@@ -503,7 +508,7 @@ func TestAdminTierOverride_SerializesOnTenantLockAndKeepsFreshExpiry(t *testing.
 	// Hold the per-tenant lock the way a concurrent tenant
 	// renew/pause/resume does. Tier-override must wait for it, then
 	// apply to the record that landed meanwhile — keeping the fresh
-	// expiry, not rewinding to the stale seeded snapshot.
+	// expiry, not rewinding to the stale seeded one.
 	unlock := tenantLocks.lock(tenantID)
 	type result struct {
 		code int
@@ -524,16 +529,16 @@ func TestAdminTierOverride_SerializesOnTenantLockAndKeepsFreshExpiry(t *testing.
 	case <-time.After(300 * time.Millisecond):
 	}
 
-	// A renewal lands under the lock: expiry moves a year past the
-	// seeded snapshot.
-	freshExpiry := futureSeedExpiry().AddDate(1, 0, 0)
+	// A renewal lands under the lock: expiry moves two years out,
+	// past the seeded one-year expiry.
+	freshExpiry := time.Now().UTC().AddDate(2, 0, 0).Truncate(time.Second)
 	subs, err := app.FindRecordsByFilter("subscriptions",
 		"tenant_id = {:tid}", "-starts_at", 1, 0, map[string]any{"tid": tenantID})
 	if err != nil || len(subs) == 0 {
 		unlock()
 		t.Fatalf("seed sub lookup: %v", err)
 	}
-	subs[0].Set("expires_at", freshExpiry.Format(time.RFC3339))
+	subs[0].Set("expires_at", freshExpiry)
 	if err := app.Save(subs[0]); err != nil {
 		unlock()
 		t.Fatalf("land renewal: %v", err)

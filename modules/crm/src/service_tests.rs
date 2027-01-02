@@ -34,9 +34,9 @@ fn create_customer_persists() {
         loyalty_points: 0,
         total_spent_minor: 0,
         currency: "USD".into(),
-        notes: String::new(),
-        created_at: String::new(),
-        updated_at: String::new(),
+        notes: String::default(),
+        created_at: String::default(),
+        updated_at: String::default(),
     };
     CrmService::create_customer(&mut conn, &c).unwrap();
     let loaded = CrmService::get_customer(&conn, "c-2").unwrap().unwrap();
@@ -54,9 +54,9 @@ fn make_service_customer(id: &str) -> Customer {
         loyalty_points: 0,
         total_spent_minor: 0,
         currency: "IDR".into(),
-        notes: String::new(),
-        created_at: String::new(),
-        updated_at: String::new(),
+        notes: String::default(),
+        created_at: String::default(),
+        updated_at: String::default(),
     }
 }
 

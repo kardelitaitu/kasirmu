@@ -116,6 +116,245 @@ function noSession<T>(): PromiseSettledResult<T> {
   return { status: 'rejected', reason: new Error('no session token') };
 }
 
+type PlannedSaveTasks = ReturnType<typeof planSaveTasks>;
+type SaveOutcomeFn = (name: SaveTaskName) => SettingsSaveOutcome;
+type SaveResultFn = (name: SaveTaskName) => boolean;
+type PlannedPayloadFn = (name: SaveTaskName) => Flat | null;
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+async function readBackSettings(sessionToken: string | null, token: string) {
+  // --- 1. READ BACK ---------------------------------------------------------
+  // One pass over the five sources the seven tasks write. A family whose
+  // read-back fails cannot be diffed, so it cannot be written either: it is
+  // reported as rejected (loudly - the user asked for a save), never silently
+  // skipped, and never sent blind.
+  const reads: [
+    PromiseSettledResult<ReceiptSettingsDto>,
+    PromiseSettledResult<StoreSettingsDto>,
+    PromiseSettledResult<Record<string, string>>,
+    PromiseSettledResult<SyncSettingsDto>,
+    PromiseSettledResult<{ primary_colour: string; store_name: string }>,
+  ] = sessionToken
+    ? await Promise.allSettled([
+        getReceiptSettingsScoped(token),
+        getStoreSettingsScoped(token),
+        getUserPreferencesScoped(token),
+        getSyncSettingsScoped(token),
+        getBrandSettingsScoped(token),
+      ])
+    : [noSession(), noSession(), noSession(), noSession(), noSession()];
+
+  const unwrap = <T>(r: PromiseSettledResult<T>): T | null =>
+    r.status === 'fulfilled' && r.value ? r.value : null;
+  const serverReceipt = unwrap(reads[0]);
+  const serverStore = unwrap(reads[1]);
+  const serverPrefs = unwrap(reads[2]);
+  const serverSync = unwrap(reads[3]);
+  const serverBrand = unwrap(reads[4]);
+  return { serverReceipt, serverStore, serverPrefs, serverSync, serverBrand };
+}
+
+// A firing task's call, by name. Kept here (not in saveDiff) because these
+// ARE the IPC writes, and their order is the read-back order above.
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function saveRunners(
+  token: string,
+  params: Pick<UseSettingsSaveParams, 'defaultCurrency' | 'brandColour' | 'brandStoreName' | 'setCtxCurrency'>,
+): Record<SaveTaskName, (payload: Flat) => Promise<unknown>> {
+  const { defaultCurrency, brandColour, brandStoreName, setCtxCurrency } = params;
+  const runners: Record<SaveTaskName, (payload: Flat) => Promise<unknown>> = {
+    receipt: (p) => setReceiptSettingsScoped(token, p as unknown as ReceiptSettingsDto),
+    store: (p) => setStoreSettingsScoped(token, p as unknown as StoreSettingsDto),
+    currency: () => setCtxCurrency(defaultCurrency, token),
+    prefs: (p) =>
+      setUserPreferencesScoped(
+        token,
+        PREF_KEYS.map((k) => ({ key: k, value: String(p[k]) })),
+      ),
+    sync: (p) => updateSyncSettingsScoped(token, p as unknown as UpdateSyncSettingsArgs),
+    brandColour: () => setBrandPrimaryColour(token, brandColour),
+    brandName: () => setBrandStoreNameApi(token, brandStoreName),
+  };
+  return runners;
+}
+
+// --- 3. ZERO-TASK SHORT-CIRCUIT -------------------------------------------
+// Everything this page could send already matches the server. The old gate
+// (failed < saveTasks.length) read 0 < 0 as false and ended as a silent
+// do-nothing; and it must not be confused with a 1-of-1 failure, which is
+// why read-back failures are NOT folded into this branch.
+// A sync pair the backend is guaranteed to refuse (round 52's
+// `validate_sync_target`) is never sent. Sending it produced only the
+// generic partial/failed toast, so the operator could not tell which field
+// Save objected to - and the refusal was counted as a section failure,
+// making a perfectly saved receipt look unsaved.
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function planToSend(planned: PlannedSaveTasks) {
+  const plannedSync = planned.find((t) => t.name === 'sync' && t.fires);
+  const syncRefusal = plannedSync
+    ? syncTargetProblem({
+        serverUrl: (plannedSync.payload as unknown as UpdateSyncSettingsArgs).serverUrl ?? null,
+        enabled: (plannedSync.payload as unknown as UpdateSyncSettingsArgs).enabled,
+      })
+    : null;
+  const toSend = planned.filter((t) => t.fires && !(t.name === 'sync' && syncRefusal));
+  const readFailures = readFailedTasks(planned);
+  return { syncRefusal, toSend, readFailures };
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function applySaveSuccess(
+  succeeded: number,
+  saveResult: SaveResultFn,
+  plannedPayload: PlannedPayloadFn,
+  params: Pick<
+    UseSettingsSaveParams,
+    'sessionToken' | 'syncApiKey' | 'setIsDirty' | 'setSaved' | 'setStore' | 'setSync' | 'setSyncApiKey' | 'refreshBrandSettings'
+  >,
+) {
+  const { sessionToken, syncApiKey, setIsDirty, setSaved, setStore, setSync, setSyncApiKey, refreshBrandSettings } = params;
+  if (succeeded > 0) {
+    setIsDirty(false);
+    setSaved(true);
+    setTimeout(() => setSaved(false), 2000);
+    // Keep the page's store state on the row that actually persisted, so a
+    // skipped store task cannot leave a stale draft looking saved.
+    if (saveResult('store')) setStore(plannedPayload('store') as unknown as StoreSettingsDto);
+    if (saveResult('sync')) {
+      if (syncApiKey) {
+        // Mirror the token to the shared IPC channel so the
+        // Retail Options screen (useCloudSync) can load it.
+        setSettingScoped(sessionToken, 'sync.auth_token', syncApiKey)
+          .catch(() => { /* best-effort */ });
+        setSyncApiKey('');
+      }
+      const sent = plannedPayload('sync') as unknown as UpdateSyncSettingsArgs | null;
+      setSync((prev) => ({
+        ...prev,
+        serverUrl: sent && 'serverUrl' in sent ? sent.serverUrl ?? null : prev.serverUrl,
+        hasApiKey: syncApiKey ? true : prev.hasApiKey,
+        enabled: sent && 'enabled' in sent ? sent.enabled : prev.enabled,
+      }));
+    }
+    refreshBrandSettings();
+  }
+}
+
+// --- 4. SNAPSHOT, PER TASK ------------------------------------------------
+// This used to sit inside the success branch and rewrite the WHOLE
+// snapshot, so one rejected task still committed its draft fields as saved
+// and Revert could no longer get back to the server's real values. Each
+// family now refreshes only from what is provably on the server: the merged
+// payload it persisted, or the read-back for a family that was skipped.
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function refreshSnapshotCore(
+  snapshot: SettingsSaveSnapshot,
+  saveOutcome: SaveOutcomeFn,
+  saveResult: SaveResultFn,
+  plannedPayload: PlannedPayloadFn,
+  serverReceipt: ReceiptSettingsDto | null,
+  serverStore: StoreSettingsDto | null,
+  defaultCurrency: string,
+) {
+  if (saveOutcome('receipt') !== 'rejected' && serverReceipt) {
+    snapshot.receipt = (saveResult('receipt')
+      ? plannedPayload('receipt')
+      : serverReceipt) as unknown as ReceiptSettingsDto;
+  }
+  if (saveOutcome('store') !== 'rejected' && serverStore) {
+    snapshot.store = (saveResult('store')
+      ? plannedPayload('store')
+      : serverStore) as unknown as StoreSettingsDto;
+  }
+  if (saveOutcome('currency') !== 'rejected' && saveResult('currency')) {
+    snapshot.defaultCurrency = defaultCurrency;
+  }
+  if (saveOutcome('prefs') !== 'rejected' && saveResult('prefs')) {
+    const p = plannedPayload('prefs');
+    if (p) {
+      snapshot.displayCardSize = Number(p['cardsize']);
+      snapshot.displayFontSize = Number(p['fontsize']);
+      snapshot.displayFontSmoothing = String(p['font-smoothing']);
+    }
+  }
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function refreshSnapshotSyncBrand(
+  snapshot: SettingsSaveSnapshot,
+  saveOutcome: SaveOutcomeFn,
+  saveResult: SaveResultFn,
+  plannedPayload: PlannedPayloadFn,
+  serverSync: SyncSettingsDto | null,
+  serverBrand: { primary_colour: string; store_name: string } | null,
+  params: Pick<UseSettingsSaveParams, 'syncApiKey' | 'brandColour' | 'brandStoreName'>,
+) {
+  const { syncApiKey, brandColour, brandStoreName } = params;
+  if (saveOutcome('sync') !== 'rejected') {
+    const sent = plannedPayload('sync') as unknown as UpdateSyncSettingsArgs | null;
+    if (saveResult('sync') && sent) {
+      snapshot.syncServerUrl = sent.serverUrl ?? '';
+      snapshot.sync = {
+        ...snapshot.sync,
+        serverUrl: sent.serverUrl ?? null,
+        enabled: sent.enabled,
+        hasApiKey: syncApiKey ? true : snapshot.sync.hasApiKey,
+      };
+    } else if (serverSync) {
+      // Skipped: the server still holds what it held; a draft placeholder URL
+      // must not become the Revert target.
+      snapshot.syncServerUrl = normUrl(serverSync.serverUrl) ?? '';
+      snapshot.sync = { ...snapshot.sync, serverUrl: serverSync.serverUrl, enabled: serverSync.enabled };
+    }
+  }
+  if (saveOutcome('brandColour') !== 'rejected') {
+    snapshot.brandColour = saveResult('brandColour')
+      ? brandColour
+      : (serverBrand ? serverBrand.primary_colour : snapshot.brandColour);
+  }
+  if (saveOutcome('brandName') !== 'rejected') {
+    snapshot.brandStoreName = saveResult('brandName')
+      ? brandStoreName
+      : (serverBrand ? serverBrand.store_name : snapshot.brandStoreName);
+  }
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function reportSaveOutcome(
+  syncRefusal: string | null,
+  failed: number,
+  attempted: number,
+  saveResult: SaveResultFn,
+  params: Pick<UseSettingsSaveParams, 'addToast' | 'l10n' | 'markSettingsUpdated'>,
+) {
+  const { addToast, l10n, markSettingsUpdated } = params;
+  if (syncRefusal) {
+    // One message that names the field Save objected to, even when another
+    // section failed for its own reason: "some changes were not saved" would
+    // hide the only actionable half of the outcome.
+    addToast({ message: l10n.getString(syncRefusal), type: 'error' });
+  } else if (failed === attempted) {
+    addToast({ message: l10n.getString('settings-save-error'), type: 'error' });
+  } else if (failed > 0) {
+    addToast({ message: l10n.getString('settings-save-partial'), type: 'error' });
+  }
+
+  // Notify SettingsContext so other components reflect the changes. Keyed by name for
+  // the reason given at saveTasks: a positional list here would silently attribute the
+  // wrong keys to the wrong save the moment one is inserted.
+  const updatedKeys: string[] = [];
+  if (saveResult('receipt')) updatedKeys.push('receipt.footer', 'receipt.showCurrency', 'receipt.showTax', 'receipt.paperWidth', 'receipt.showTableNumber', 'receipt.decimalSeparator');
+  if (saveResult('store')) updatedKeys.push('store.name', 'store.address', 'store.taxId', 'store.branch', 'store.currency');
+  if (saveResult('currency')) updatedKeys.push('currency.default');
+  if (saveResult('prefs')) updatedKeys.push('prefs.cardsize', 'prefs.fontsize', 'prefs.font-smoothing');
+  if (saveResult('sync')) updatedKeys.push('sync.serverUrl', 'sync.apiKey', 'sync.enabled');
+  if (saveResult('brandColour')) updatedKeys.push('brand.primary_colour');
+  if (saveResult('brandName')) updatedKeys.push('brand.store_name');
+  if (updatedKeys.length > 0) {
+    markSettingsUpdated(updatedKeys);
+  }
+}
+
 /**
  * Builds and runs the whole save: the five read-backs, then ./saveDiff's plan
  * (one named task per setting family, each gated on "the page edited it AND the
@@ -160,34 +399,8 @@ export function useSettingsSave({
 
     const token = sessionToken ?? '';
 
-    // --- 1. READ BACK ---------------------------------------------------------
-    // One pass over the five sources the seven tasks write. A family whose
-    // read-back fails cannot be diffed, so it cannot be written either: it is
-    // reported as rejected (loudly - the user asked for a save), never silently
-    // skipped, and never sent blind.
-    const reads: [
-      PromiseSettledResult<ReceiptSettingsDto>,
-      PromiseSettledResult<StoreSettingsDto>,
-      PromiseSettledResult<Record<string, string>>,
-      PromiseSettledResult<SyncSettingsDto>,
-      PromiseSettledResult<{ primary_colour: string; store_name: string }>,
-    ] = sessionToken
-      ? await Promise.allSettled([
-          getReceiptSettingsScoped(token),
-          getStoreSettingsScoped(token),
-          getUserPreferencesScoped(token),
-          getSyncSettingsScoped(token),
-          getBrandSettingsScoped(token),
-        ])
-      : [noSession(), noSession(), noSession(), noSession(), noSession()];
-
-    const unwrap = <T>(r: PromiseSettledResult<T>): T | null =>
-      r.status === 'fulfilled' && r.value ? r.value : null;
-    const serverReceipt = unwrap(reads[0]);
-    const serverStore = unwrap(reads[1]);
-    const serverPrefs = unwrap(reads[2]);
-    const serverSync = unwrap(reads[3]);
-    const serverBrand = unwrap(reads[4]);
+    const { serverReceipt, serverStore, serverPrefs, serverSync, serverBrand } =
+      await readBackSettings(sessionToken, token);
 
     // --- 2. PLAN --------------------------------------------------------------
     // The whole diff / merge / fire decision, in data, with no IPC: see
@@ -219,41 +432,8 @@ export function useSettingsSave({
       },
     });
 
-    // A firing task's call, by name. Kept here (not in saveDiff) because these
-    // ARE the IPC writes, and their order is the read-back order above.
-    const runners: Record<SaveTaskName, (payload: Flat) => Promise<unknown>> = {
-      receipt: (p) => setReceiptSettingsScoped(token, p as unknown as ReceiptSettingsDto),
-      store: (p) => setStoreSettingsScoped(token, p as unknown as StoreSettingsDto),
-      currency: () => setCtxCurrency(defaultCurrency, token),
-      prefs: (p) =>
-        setUserPreferencesScoped(
-          token,
-          PREF_KEYS.map((k) => ({ key: k, value: String(p[k]) })),
-        ),
-      sync: (p) => updateSyncSettingsScoped(token, p as unknown as UpdateSyncSettingsArgs),
-      brandColour: () => setBrandPrimaryColour(token, brandColour),
-      brandName: () => setBrandStoreNameApi(token, brandStoreName),
-    };
-
-    // --- 3. ZERO-TASK SHORT-CIRCUIT -------------------------------------------
-    // Everything this page could send already matches the server. The old gate
-    // (failed < saveTasks.length) read 0 < 0 as false and ended as a silent
-    // do-nothing; and it must not be confused with a 1-of-1 failure, which is
-    // why read-back failures are NOT folded into this branch.
-    // A sync pair the backend is guaranteed to refuse (round 52's
-    // `validate_sync_target`) is never sent. Sending it produced only the
-    // generic partial/failed toast, so the operator could not tell which field
-    // Save objected to - and the refusal was counted as a section failure,
-    // making a perfectly saved receipt look unsaved.
-    const plannedSync = planned.find((t) => t.name === 'sync' && t.fires);
-    const syncRefusal = plannedSync
-      ? syncTargetProblem({
-          serverUrl: (plannedSync.payload as unknown as UpdateSyncSettingsArgs).serverUrl ?? null,
-          enabled: (plannedSync.payload as unknown as UpdateSyncSettingsArgs).enabled,
-        })
-      : null;
-    const toSend = planned.filter((t) => t.fires && !(t.name === 'sync' && syncRefusal));
-    const readFailures = readFailedTasks(planned);
+    const runners = saveRunners(token, { defaultCurrency, brandColour, brandStoreName, setCtxCurrency });
+    const { syncRefusal, toSend, readFailures } = planToSend(planned);
     if (toSend.length === 0 && readFailures.length === 0 && !syncRefusal) {
       // Nothing is dirty any more - the draft and the server agree on every
       // field Save could write - but report nothing: no saved flash, no toast.
@@ -294,113 +474,17 @@ export function useSettingsSave({
     // failed" but never towards "at least one saved".
     const attempted = saveTasks.length + readFailures.length + (syncRefusal ? 1 : 0);
 
-    if (succeeded > 0) {
-      setIsDirty(false);
-      setSaved(true);
-      setTimeout(() => setSaved(false), 2000);
-      // Keep the page's store state on the row that actually persisted, so a
-      // skipped store task cannot leave a stale draft looking saved.
-      if (saveResult('store')) setStore(plannedPayload('store') as unknown as StoreSettingsDto);
-      if (saveResult('sync')) {
-        if (syncApiKey) {
-          // Mirror the token to the shared IPC channel so the
-          // Retail Options screen (useCloudSync) can load it.
-          setSettingScoped(sessionToken, 'sync.auth_token', syncApiKey)
-            .catch(() => { /* best-effort */ });
-          setSyncApiKey('');
-        }
-        const sent = plannedPayload('sync') as unknown as UpdateSyncSettingsArgs | null;
-        setSync((prev) => ({
-          ...prev,
-          serverUrl: sent && 'serverUrl' in sent ? sent.serverUrl ?? null : prev.serverUrl,
-          hasApiKey: syncApiKey ? true : prev.hasApiKey,
-          enabled: sent && 'enabled' in sent ? sent.enabled : prev.enabled,
-        }));
-      }
-      refreshBrandSettings();
-    }
+    applySaveSuccess(succeeded, saveResult, plannedPayload, {
+      sessionToken, syncApiKey, setIsDirty, setSaved, setStore, setSync, setSyncApiKey, refreshBrandSettings,
+    });
 
-    // --- 4. SNAPSHOT, PER TASK ------------------------------------------------
-    // This used to sit inside the success branch and rewrite the WHOLE
-    // snapshot, so one rejected task still committed its draft fields as saved
-    // and Revert could no longer get back to the server's real values. Each
-    // family now refreshes only from what is provably on the server: the merged
-    // payload it persisted, or the read-back for a family that was skipped.
-    if (saveOutcome('receipt') !== 'rejected' && serverReceipt) {
-      snapshot.receipt = (saveResult('receipt')
-        ? plannedPayload('receipt')
-        : serverReceipt) as unknown as ReceiptSettingsDto;
-    }
-    if (saveOutcome('store') !== 'rejected' && serverStore) {
-      snapshot.store = (saveResult('store')
-        ? plannedPayload('store')
-        : serverStore) as unknown as StoreSettingsDto;
-    }
-    if (saveOutcome('currency') !== 'rejected' && saveResult('currency')) {
-      snapshot.defaultCurrency = defaultCurrency;
-    }
-    if (saveOutcome('prefs') !== 'rejected' && saveResult('prefs')) {
-      const p = plannedPayload('prefs');
-      if (p) {
-        snapshot.displayCardSize = Number(p['cardsize']);
-        snapshot.displayFontSize = Number(p['fontsize']);
-        snapshot.displayFontSmoothing = String(p['font-smoothing']);
-      }
-    }
-    if (saveOutcome('sync') !== 'rejected') {
-      const sent = plannedPayload('sync') as unknown as UpdateSyncSettingsArgs | null;
-      if (saveResult('sync') && sent) {
-        snapshot.syncServerUrl = sent.serverUrl ?? '';
-        snapshot.sync = {
-          ...snapshot.sync,
-          serverUrl: sent.serverUrl ?? null,
-          enabled: sent.enabled,
-          hasApiKey: syncApiKey ? true : snapshot.sync.hasApiKey,
-        };
-      } else if (serverSync) {
-        // Skipped: the server still holds what it held; a draft placeholder URL
-        // must not become the Revert target.
-        snapshot.syncServerUrl = normUrl(serverSync.serverUrl) ?? '';
-        snapshot.sync = { ...snapshot.sync, serverUrl: serverSync.serverUrl, enabled: serverSync.enabled };
-      }
-    }
-    if (saveOutcome('brandColour') !== 'rejected') {
-      snapshot.brandColour = saveResult('brandColour')
-        ? brandColour
-        : (serverBrand ? serverBrand.primary_colour : snapshot.brandColour);
-    }
-    if (saveOutcome('brandName') !== 'rejected') {
-      snapshot.brandStoreName = saveResult('brandName')
-        ? brandStoreName
-        : (serverBrand ? serverBrand.store_name : snapshot.brandStoreName);
-    }
+    refreshSnapshotCore(snapshot, saveOutcome, saveResult, plannedPayload, serverReceipt, serverStore, defaultCurrency);
+    refreshSnapshotSyncBrand(snapshot, saveOutcome, saveResult, plannedPayload, serverSync, serverBrand, {
+      syncApiKey, brandColour, brandStoreName,
+    });
     savedSnapshotRef.current = snapshot;
 
-    if (syncRefusal) {
-      // One message that names the field Save objected to, even when another
-      // section failed for its own reason: "some changes were not saved" would
-      // hide the only actionable half of the outcome.
-      addToast({ message: l10n.getString(syncRefusal), type: 'error' });
-    } else if (failed === attempted) {
-      addToast({ message: l10n.getString('settings-save-error'), type: 'error' });
-    } else if (failed > 0) {
-      addToast({ message: l10n.getString('settings-save-partial'), type: 'error' });
-    }
-
-    // Notify SettingsContext so other components reflect the changes. Keyed by name for
-    // the reason given at saveTasks: a positional list here would silently attribute the
-    // wrong keys to the wrong save the moment one is inserted.
-    const updatedKeys: string[] = [];
-    if (saveResult('receipt')) updatedKeys.push('receipt.footer', 'receipt.showCurrency', 'receipt.showTax', 'receipt.paperWidth', 'receipt.showTableNumber', 'receipt.decimalSeparator');
-    if (saveResult('store')) updatedKeys.push('store.name', 'store.address', 'store.taxId', 'store.branch', 'store.currency');
-    if (saveResult('currency')) updatedKeys.push('currency.default');
-    if (saveResult('prefs')) updatedKeys.push('prefs.cardsize', 'prefs.fontsize', 'prefs.font-smoothing');
-    if (saveResult('sync')) updatedKeys.push('sync.serverUrl', 'sync.apiKey', 'sync.enabled');
-    if (saveResult('brandColour')) updatedKeys.push('brand.primary_colour');
-    if (saveResult('brandName')) updatedKeys.push('brand.store_name');
-    if (updatedKeys.length > 0) {
-      markSettingsUpdated(updatedKeys);
-    }
+    reportSaveOutcome(syncRefusal, failed, attempted, saveResult, { addToast, l10n, markSettingsUpdated });
 
     setSaving(false);
   };

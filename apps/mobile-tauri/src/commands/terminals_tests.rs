@@ -173,7 +173,7 @@ fn list_terminal_overrides_empty() {
     store.create_terminal(&t).unwrap();
 
     let overrides = store.list_terminal_overrides(&t.id).unwrap();
-    assert!(overrides.is_empty());
+    assert_eq!(overrides, []);
 }
 
 #[test]
@@ -244,8 +244,8 @@ fn set_terminal_override_insert() {
     assert_eq!(o.feature, "cash-payment");
     assert!(!o.enabled);
     assert_eq!(o.terminal_id, t.id);
-    assert!(!o.created_at.is_empty());
-    assert!(!o.updated_at.is_empty());
+    assert_ne!(o.created_at, "");
+    assert_ne!(o.updated_at, "");
 }
 
 #[test]
@@ -458,7 +458,7 @@ fn update_terminal_result_serialize() {
 fn sign_binding_roundtrip_matches() {
     let keyring = kasirmu_security::InMemoryKeyring::new();
     let sig = sign_binding(&keyring, "term-1", "store-a", "ws-a-1").unwrap();
-    assert!(!sig.is_empty());
+    assert_ne!(sig, "");
     assert_eq!(
         sign_binding(&keyring, "term-1", "store-a", "ws-a-1").unwrap(),
         sig,
@@ -636,7 +636,8 @@ fn set_device_binding_args_debug() {
 // handle_invoke\|ipc::Command' -- apps/mobile-tauri apps/desktop-tauri
 // ui/src` returns NO files: not one test in this repository crosses the IPC
 // boundary. So the `user_id: String` that made five of these commands
-// unreachable on a real tablet — rejected by `command.rs:100` before their
+// comment-citation: allow: vendored Tauri source, resolved in the cargo registry, not this tree
+// unreachable on a real tablet — rejected by `tauri-2.11.3/src/ipc/command.rs:100` before their
 // bodies ran, twice in this programme now, settings then terminals — is
 // undetectable by any test that exists, and no test in this file will ever
 // detect its return. See the argument-shape gate proposed in the plan file.

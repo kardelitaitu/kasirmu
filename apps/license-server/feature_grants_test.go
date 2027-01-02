@@ -156,6 +156,59 @@ func TestFeatureGrants_IdempotentRePost_SameSignedPayload(t *testing.T) {
 	}
 }
 
+// TestFeatureGrants_IdempotentRePost_AcrossSecondBoundary pins the
+// re-POST idempotence deterministically: the stored payload is re-signed
+// with an issued_at far in the past (as if the first POST landed in an
+// earlier second), so a re-POST of the same grants must return that
+// exact payload instead of minting a fresh issued_at. The plain
+// back-to-back re-POST above only straddles a second boundary by luck.
+func TestFeatureGrants_IdempotentRePost_AcrossSecondBoundary(t *testing.T) {
+	app, mux := dashboardMux(t)
+	defer app.Cleanup()
+	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
+	subID := grantSubID(t, app, "fg-idem-boundary@test.com")
+	body := `{"grants":{"supports_qris":true}}`
+
+	first := doJSON(mux, http.MethodPost,
+		"/api/v1/admin/subscriptions/"+subID+"/feature-grants", "Bearer secret-admin-key", body)
+	if first.Code != http.StatusOK {
+		t.Fatalf("first expected 200, got %d: %s", first.Code, first.Body.String())
+	}
+
+	// Backdate the stored signed payload (re-signed, so payload and
+	// signature stay a consistent pair) to simulate the first POST
+	// having landed in an earlier second.
+	sub, err := app.FindRecordById("subscriptions", subID)
+	if err != nil {
+		t.Fatalf("find sub: %v", err)
+	}
+	var stored SubscriptionPayload
+	if err := json.Unmarshal([]byte(sub.GetString("signed_payload")), &stored); err != nil {
+		t.Fatalf("unmarshal stored payload: %v", err)
+	}
+	stored.IssuedAt = "2020-01-01T00:00:00Z"
+	backdated, signature, err := signSubscription(stored)
+	if err != nil {
+		t.Fatalf("re-sign backdated payload: %v", err)
+	}
+	sub.Set("signed_payload", backdated)
+	sub.Set("signature", signature)
+	if err := app.Save(sub); err != nil {
+		t.Fatalf("save backdated sub: %v", err)
+	}
+
+	second := doJSON(mux, http.MethodPost,
+		"/api/v1/admin/subscriptions/"+subID+"/feature-grants", "Bearer secret-admin-key", body)
+	if second.Code != http.StatusOK {
+		t.Fatalf("second expected 200, got %d: %s", second.Code, second.Body.String())
+	}
+	var b2 map[string]any
+	_ = json.Unmarshal(second.Body.Bytes(), &b2)
+	if b2["signed_payload"] != backdated {
+		t.Fatalf("re-POST across a second boundary changed signed_payload (not idempotent):\n%v\n%v", backdated, b2["signed_payload"])
+	}
+}
+
 func TestFeatureGrants_SubscriptionNotFound(t *testing.T) {
 	app, mux := dashboardMux(t)
 	defer app.Cleanup()
@@ -338,8 +391,8 @@ func TestFeatureGrantsForTenant_EmptyUnknownAndUnsetAreNil(t *testing.T) {
 	minSub.Set("tenant_id", []string{tenant.Id})
 	minSub.Set("tier_key", "pro")
 	minSub.Set("status", "active")
-	minSub.Set("starts_at", "2026-01-01T00:00:00Z")
-	minSub.Set("expires_at", futureSeedExpiryString())
+	minSub.Set("starts_at", pastTestStartRFC3339())
+	minSub.Set("expires_at", futureTestExpiryRFC3339())
 	minSub.Set("signed_payload", "{}")
 	minSub.Set("signature", "test")
 	if err := minimal.Save(minSub); err != nil {
@@ -771,7 +824,7 @@ func TestRenew_CopiesFeatureGrantsToNewSubscriptionRow(t *testing.T) {
 	if err := app.Save(subs[0]); err != nil {
 		t.Fatalf("save grants on seed sub: %v", err)
 	}
-	seedLicenseKey(t, app, "OZ-RNW-GRANT-01", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-RNW-GRANT-01", "pro", "unused", futureTestExpiryRFC3339())
 
 	rec := doJSON(mux, http.MethodPost, "/api/v1/license/renew",
 		"Bearer rnwgrantkey0001",
@@ -900,8 +953,10 @@ func TestFeatureGrants_MissingOrNullGrantsRefusedNotClear(t *testing.T) {
 // did not happen), and duplicate keys resolved by decoder accident -- a
 // duplicated "grants" merged into one map instead of either
 // instruction, and a duplicated feature key silently picked one of
-// two conflicting instructions. Such bodies must refuse 400, name the
-// offending field, and write nothing. Mirrors the license-addons /
+// two conflicting instructions. A grants value that is not an object
+// (a list of feature keys, a string grant value) and an empty body
+// likewise refuse instead of being read as a clear or a no-op. Such
+// bodies must refuse 400, name the offending field, and write nothing. Mirrors the license-addons /
 // set-region strict-field refusals.
 func TestFeatureGrants_UnknownCaseVariantTrailingOrDuplicateFieldRefuses(t *testing.T) {
 	app, mux := dashboardMux(t)
@@ -922,7 +977,7 @@ func TestFeatureGrants_UnknownCaseVariantTrailingOrDuplicateFieldRefuses(t *test
 	seededPayload := sub.GetString("signed_payload")
 
 	for _, tc := range []struct{ name, body, want string }{
-		{"unknown expiry field", `{"grants":{"supports_qris":true},"expires_at":"2027-01-01"}`, "expires_at"},
+		{"unknown expiry field", "{\"grants\":{\"supports_qris\":true},\"expires_at\":\"" + futureTestDate() + "\"}", "expires_at"},
 		{"unknown tenant field", `{"grants":{"supports_qris":true},"tenant_id":"other"}`, "tenant_id"},
 		{"case-variant Grants", `{"Grants":{"supports_qris":true}}`, "Grants"},
 		{"case-variant GRANTS", `{"GRANTS":{"supports_qris":true}}`, "GRANTS"},
@@ -930,6 +985,9 @@ func TestFeatureGrants_UnknownCaseVariantTrailingOrDuplicateFieldRefuses(t *test
 		{"trailing garbage", `{"grants":{"supports_qris":true}} garbage`, "invalid JSON body"},
 		{"duplicate grants clears", `{"grants":{"supports_qris":true},"grants":{}}`, "duplicate"},
 		{"duplicate feature key", `{"grants":{"supports_qris":true,"supports_qris":false}}`, "duplicate"},
+		{"grants as array of keys", `{"grants":["supports_qris"]}`, "invalid JSON body"},
+		{"grant value as string", `{"grants":{"supports_qris":"yes"}}`, "invalid JSON body"},
+		{"empty body", ``, "invalid JSON body"},
 	} {
 		rec := doJSON(mux, http.MethodPost, url, "Bearer secret-admin-key", tc.body)
 		if rec.Code != http.StatusBadRequest {

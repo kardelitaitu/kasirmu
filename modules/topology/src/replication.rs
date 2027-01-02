@@ -933,6 +933,62 @@ fn check_duplicate_revision_content(
     Ok(())
 }
 
+/// Monotonic next-revision gate (I4 & T5): past the duplicate
+/// shortcut, only the immediate successor of the watermark may
+/// apply, and only on the base that watermark implies -- a gap
+/// refuses as a gap, a wrong predecessor as a conflict. The
+/// genesis watermark accepts an explicit base of 0 alongside no
+/// predecessor.
+fn check_next_revision_order(
+    item: &RemoteTopologyRevision,
+    incoming_rev: u64,
+    local_watermark: u64,
+) -> Result<(), TopologyReplicationError> {
+    if incoming_rev != local_watermark + 1 {
+        return Err(TopologyReplicationError::ConcurrencyGap {
+            expected: local_watermark + 1,
+            received: item.revision,
+        });
+    }
+
+    let expected_base = if local_watermark == 0 {
+        None
+    } else {
+        Some(local_watermark as i64)
+    };
+    if item.base_revision != expected_base
+        && !(local_watermark == 0 && item.base_revision == Some(0))
+    {
+        return Err(TopologyReplicationError::ConcurrencyConflict {
+            expected: local_watermark,
+            received: item.base_revision,
+        });
+    }
+    Ok(())
+}
+
+/// Honour a server-set pin inside the caller's transaction, on
+/// both the duplicate-replay and first-apply paths: set, never
+/// clear, so an unpinned replay cannot drop a pin stored
+/// locally or remotely. Exact branch identity (`COLLATE BINARY`,
+/// see `load_topology_revision_row`): under a loosened column
+/// collation the update would also pin a case-variant branch's
+/// row at the same revision.
+fn honour_remote_pin(
+    conn: &Connection,
+    item: &RemoteTopologyRevision,
+    revision: i64,
+) -> Result<(), TopologyReplicationError> {
+    if item.pinned {
+        conn.execute(
+            "UPDATE topology_revisions SET pinned = 1
+             WHERE branch_id = ?1 COLLATE BINARY AND revision = ?2",
+            params![item.branch_id, revision],
+        )?;
+    }
+    Ok(())
+}
+
 /// Apply a single verified remote revision within an atomic SQLite transaction (I2 & T3).
 pub fn apply_single_replicated_revision(
     conn: &mut Connection,
@@ -979,39 +1035,14 @@ pub fn apply_single_replicated_revision(
         // known-good snapshot the first-apply path would have kept.
         // Fail-safe direction only: set, never clear -- an unpinned
         // replay must not drop a pin stored locally or remotely.
-        if item.pinned {
-            tx.execute(
-                "UPDATE topology_revisions SET pinned = 1
-                 WHERE branch_id = ?1 COLLATE BINARY AND revision = ?2",
-                params![item.branch_id, item.revision],
-            )?;
-        }
+        honour_remote_pin(&tx, item, item.revision)?;
         tx.commit()?;
         return Ok(RevisionApplyOutcome::SkippedDuplicate {
             revision: incoming_rev,
         });
     }
 
-    if incoming_rev != local_watermark + 1 {
-        return Err(TopologyReplicationError::ConcurrencyGap {
-            expected: local_watermark + 1,
-            received: item.revision,
-        });
-    }
-
-    let expected_base = if local_watermark == 0 {
-        None
-    } else {
-        Some(local_watermark as i64)
-    };
-    if item.base_revision != expected_base
-        && !(local_watermark == 0 && item.base_revision == Some(0))
-    {
-        return Err(TopologyReplicationError::ConcurrencyConflict {
-            expected: local_watermark,
-            received: item.base_revision,
-        });
-    }
+    check_next_revision_order(item, incoming_rev, local_watermark)?;
 
     // 2. Cryptographic signature and semantic graph validation (I3, I5, T4)
     let (diagram_str, nodes, wires) = verify_remote_topology_revision(item, config)?;
@@ -1072,13 +1103,7 @@ pub fn apply_single_replicated_revision(
     // pinned snapshot stops being restorable on this terminal. The
     // flag is unsigned outer metadata, yet honouring it only ever
     // preserves a snapshot -- the fail-safe direction.
-    if item.pinned {
-        tx.execute(
-            "UPDATE topology_revisions SET pinned = 1
-             WHERE branch_id = ?1 COLLATE BINARY AND revision = ?2",
-            params![item.branch_id, incoming_rev as i64],
-        )?;
-    }
+    honour_remote_pin(&tx, item, incoming_rev as i64)?;
 
     // 6. Commit atomic transaction
     tx.commit()?;

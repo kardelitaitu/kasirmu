@@ -140,12 +140,12 @@ fn volume_dir(path: &Path) -> std::path::PathBuf {
                 // shape an operator configures on purpose: a backup
                 // destination symlinked onto another drive. Follow the
                 // link first, then walk up from where it points.
-                if followed < 40 {
-                    if let Some(resolved) = resolve_dangling_symlink(&candidate) {
-                        followed += 1;
-                        candidate = resolved;
-                        continue;
-                    }
+                if followed < 40
+                    && let Some(resolved) = resolve_dangling_symlink(&candidate)
+                {
+                    followed += 1;
+                    candidate = resolved;
+                    continue;
                 }
                 match candidate.parent() {
                     Some(parent) => candidate = parent.to_path_buf(),
@@ -201,10 +201,10 @@ fn resolve_dangling_symlink(candidate: &Path) -> Option<std::path::PathBuf> {
         // Only a non-empty suffix is pushed: pushing an empty one appends
         // a trailing separator, and lstat on "link/" no longer names the
         // link, which would stop a chain of dangling links resolving.
-        if let Ok(suffix) = candidate.strip_prefix(prefix) {
-            if !suffix.as_os_str().is_empty() {
-                resolved.push(suffix);
-            }
+        if let Ok(suffix) = candidate.strip_prefix(prefix)
+            && !suffix.as_os_str().is_empty()
+        {
+            resolved.push(suffix);
         }
         return Some(resolved);
     }

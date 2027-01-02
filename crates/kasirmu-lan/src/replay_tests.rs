@@ -102,7 +102,7 @@ async fn drain_reports_source_addr_and_new_pushes_reattach_it() {
     assert_eq!(first.source_addr.as_deref(), Some("10.0.0.5:41000"));
     // Empty identity drains silently.
     let none = buffer.drain(&dev("kds-9")).await;
-    assert!(none.events.is_empty());
+    assert_eq!(none.events, [] as [std::string::String; 0]);
     assert_eq!(none.source_addr, None);
     // After the tablet reconnects elsewhere and drops again, the queue
     // follows it: the next drain reports the NEW source address.
@@ -550,7 +550,7 @@ async fn replay_after_eviction_reports_exactly_the_survivors() {
 #[tokio::test]
 async fn empty_device_id_peers_do_not_share_a_queue() {
     let empty = PeerSubscription {
-        device_id: Some(String::new()),
+        device_id: Some(String::default()),
         station_ids: vec![],
     };
     let key_a = ReplayKey::from_subscription(Some(&empty), "10.0.0.1:1000");

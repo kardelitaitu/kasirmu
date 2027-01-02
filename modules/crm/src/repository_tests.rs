@@ -14,9 +14,9 @@ fn make_customer(id: &str, name: &str) -> Customer {
         loyalty_points: 0,
         total_spent_minor: 0,
         currency: "USD".into(),
-        notes: String::new(),
-        created_at: String::new(),
-        updated_at: String::new(),
+        notes: String::default(),
+        created_at: String::default(),
+        updated_at: String::default(),
     }
 }
 
@@ -1299,7 +1299,7 @@ fn blank_erased_at_tombstone_never_resurrects_or_frees_id() {
             matches!(err, CrmError::Validation { field, .. } if field == "id"),
             "expected Validation on id reusing blank tombstone {id}, got {err:?}"
         );
-        drop(tx);
+        drop(tx); // skipcq: RS-E1011 -- rusqlite Transaction is not Copy; early drop rolls it back before the row check
         let (name, total_spent): (String, i64) = conn
             .query_row(
                 "SELECT name, total_spent_minor FROM customers WHERE id = ?1",

@@ -19,8 +19,6 @@ use serde::{Deserialize, Serialize};
 use foundation::time_verdict::{Boundary, deadline_verdict};
 
 use crate::error::CoreError;
-// The workspace-type consts are used by `subscription::tier` alone; the row type
-// and the lifecycle/quota code below need none of them.
 
 /// Maximum clock skew tolerance before detecting tampering (30 seconds).
 ///
@@ -30,13 +28,13 @@ use crate::error::CoreError;
 /// without producing false positives on slow or paused devices.
 const CLOCK_SKEW_TOLERANCE_SECONDS: i64 = 30;
 
-/// The signature the initial schema seeds for an install that has never
-/// consulted a licence server.
+/// The signature an install that has never consulted a licence server
+/// once carried.
 ///
-/// Seeded at `crates/kasirmu-core/migrations/20260813_init.sql:1514` — whose
-/// generated PostgreSQL twin repeats it at `20260813_init.pg.sql:2101`, so
-/// edit the `.sql` and re-run `scripts/db/generate-pg-migration.py` — which means
-/// it is present on every fresh install, desktop and tablet alike.
+/// The initial schema no longer seeds it: the removal is recorded at
+/// `crates/kasirmu-core/migrations/20260813_init.sql:1512`, and a
+/// provisioned terminal gets a real signed subscription instead. The
+/// marker survives for rows that already carry it.
 ///
 /// It is not a signature. It is a marker meaning "no licence has been
 /// activated here yet", and [`TenantSubscription::verify_signature`] is the
@@ -83,7 +81,10 @@ impl InstanceStatus {
 
 // ── Subscription Tier ────────────────────────────────────────────────
 
-pub mod tier;
+/// Tier definitions live in `foundation` since 2026-12-31
+/// (core-ceiling extraction); re-exported so
+/// `kasirmu_core::subscription::tier::…` paths are unchanged.
+pub use foundation::subscription_tier as tier;
 pub use tier::SubscriptionTier;
 
 // ── Subscription Row ──────────────────────────────────────────────────
@@ -128,7 +129,7 @@ pub struct TenantSubscription {
 /// response value on this struct while the settings row held the
 /// machine-bound ciphertext, so the row carried the weaker of two copies of
 /// one credential. It no longer does — since `5e054714e` both call sites
-/// (`license.rs:174` on activate, `license.rs:285` on renew) hand
+/// (`crates/kasirmu-bridge/src/license.rs:197` on activate, `crates/kasirmu-bridge/src/license.rs:466` on renew) hand
 /// `store_subscription` four arguments and no key, so this struct never
 /// receives one. That makes `signature` and `signed_payload` the live
 /// secrets on this row and `api_key` the least of the three; all three stay
@@ -558,8 +559,10 @@ impl TenantSubscription {
     /// Verify the subscription signature and ensure neither tenant nor device is revoked in the CRL.
     ///
     /// Checks the cached Certificate/Licence Revocation List (ADR #58 §2.1/§2.2),
-    /// matched against the SERVER tenant (see `Self::crl_tenant_identity`),
-    /// never the row key. If the tenant or device is present in the CRL, or
+    /// matched against the SERVER tenant — the stored `license.tenant_id`
+    /// setting, falling back to the signed payload's tenant — never the
+    /// `tenant_subscription` row key. If the tenant or device is present
+    /// in the CRL, or
     /// if the subscription status is already `"revoked"`, returns
     /// [`CoreError::LicenseRevoked`].
     pub fn verify_signature_with_crl(

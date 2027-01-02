@@ -22,6 +22,154 @@ import { hasChanges } from './helpers';
  * Consumes `useSettings()` for shared config and
  * `useTerminalHardware(terminalId)` for register-local kitchen printer.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function RestaurantPrinterCards({
+  terminalId,
+  hw,
+}: {
+  terminalId: string | undefined;
+  hw: ReturnType<typeof useTerminalHardware>;
+}) {
+  return (
+    <>
+    {/* Receipt printer — cash register receipt printer */}
+    {terminalId && (
+      <Card
+        shadow="sm"
+        header={
+          <h2 className="settings-section-title">
+            <Localized id="workspace-pos-printer-heading">Printer</Localized>
+          </h2>
+        }
+      >
+        <div className="settings-form">
+          <div className="settings-field settings-field--horizontal">
+            <label htmlFor="resto-printer-conn" className="settings-label">
+              <Localized id="workspace-pos-printer-connection">Connection</Localized>
+            </label>
+            <SettingsSelect
+              id="resto-printer-conn"
+              value={hw.profile?.hardware.printer.connection ?? 'auto'}
+              onChange={(v) => hw.updatePrinter({ connection: v as 'network' | 'usb' | 'serial' | 'bluetooth' | 'auto' })}
+              options={[
+                { value: 'auto', label: 'Auto' },
+                { value: 'network', label: 'Network' },
+                { value: 'bluetooth', label: 'Bluetooth' },
+                { value: 'usb', label: 'USB' },
+                { value: 'serial', label: 'Serial' },
+              ]}
+            />
+          </div>
+          {hw.profile?.hardware.printer.connection === 'network' && (
+            <div className="settings-field settings-field--horizontal">
+              <label htmlFor="resto-printer-ip" className="settings-label">
+                <Localized id="workspace-pos-printer-ip">IP Address</Localized>
+              </label>
+              <input
+                id="resto-printer-ip"
+                type="text"
+                className="settings-input"
+                value={hw.profile.hardware.printer.devicePath}
+                onChange={(e) => hw.updatePrinter({ devicePath: e.target.value })}
+                placeholder="192.168.1.100"
+              />
+            </div>
+          )}
+          {hw.profile?.hardware.printer.connection === 'bluetooth' && (
+            <div className="settings-field settings-field--horizontal">
+              <label htmlFor="resto-printer-bt" className="settings-label">
+                <Localized id="workspace-pos-printer-bluetooth">Device Address (MAC)</Localized>
+              </label>
+              <input
+                id="resto-printer-bt"
+                type="text"
+                className="settings-input"
+                placeholder="00:11:22:33:44:55"
+                value={hw.profile.hardware.printer.devicePath}
+                onChange={(e) => hw.updatePrinter({ devicePath: e.target.value })}
+              />
+            </div>
+          )}
+          <div className="settings-field settings-field--horizontal">
+            <label htmlFor="resto-printer-paper" className="settings-label">
+              <Localized id="workspace-pos-printer-paper-size">Paper Size</Localized>
+            </label>
+            <SettingsSelect
+              id="resto-printer-paper"
+              value={hw.profile?.hardware.printer.paperSize ?? '80'}
+              onChange={(v) => hw.updatePrinter({ paperSize: v as '58' | '80' | 'a4' | 'letter' })}
+              options={[
+                { value: '80', label: '80 mm' },
+                { value: '58', label: '58 mm' },
+              ]}
+            />
+          </div>
+        </div>
+      </Card>
+    )}
+
+    {terminalId && <RestaurantKitchenPrinterCard hw={hw} />}
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function RestaurantKitchenPrinterCard({
+  hw,
+}: {
+  hw: ReturnType<typeof useTerminalHardware>;
+}) {
+  const { l10n } = useLocalization();
+  return (
+    <>
+    <Card
+      shadow="sm"
+      header={
+        <h2 className="settings-section-title">
+          <Localized id="workspace-resto-kitchen-printer-heading">Kitchen Printer</Localized>
+        </h2>
+      }
+    >
+      <div className="settings-form">
+        <div className="settings-field settings-field--horizontal">
+          <label htmlFor="resto-kp-conn" className="settings-label">
+            <Localized id="workspace-resto-kp-connection">Connection</Localized>
+          </label>
+          <SettingsSelect
+            id="resto-kp-conn"
+            value={hw.profile?.hardware.kitchenPrinter.connection ?? 'disabled'}
+            onChange={(v) => hw.updateKitchenPrinter({ connection: v as 'network' | 'usb' | 'serial' | 'auto' | 'disabled' })}
+            options={[
+              { value: 'disabled', label: requiredLocalized(l10n, 'workspace-resto-kp-disabled') },
+              { value: 'network', label: 'Network' },
+              { value: 'usb', label: 'USB' },
+              { value: 'serial', label: 'Serial' },
+            ]}
+          />
+        </div>
+        {hw.profile?.hardware.kitchenPrinter.connection === 'network' && (
+          <div className="settings-field settings-field--horizontal">
+            <label htmlFor="resto-kp-ip" className="settings-label">
+              <Localized id="workspace-resto-kp-ip">Kitchen Printer IP</Localized>
+            </label>
+            <input
+              id="resto-kp-ip"
+              type="text"
+              className="settings-input"
+              value={hw.profile?.hardware.kitchenPrinter.devicePath ?? ''}
+              onChange={(e) => {
+                hw.updateKitchenPrinter({ devicePath: e.target.value });
+              }}
+              placeholder="192.168.1.50"
+            />
+          </div>
+        )}
+      </div>
+    </Card>
+    </>
+  );
+}
+
 export function WorkspaceRestaurantPosSettings({
   terminalId,
   // `userId` is deliberately not destructured: the only thing that read it was the unscoped
@@ -212,13 +360,13 @@ export function WorkspaceRestaurantPosSettings({
       // Notify other cards that receipt and restaurant settings changed.
       //
       // EVERY receipt key the `setReceiptSettingsScoped` payload above writes must appear
-      // here: this is the refetch broadcast (SettingsContext.tsx:185-196), so a key that is
+      // here: this is the refetch broadcast (SettingsContext.tsx:621-640), so a key that is
       // persisted without being announced leaves every other mounted surface holding its
       // stale copy until an unrelated refetch. This listed only `receipt.showTableNumber`
       // against a ten-key write, so showCurrency, decimalSeparator, showTax, footer,
       // paperWidth and the four margins were saved silently.
       //
-      // `RestaurantReceiptsScreen.tsx:1085-1096` writes the same receipt keys and announces
+      // `RestaurantReceiptsScreen.tsx:3149-3160` writes the same receipt keys and announces
       // all ten — that screen is the reference, and the assertion below mirrors the payload
       // rather than re-typing it so the two cannot drift apart again.
       markSettingsUpdated([
@@ -333,129 +481,7 @@ export function WorkspaceRestaurantPosSettings({
         </div>
       </Card>
 
-      {/* Receipt printer — cash register receipt printer */}
-      {terminalId && (
-        <Card
-          shadow="sm"
-          header={
-            <h2 className="settings-section-title">
-              <Localized id="workspace-pos-printer-heading">Printer</Localized>
-            </h2>
-          }
-        >
-          <div className="settings-form">
-            <div className="settings-field settings-field--horizontal">
-              <label htmlFor="resto-printer-conn" className="settings-label">
-                <Localized id="workspace-pos-printer-connection">Connection</Localized>
-              </label>
-              <SettingsSelect
-                id="resto-printer-conn"
-                value={hw.profile?.hardware.printer.connection ?? 'auto'}
-                onChange={(v) => hw.updatePrinter({ connection: v as 'network' | 'usb' | 'serial' | 'bluetooth' | 'auto' })}
-                options={[
-                  { value: 'auto', label: 'Auto' },
-                  { value: 'network', label: 'Network' },
-                  { value: 'bluetooth', label: 'Bluetooth' },
-                  { value: 'usb', label: 'USB' },
-                  { value: 'serial', label: 'Serial' },
-                ]}
-              />
-            </div>
-            {hw.profile?.hardware.printer.connection === 'network' && (
-              <div className="settings-field settings-field--horizontal">
-                <label htmlFor="resto-printer-ip" className="settings-label">
-                  <Localized id="workspace-pos-printer-ip">IP Address</Localized>
-                </label>
-                <input
-                  id="resto-printer-ip"
-                  type="text"
-                  className="settings-input"
-                  value={hw.profile.hardware.printer.devicePath}
-                  onChange={(e) => hw.updatePrinter({ devicePath: e.target.value })}
-                  placeholder="192.168.1.100"
-                />
-              </div>
-            )}
-            {hw.profile?.hardware.printer.connection === 'bluetooth' && (
-              <div className="settings-field settings-field--horizontal">
-                <label htmlFor="resto-printer-bt" className="settings-label">
-                  <Localized id="workspace-pos-printer-bluetooth">Device Address (MAC)</Localized>
-                </label>
-                <input
-                  id="resto-printer-bt"
-                  type="text"
-                  className="settings-input"
-                  placeholder="00:11:22:33:44:55"
-                  value={hw.profile.hardware.printer.devicePath}
-                  onChange={(e) => hw.updatePrinter({ devicePath: e.target.value })}
-                />
-              </div>
-            )}
-            <div className="settings-field settings-field--horizontal">
-              <label htmlFor="resto-printer-paper" className="settings-label">
-                <Localized id="workspace-pos-printer-paper-size">Paper Size</Localized>
-              </label>
-              <SettingsSelect
-                id="resto-printer-paper"
-                value={hw.profile?.hardware.printer.paperSize ?? '80'}
-                onChange={(v) => hw.updatePrinter({ paperSize: v as '58' | '80' | 'a4' | 'letter' })}
-                options={[
-                  { value: '80', label: '80 mm' },
-                  { value: '58', label: '58 mm' },
-                ]}
-              />
-            </div>
-          </div>
-        </Card>
-      )}
-
-      {/* Kitchen printer — separate from receipt printer */}
-      {terminalId && (
-        <Card
-          shadow="sm"
-          header={
-            <h2 className="settings-section-title">
-              <Localized id="workspace-resto-kitchen-printer-heading">Kitchen Printer</Localized>
-            </h2>
-          }
-        >
-          <div className="settings-form">
-            <div className="settings-field settings-field--horizontal">
-              <label htmlFor="resto-kp-conn" className="settings-label">
-                <Localized id="workspace-resto-kp-connection">Connection</Localized>
-              </label>
-              <SettingsSelect
-                id="resto-kp-conn"
-                value={hw.profile?.hardware.kitchenPrinter.connection ?? 'disabled'}
-                onChange={(v) => hw.updateKitchenPrinter({ connection: v as 'network' | 'usb' | 'serial' | 'auto' | 'disabled' })}
-                options={[
-                  { value: 'disabled', label: requiredLocalized(l10n, 'workspace-resto-kp-disabled') },
-                  { value: 'network', label: 'Network' },
-                  { value: 'usb', label: 'USB' },
-                  { value: 'serial', label: 'Serial' },
-                ]}
-              />
-            </div>
-            {hw.profile?.hardware.kitchenPrinter.connection === 'network' && (
-              <div className="settings-field settings-field--horizontal">
-                <label htmlFor="resto-kp-ip" className="settings-label">
-                  <Localized id="workspace-resto-kp-ip">Kitchen Printer IP</Localized>
-                </label>
-                <input
-                  id="resto-kp-ip"
-                  type="text"
-                  className="settings-input"
-                  value={hw.profile?.hardware.kitchenPrinter.devicePath ?? ''}
-                  onChange={(e) => {
-                    hw.updateKitchenPrinter({ devicePath: e.target.value });
-                  }}
-                  placeholder="192.168.1.50"
-                />
-              </div>
-            )}
-          </div>
-        </Card>
-      )}
+      <RestaurantPrinterCards terminalId={terminalId} hw={hw} />
 
       {loadFailed && (
         <div className="settings-error-banner" role="alert" data-testid="resto-card-load-error">

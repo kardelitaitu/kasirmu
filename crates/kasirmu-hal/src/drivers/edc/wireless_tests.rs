@@ -39,7 +39,7 @@ fn address_is_reachable_from_either_variant() {
         WirelessTarget::Bluetooth("AA:BB".into()),
         WirelessTarget::Network("10.0.0.1:1".into()),
     ] {
-        assert!(!target.address().is_empty());
+        assert_ne!(target.address(), "");
     }
 }
 

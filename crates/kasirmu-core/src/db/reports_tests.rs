@@ -402,7 +402,7 @@ fn top_products_ranks_by_gross_profit_when_requested() {
         None,
         &CreateProductAttributes {
             cost_minor: 900,
-            ..Default::default()
+            ..CreateProductAttributes::default()
         },
     )
     .unwrap();
@@ -416,7 +416,7 @@ fn top_products_ranks_by_gross_profit_when_requested() {
         None,
         &CreateProductAttributes {
             cost_minor: 100,
-            ..Default::default()
+            ..CreateProductAttributes::default()
         },
     )
     .unwrap();
@@ -489,7 +489,7 @@ fn top_products_with_costs_and_snapshot_fallback() {
         None,
         &CreateProductAttributes {
             cost_minor: 150,
-            ..Default::default()
+            ..CreateProductAttributes::default()
         },
     )
     .unwrap();
@@ -516,7 +516,7 @@ fn top_products_with_costs_and_snapshot_fallback() {
         "COFFEE",
         &UpdateProductAttributes {
             cost_minor: Some(999),
-            ..Default::default()
+            ..UpdateProductAttributes::default()
         },
     )
     .unwrap();

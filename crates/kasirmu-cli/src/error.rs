@@ -102,7 +102,7 @@ fn capitalize(entity: &str) -> String {
     let mut chars = entity.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
+        None => String::default(),
     }
 }
 

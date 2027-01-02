@@ -156,7 +156,7 @@ func TestRenew_DuplicateUnknownTrailingBodyRefusesAndKeepsKey(t *testing.T) {
 		key := fmt.Sprintf("OZ-RNW-DUP-%04d", i+1)
 		seedTenant(t, app, tenantID, apiKey, "active")
 		seedSubscription(t, app, tenantID, "pro", "active")
-		seedLicenseKey(t, app, key, "pro", "unused", "2099-12-31 23:59:59.000Z")
+		seedLicenseKey(t, app, key, "pro", "unused", futureTestExpiryRFC3339())
 		body := fmt.Sprintf(bodyFmt, tenantID, key)
 
 		rec := servePost(t, se, "/api/v1/license/renew", "Bearer "+apiKey, nil, body)
@@ -195,7 +195,7 @@ func TestActivate_DuplicateUnknownTrailingBodyRefusesAndKeepsKey(t *testing.T) {
 	} {
 		key := fmt.Sprintf("OZ-ACT-DUP-%04d", i+1)
 		email := fmt.Sprintf("actdup%d@test.com", i+1)
-		seedLicenseKey(t, app, key, "pro", "unused", "2099-12-31 23:59:59.000Z")
+		seedLicenseKey(t, app, key, "pro", "unused", futureTestExpiryRFC3339())
 		body := fmt.Sprintf(bodyFmt, key, email, i+1)
 
 		rec := servePost(t, se, "/api/v1/license/activate", "", nil, body)

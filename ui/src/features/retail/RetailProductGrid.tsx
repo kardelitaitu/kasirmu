@@ -169,7 +169,7 @@ export const RETAIL_COLUMN_ORDER: readonly RetailColumn[] = [
 // objects come from the memoized pagedProducts slice) so cards skip
 // re-renders when cart/totals change (P4).
 
-const ProductCard = memo(function ProductCard({ product, catHue, formatMoney, handleAdd, handleEdit, handleOpenQtyPicker, scaleEnabled, onSetWeighTarget, onRowContextMenu, visibleColumns, outOfStockLabel, addToCartTitle, addToCartAria, editProductTitle, editProductAria, weighProductAria, isAdded }: {
+interface ProductCardProps {
   product: ProductDto;
   catHue: (catId: string | null) => number;
   formatMoney: (m: Money) => string;
@@ -188,7 +188,9 @@ const ProductCard = memo(function ProductCard({ product, catHue, formatMoney, ha
   weighProductAria: string;
   /** True for the 400ms after this row's product was added — mirrors the tile flash. */
   isAdded: boolean;
-}) {
+}
+
+const ProductCard = memo(function ProductCard({ product, catHue, formatMoney, handleAdd, handleEdit, handleOpenQtyPicker, scaleEnabled, onSetWeighTarget, onRowContextMenu, visibleColumns, outOfStockLabel, addToCartTitle, addToCartAria, editProductTitle, editProductAria, weighProductAria, isAdded }: ProductCardProps) {
   const isOutOfStock = !product.in_stock || (product.stock_qty != null && product.stock_qty <= 0);
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isLongPress = useRef(false);
@@ -260,6 +262,70 @@ const ProductCard = memo(function ProductCard({ product, catHue, formatMoney, ha
       onContextMenu={openContextMenu}
       onKeyDown={handleRowKeyDown}
     >
+      <ProductCardCells
+        product={product}
+        catHue={catHue}
+        formatMoney={formatMoney}
+        visibleColumns={visibleColumns}
+        isOutOfStock={isOutOfStock}
+        stockLevel={stockLevel}
+        outOfStockLabel={outOfStockLabel}
+        handlePointerDown={handlePointerDown}
+        handlePointerUp={handlePointerUp}
+        handlePointerLeave={handlePointerLeave}
+        handleAddRef={handleAddRef}
+        productRef={productRef}
+      />
+      <ProductCardActions
+        product={product}
+        isOutOfStock={isOutOfStock}
+        isAdded={isAdded}
+        handleAdd={handleAdd}
+        handleEdit={handleEdit}
+        scaleEnabled={scaleEnabled}
+        onSetWeighTarget={onSetWeighTarget}
+        addToCartTitle={addToCartTitle}
+        addToCartAria={addToCartAria}
+        editProductTitle={editProductTitle}
+        editProductAria={editProductAria}
+        weighProductAria={weighProductAria}
+      />
+    </tr>
+  );
+});
+
+interface ProductCardCellsProps {
+  product: ProductDto;
+  catHue: (catId: string | null) => number;
+  formatMoney: (m: Money) => string;
+  visibleColumns: readonly RetailColumn[];
+  isOutOfStock: boolean;
+  stockLevel: string;
+  outOfStockLabel: string;
+  handlePointerDown: () => void;
+  handlePointerUp: () => void;
+  handlePointerLeave: () => void;
+  handleAddRef: React.RefObject<(p: ProductDto) => void>;
+  productRef: React.RefObject<ProductDto>;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function ProductCardCells({
+  product,
+  catHue,
+  formatMoney,
+  visibleColumns,
+  isOutOfStock,
+  stockLevel,
+  outOfStockLabel,
+  handlePointerDown,
+  handlePointerUp,
+  handlePointerLeave,
+  handleAddRef,
+  productRef,
+}: ProductCardCellsProps) {
+  return (
+    <>
       {visibleColumns.includes('sku') && (
         <td className="retail-col-sku">{product.sku}</td>
       )}
@@ -316,6 +382,41 @@ const ProductCard = memo(function ProductCard({ product, catHue, formatMoney, ha
       {visibleColumns.includes('notes') && (
         <td className="retail-col-notes" title={product.notes ?? undefined}>{cellValue(product.notes)}</td>
       )}
+    </>
+  );
+}
+
+interface ProductCardActionsProps {
+  product: ProductDto;
+  isOutOfStock: boolean;
+  isAdded: boolean;
+  handleAdd: (p: ProductDto) => void;
+  handleEdit: (p: ProductDto) => void;
+  scaleEnabled: boolean;
+  onSetWeighTarget: (p: ProductDto) => void;
+  addToCartTitle: string;
+  addToCartAria: string;
+  editProductTitle: string;
+  editProductAria: string;
+  weighProductAria: string;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function ProductCardActions({
+  product,
+  isOutOfStock,
+  isAdded,
+  handleAdd,
+  handleEdit,
+  scaleEnabled,
+  onSetWeighTarget,
+  addToCartTitle,
+  addToCartAria,
+  editProductTitle,
+  editProductAria,
+  weighProductAria,
+}: ProductCardActionsProps) {
+  return (
       <td className="retail-col-action">
         <div className="retail-col-action-group">
           <button
@@ -374,9 +475,8 @@ const ProductCard = memo(function ProductCard({ product, catHue, formatMoney, ha
           )}
         </div>
       </td>
-    </tr>
   );
-});
+}
 
 // ── Image-grid tile constants & cell component ────────────────────────
 
@@ -520,6 +620,420 @@ const ProductTileCell = function ProductTileCell({
   );
 };
 
+type RetailGridL10n = ReturnType<typeof useLocalization>['l10n'];
+
+interface RetailCategoriesBarProps {
+  data: ProductGridData;
+  actions: ProductGridActions;
+  l10n: RetailGridL10n;
+  categoriesRef: React.RefObject<HTMLDivElement | null>;
+  categoriesOverflowRight: boolean;
+  updateCategoryOverflow: () => void;
+  handleCategoryKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => void;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function RetailCategoriesBar({
+  data,
+  actions,
+  l10n,
+  categoriesRef,
+  categoriesOverflowRight,
+  updateCategoryOverflow,
+  handleCategoryKeyDown,
+}: RetailCategoriesBarProps) {
+  const { categories, activeCategory, allLabel, catLabels } = data;
+  return (
+    <>
+      <div className={`retail-categories-area${categoriesOverflowRight ? ' retail-categories-area--overflow' : ''}`}>
+        <div
+          ref={categoriesRef}
+          className="retail-categories"
+          onScroll={updateCategoryOverflow}
+          onWheel={(e) => {
+            // Map both trackpad horizontal (deltaX) and wheel vertical (deltaY)
+            // scroll to horizontal scrolling, and stop the page from scrolling
+            // vertically underneath the category bar.
+            const delta = e.deltaX || e.deltaY;
+            if (delta) {
+              e.currentTarget.scrollLeft += delta;
+              if (e.cancelable) e.preventDefault();
+            }
+          }}
+        >
+          <div
+            className="retail-categories-tabs"
+            role="tablist"
+            aria-label={requiredLocalized(l10n, 'retail-categories-aria')}
+            onKeyDown={handleCategoryKeyDown}
+            tabIndex={-1}
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeCategory === null}
+              tabIndex={activeCategory === null || !categories.some((c) => c.id === activeCategory) ? 0 : -1}
+              className={`retail-cat-btn${!activeCategory ? ' retail-cat-btn--active' : ''}`}
+              onClick={() => actions.onSetActiveCategory(null)}
+            >
+              {allLabel}
+            </button>
+            {categories.map((cat) => {
+              const isActive = activeCategory === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  tabIndex={isActive ? 0 : -1}
+                  className={`retail-cat-btn${isActive ? ' retail-cat-btn--active' : ''}`}
+                  onClick={() => actions.onSetActiveCategory(cat.id)}
+                >
+                  {catLabels.get(cat.id) ?? cat.name}
+                </button>
+              );
+            })}
+          </div>
+          <Localized id="retail-add-category-btn">
+            <button
+              type="button"
+              className="retail-cat-btn retail-cat-btn--add"
+              onClick={actions.onAddCategory}
+              title={requiredLocalized(l10n, 'retail-add-category-btn-title')}
+              aria-label={requiredLocalized(l10n, 'retail-add-category-btn-aria')}
+            >
+              + Category
+            </button>
+          </Localized>
+        </div>
+      </div>
+
+    </>
+  );
+}
+
+
+interface RetailSearchBarProps {
+  data: ProductGridData;
+  actions: ProductGridActions;
+  l10n: RetailGridL10n;
+  columnMenuOpen: boolean;
+  setColumnMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function RetailSearchBar({
+  data,
+  actions,
+  l10n,
+  columnMenuOpen,
+  setColumnMenuOpen,
+}: RetailSearchBarProps) {
+  const { searchQuery, sortField, sortOrder, visibleColumns, hideInactive, viewMode } = data;
+  return (
+    <>
+      {/* ── Search bar ────────────────────── */}
+      <div className="retail-search-bar">
+        <div className="retail-search-field">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="14" height="14" aria-hidden="true">
+            <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
+          </svg>
+          <input
+            className="retail-search-input"
+            type="text"
+            value={searchQuery}
+            onChange={(e) => actions.onSetSearchQuery(e.target.value)}
+            placeholder={l10n.getString('retail-search-placeholder')}
+          />
+          {searchQuery && (
+            <button type="button" className="retail-search-clear" onClick={() => actions.onSetSearchQuery('')} aria-label={l10n.getString('retail-search-clear-aria')}>
+              &times;
+            </button>
+          )}
+        </div>
+        {/* ADR #37 D5: popularity is a sortable option — click sorts desc (most
+            popular first), repeat click flips to ascending. */}
+        <button
+          type="button"
+          className={`retail-sort-popularity-btn${sortField === 'popularity' ? ' retail-sort-popularity-btn--active' : ''}`}
+          onClick={() => actions.onSort('popularity')}
+          aria-pressed={sortField === 'popularity'}
+          title={requiredLocalized(l10n, 'retail-col-popularity-title')}
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="14" height="14" aria-hidden="true">
+            <path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z" />
+          </svg>
+          {requiredLocalized(l10n, 'retail-col-popularity')}
+          <span className="retail-sort-icon">
+            {sortField === 'popularity' ? (sortOrder === 'asc' ? ' ▲' : ' ▼') : ''}
+          </span>
+        </button>
+        <div className="retail-view-toggle-wrap">
+          <button
+            type="button"
+            className={`retail-view-toggle-btn${viewMode === 'grid' ? ' retail-view-toggle-btn--active' : ''}`}
+            onClick={() => actions.onSetViewMode(viewMode === 'grid' ? 'text' : 'grid')}
+            aria-pressed={viewMode === 'grid'}
+            title={requiredLocalized(l10n, viewMode === 'grid' ? 'retail-view-grid-title' : 'retail-view-text-title')}
+          >
+            {viewMode === 'grid'
+              ? requiredLocalized(l10n, 'retail-view-text-label')
+              : requiredLocalized(l10n, 'retail-view-grid-label')}
+          </button>
+        </div>
+        <div className="retail-col-toggle-wrap">
+          <button
+            type="button"
+            className="retail-col-toggle-btn"
+            onClick={() => setColumnMenuOpen((o) => !o)}
+            aria-haspopup="menu"
+            aria-expanded={columnMenuOpen}
+            title={requiredLocalized(l10n, 'retail-col-toggle-title')}
+          >
+            {requiredLocalized(l10n, 'retail-col-toggle-btn')}
+          </button>
+          {columnMenuOpen && (
+            <ColumnToggleMenu
+              visibleColumns={visibleColumns}
+              hideInactive={hideInactive}
+              onToggleColumn={actions.onToggleColumn}
+              onToggleHideInactive={actions.onToggleHideInactive}
+              onClose={() => setColumnMenuOpen(false)}
+            />
+          )}
+        </div>
+        <Localized id="retail-add-product-btn">
+          <button
+            type="button"
+            className="retail-add-product-btn"
+            onClick={actions.onAddNewProduct}
+            title={requiredLocalized(l10n, 'retail-add-product-btn-title')}
+            aria-label={requiredLocalized(l10n, 'retail-add-product-btn-aria')}
+          >
+            + Product
+          </button>
+        </Localized>
+      </div>
+
+    </>
+  );
+}
+
+
+interface RetailSkeletonGridProps {
+  visibleColumns: readonly RetailColumn[];
+  l10n: RetailGridL10n;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function RetailSkeletonGrid({ visibleColumns, l10n }: RetailSkeletonGridProps) {
+  return (
+        <div className="retail-skeleton-grid">
+          <table className="retail-skeleton-table">
+            <thead>
+              <tr>
+                {visibleColumns.includes('sku') && <th className="retail-col-sku"><span className="retail-skeleton-shimmer">&nbsp;</span></th>}
+                {visibleColumns.includes('barcode') && <th className="retail-col-barcode"><span className="retail-skeleton-shimmer">&nbsp;</span></th>}
+                {visibleColumns.includes('category') && <th className="retail-col-category"><span className="retail-skeleton-shimmer">&nbsp;</span></th>}
+                {visibleColumns.includes('brand') && <th className="retail-col-brand"><span className="retail-skeleton-shimmer">&nbsp;</span></th>}
+                {visibleColumns.includes('name') && <th className="retail-col-name"><span className="retail-skeleton-shimmer retail-skeleton-shimmer--wide">&nbsp;</span></th>}
+                {visibleColumns.includes('rack') && <th className="retail-col-rack"><span className="retail-skeleton-shimmer">&nbsp;</span></th>}
+                {visibleColumns.includes('stock') && <th className="retail-col-stock"><span className="retail-skeleton-shimmer retail-skeleton-shimmer--stock">&nbsp;</span></th>}
+                {visibleColumns.includes('price') && <th className="retail-col-price"><span className="retail-skeleton-shimmer retail-skeleton-shimmer--price">&nbsp;</span></th>}
+                {visibleColumns.includes('notes') && <th className="retail-col-notes"><span className="retail-skeleton-shimmer">&nbsp;</span></th>}
+                <th className="retail-col-action"><span className="retail-skeleton-shimmer retail-skeleton-shimmer--action">&nbsp;</span></th>
+              </tr>
+            </thead>
+            <tbody role="status" aria-label={requiredLocalized(l10n, 'retail-products-loading')}>
+              {Array.from({ length: 8 }).map((_, i) => (
+                <tr key={i} className="retail-skeleton-row">
+                  {visibleColumns.includes('sku') && <td className="retail-col-sku"><span className="retail-skeleton-shimmer">&nbsp;</span></td>}
+                  {visibleColumns.includes('barcode') && <td className="retail-col-barcode"><span className="retail-skeleton-shimmer">&nbsp;</span></td>}
+                  {visibleColumns.includes('category') && <td className="retail-col-category"><span className="retail-skeleton-shimmer">&nbsp;</span></td>}
+                  {visibleColumns.includes('brand') && <td className="retail-col-brand"><span className="retail-skeleton-shimmer">&nbsp;</span></td>}
+                  {visibleColumns.includes('name') && <td className="retail-col-name"><span className="retail-skeleton-shimmer retail-skeleton-shimmer--wide">&nbsp;</span></td>}
+                  {visibleColumns.includes('rack') && <td className="retail-col-rack"><span className="retail-skeleton-shimmer">&nbsp;</span></td>}
+                  {visibleColumns.includes('stock') && <td className="retail-col-stock"><span className="retail-skeleton-shimmer retail-skeleton-shimmer--stock">&nbsp;</span></td>}
+                  {visibleColumns.includes('price') && <td className="retail-col-price"><span className="retail-skeleton-shimmer retail-skeleton-shimmer--price">&nbsp;</span></td>}
+                  {visibleColumns.includes('notes') && <td className="retail-col-notes"><span className="retail-skeleton-shimmer">&nbsp;</span></td>}
+                  <td className="retail-col-action"><span className="retail-skeleton-shimmer retail-skeleton-shimmer--action">&nbsp;</span></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+  );
+}
+
+interface RetailGridEmptyProps {
+  data: ProductGridData;
+  l10n: RetailGridL10n;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function RetailGridEmpty({ data, l10n }: RetailGridEmptyProps) {
+  const { filterLowStock, searchQuery, activeCategory } = data;
+  return (
+    <>
+        <div className="retail-grid-empty" role="status">
+          {filterLowStock
+            ? (requiredLocalized(l10n, 'retail-no-low-stock-products'))
+            : searchQuery.trim()
+              ? (requiredLocalized(l10n, 'retail-no-products-match'))
+              : activeCategory
+                ? (requiredLocalized(l10n, 'retail-no-products-in-category'))
+                : (requiredLocalized(l10n, 'retail-no-products'))}
+        </div>
+    </>
+  );
+}
+
+
+interface RetailGridViewProps {
+  data: ProductGridData;
+  actions: ProductGridActions;
+  l10n: RetailGridL10n;
+  catHue: (catId: string | null) => number;
+  gridContainerRef: (el: HTMLDivElement | null) => void;
+  gridWidth: number;
+  gridColCount: number;
+  gridCellWidth: number;
+  handleTileAdd: (p: ProductDto) => void;
+  addedSku: string | null;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function RetailGridView({
+  data,
+  actions,
+  l10n,
+  catHue,
+  gridContainerRef,
+  gridWidth,
+  gridColCount,
+  gridCellWidth,
+  handleTileAdd,
+  addedSku,
+}: RetailGridViewProps) {
+  const { filteredProducts } = data;
+  return (
+    <>
+        <div ref={gridContainerRef} className="retail-grid" data-testid="product-grid-scroll">
+          {gridWidth > 0 && (
+            <Grid
+              cellComponent={ProductTileCell}
+              cellProps={{
+                products: filteredProducts,
+                catHue,
+                columnCount: gridColCount,
+                onAddProduct: handleTileAdd,
+                outOfStockLabel: requiredLocalized(l10n, 'retail-product-out-of-stock'),
+                addedSku,
+                onRowContextMenu: actions.onRowContextMenu,
+                onOpenQtyPicker: actions.onOpenQtyPicker,
+              }}
+              columnCount={gridColCount}
+              columnWidth={gridCellWidth}
+              rowCount={Math.ceil(filteredProducts.length / gridColCount)}
+              rowHeight={TILE_HEIGHT + TILE_GAP}
+              overscanCount={4}
+              style={{ height: '100%', width: '100%' }}
+            />
+          )}
+        </div>
+    </>
+  );
+}
+
+
+interface RetailTableViewProps {
+  data: ProductGridData;
+  actions: ProductGridActions;
+  l10n: RetailGridL10n;
+  catHue: (catId: string | null) => number;
+  handleTileAdd: (p: ProductDto) => void;
+  addedSku: string | null;
+  isScaleEnabled: boolean;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function RetailTableView({
+  data,
+  actions,
+  l10n,
+  catHue,
+  handleTileAdd,
+  addedSku,
+  isScaleEnabled,
+}: RetailTableViewProps) {
+  const { visibleColumns, pagedProducts, sortField, sortOrder } = data;
+  const renderHeader = (field: SortField, colClass: string, labelId: string, center = false, end = false) => (
+    <th
+      className={`${colClass} retail-col-sortable`}
+      role="columnheader"
+      scope="col"
+      aria-sort={sortField === field ? (sortOrder === 'asc' ? 'ascending' : 'descending') : 'none'}
+    >
+      <button
+        type="button"
+        className={`retail-th-content${center ? ' retail-th-content--center' : ''}${end ? ' retail-th-content--end' : ''}`}
+        onClick={() => actions.onSort(field)}
+      >
+        <span>{requiredLocalized(l10n, labelId)}</span>
+        <span className="retail-sort-icon" aria-hidden="true">
+          {sortField === field ? (sortOrder === 'asc' ? ' ▲' : ' ▼') : ' ↕'}
+        </span>
+      </button>
+    </th>
+  );
+
+  return (
+        <div className="retail-grid" data-testid="product-grid-scroll">
+          <table className="retail-product-table">
+            <thead>
+              <tr>
+                {visibleColumns.includes('sku') && renderHeader('sku', 'retail-col-sku', 'retail-col-sku')}
+                {visibleColumns.includes('barcode') && <th scope="col" className="retail-col-barcode">{requiredLocalized(l10n, 'retail-col-barcode')}</th>}
+                {visibleColumns.includes('category') && <th scope="col" className="retail-col-category">{requiredLocalized(l10n, 'retail-col-category')}</th>}
+                {visibleColumns.includes('brand') && <th scope="col" className="retail-col-brand">{requiredLocalized(l10n, 'retail-col-brand')}</th>}
+                {visibleColumns.includes('name') && renderHeader('name', 'retail-col-name', 'retail-col-name')}
+                {visibleColumns.includes('rack') && <th scope="col" className="retail-col-rack">{requiredLocalized(l10n, 'retail-col-rack')}</th>}
+                {visibleColumns.includes('stock') && renderHeader('stock', 'retail-col-stock', 'retail-col-stock', true)}
+                {visibleColumns.includes('price') && renderHeader('price', 'retail-col-price', 'retail-col-price', false, true)}
+                {visibleColumns.includes('notes') && <th scope="col" className="retail-col-notes">{requiredLocalized(l10n, 'retail-col-notes')}</th>}
+                <th scope="col" className="retail-col-action">{requiredLocalized(l10n, 'retail-col-action')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {pagedProducts.map((p) => (
+                <ProductCard
+                  key={p.sku}
+                  product={p}
+                  catHue={catHue}
+                  formatMoney={formatMoney}
+                  handleAdd={handleTileAdd}
+                  isAdded={p.sku === addedSku}
+                  handleEdit={actions.onEditProduct}
+                  handleOpenQtyPicker={actions.onOpenQtyPicker}
+                  scaleEnabled={isScaleEnabled}
+                  onSetWeighTarget={actions.onSetWeighTarget}
+                  onRowContextMenu={actions.onRowContextMenu}
+                  visibleColumns={visibleColumns}
+                  outOfStockLabel={requiredLocalized(l10n, 'retail-product-out-of-stock')}
+                  addToCartTitle={requiredLocalized(l10n, 'retail-product-add-title')}
+                  addToCartAria={requiredLocalized(l10n, 'retail-product-add-aria', { name: p.name })}
+                  editProductTitle={requiredLocalized(l10n, 'retail-product-edit-title')}
+                  editProductAria={requiredLocalized(l10n, 'retail-product-edit-aria', { name: p.name })}
+                  weighProductAria={requiredLocalized(l10n, 'retail-product-weigh-aria', { name: p.name })}
+                />
+              ))}
+            </tbody>
+          </table>
+        </div>
+  );
+}
+
 // ── Main component ─────────────────────────────────────────────────
 
 /** Product grid — categories, search, product table with sorting, pagination, SKU input, and scale indicator. */
@@ -616,193 +1130,34 @@ export default function RetailProductGrid({
   const {
     productsLoading,
     categoriesLoading,
-    categories,
-    activeCategory,
-    searchQuery,
     filteredProducts,
-    pagedProducts,
     totalPages,
     productPage,
-    sortField,
-    sortOrder,
-    allLabel,
-    catLabels,
     skuInput,
     weighTarget,
-    filterLowStock,
     visibleColumns,
-    hideInactive,
     viewMode,
   } = data;
 
-  const renderHeader = (field: SortField, colClass: string, labelId: string, center = false, end = false) => (
-    <th
-      className={`${colClass} retail-col-sortable`}
-      role="columnheader"
-      scope="col"
-      aria-sort={sortField === field ? (sortOrder === 'asc' ? 'ascending' : 'descending') : 'none'}
-    >
-      <button
-        type="button"
-        className={`retail-th-content${center ? ' retail-th-content--center' : ''}${end ? ' retail-th-content--end' : ''}`}
-        onClick={() => actions.onSort(field)}
-      >
-        <span>{requiredLocalized(l10n, labelId)}</span>
-        <span className="retail-sort-icon" aria-hidden="true">
-          {sortField === field ? (sortOrder === 'asc' ? ' ▲' : ' ▼') : ' ↕'}
-        </span>
-      </button>
-    </th>
-  );
-
   return (
     <div className="retail-products">
-      <div className={`retail-categories-area${categoriesOverflowRight ? ' retail-categories-area--overflow' : ''}`}>
-        <div
-          ref={categoriesRef}
-          className="retail-categories"
-          onScroll={updateCategoryOverflow}
-          onWheel={(e) => {
-            // Map both trackpad horizontal (deltaX) and wheel vertical (deltaY)
-            // scroll to horizontal scrolling, and stop the page from scrolling
-            // vertically underneath the category bar.
-            const delta = e.deltaX || e.deltaY;
-            if (delta) {
-              e.currentTarget.scrollLeft += delta;
-              if (e.cancelable) e.preventDefault();
-            }
-          }}
-        >
-          <div
-            className="retail-categories-tabs"
-            role="tablist"
-            aria-label={requiredLocalized(l10n, 'retail-categories-aria')}
-            onKeyDown={handleCategoryKeyDown}
-            tabIndex={-1}
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeCategory === null}
-              tabIndex={activeCategory === null || !categories.some((c) => c.id === activeCategory) ? 0 : -1}
-              className={`retail-cat-btn${!activeCategory ? ' retail-cat-btn--active' : ''}`}
-              onClick={() => actions.onSetActiveCategory(null)}
-            >
-              {allLabel}
-            </button>
-            {categories.map((cat) => {
-              const isActive = activeCategory === cat.id;
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  tabIndex={isActive ? 0 : -1}
-                  className={`retail-cat-btn${isActive ? ' retail-cat-btn--active' : ''}`}
-                  onClick={() => actions.onSetActiveCategory(cat.id)}
-                >
-                  {catLabels.get(cat.id) ?? cat.name}
-                </button>
-              );
-            })}
-          </div>
-          <Localized id="retail-add-category-btn">
-            <button
-              type="button"
-              className="retail-cat-btn retail-cat-btn--add"
-              onClick={actions.onAddCategory}
-              title={requiredLocalized(l10n, 'retail-add-category-btn-title')}
-              aria-label={requiredLocalized(l10n, 'retail-add-category-btn-aria')}
-            >
-              + Category
-            </button>
-          </Localized>
-        </div>
-      </div>
+      <RetailCategoriesBar
+        data={data}
+        actions={actions}
+        l10n={l10n}
+        categoriesRef={categoriesRef}
+        categoriesOverflowRight={categoriesOverflowRight}
+        updateCategoryOverflow={updateCategoryOverflow}
+        handleCategoryKeyDown={handleCategoryKeyDown}
+      />
 
-      {/* ── Search bar ────────────────────── */}
-      <div className="retail-search-bar">
-        <div className="retail-search-field">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="14" height="14" aria-hidden="true">
-            <circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" />
-          </svg>
-          <input
-            className="retail-search-input"
-            type="text"
-            value={searchQuery}
-            onChange={(e) => actions.onSetSearchQuery(e.target.value)}
-            placeholder={l10n.getString('retail-search-placeholder')}
-          />
-          {searchQuery && (
-            <button type="button" className="retail-search-clear" onClick={() => actions.onSetSearchQuery('')} aria-label={l10n.getString('retail-search-clear-aria')}>
-              &times;
-            </button>
-          )}
-        </div>
-        {/* ADR #37 D5: popularity is a sortable option — click sorts desc (most
-            popular first), repeat click flips to ascending. */}
-        <button
-          type="button"
-          className={`retail-sort-popularity-btn${sortField === 'popularity' ? ' retail-sort-popularity-btn--active' : ''}`}
-          onClick={() => actions.onSort('popularity')}
-          aria-pressed={sortField === 'popularity'}
-          title={requiredLocalized(l10n, 'retail-col-popularity-title')}
-        >
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="14" height="14" aria-hidden="true">
-            <path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z" />
-          </svg>
-          {requiredLocalized(l10n, 'retail-col-popularity')}
-          <span className="retail-sort-icon">
-            {sortField === 'popularity' ? (sortOrder === 'asc' ? ' ▲' : ' ▼') : ''}
-          </span>
-        </button>
-        <div className="retail-view-toggle-wrap">
-          <button
-            type="button"
-            className={`retail-view-toggle-btn${viewMode === 'grid' ? ' retail-view-toggle-btn--active' : ''}`}
-            onClick={() => actions.onSetViewMode(viewMode === 'grid' ? 'text' : 'grid')}
-            aria-pressed={viewMode === 'grid'}
-            title={requiredLocalized(l10n, viewMode === 'grid' ? 'retail-view-grid-title' : 'retail-view-text-title')}
-          >
-            {viewMode === 'grid'
-              ? requiredLocalized(l10n, 'retail-view-text-label')
-              : requiredLocalized(l10n, 'retail-view-grid-label')}
-          </button>
-        </div>
-        <div className="retail-col-toggle-wrap">
-          <button
-            type="button"
-            className="retail-col-toggle-btn"
-            onClick={() => setColumnMenuOpen((o) => !o)}
-            aria-haspopup="menu"
-            aria-expanded={columnMenuOpen}
-            title={requiredLocalized(l10n, 'retail-col-toggle-title')}
-          >
-            {requiredLocalized(l10n, 'retail-col-toggle-btn')}
-          </button>
-          {columnMenuOpen && (
-            <ColumnToggleMenu
-              visibleColumns={visibleColumns}
-              hideInactive={hideInactive}
-              onToggleColumn={actions.onToggleColumn}
-              onToggleHideInactive={actions.onToggleHideInactive}
-              onClose={() => setColumnMenuOpen(false)}
-            />
-          )}
-        </div>
-        <Localized id="retail-add-product-btn">
-          <button
-            type="button"
-            className="retail-add-product-btn"
-            onClick={actions.onAddNewProduct}
-            title={requiredLocalized(l10n, 'retail-add-product-btn-title')}
-            aria-label={requiredLocalized(l10n, 'retail-add-product-btn-aria')}
-          >
-            + Product
-          </button>
-        </Localized>
-      </div>
+      <RetailSearchBar
+        data={data}
+        actions={actions}
+        l10n={l10n}
+        columnMenuOpen={columnMenuOpen}
+        setColumnMenuOpen={setColumnMenuOpen}
+      />
 
       {isScaleEnabled && (
         <ScaleIndicator
@@ -814,117 +1169,32 @@ export default function RetailProductGrid({
       )}
 
       {productsLoading || categoriesLoading ? (
-        <div className="retail-skeleton-grid">
-          <table className="retail-skeleton-table">
-            <thead>
-              <tr>
-                {visibleColumns.includes('sku') && <th className="retail-col-sku"><span className="retail-skeleton-shimmer">&nbsp;</span></th>}
-                {visibleColumns.includes('barcode') && <th className="retail-col-barcode"><span className="retail-skeleton-shimmer">&nbsp;</span></th>}
-                {visibleColumns.includes('category') && <th className="retail-col-category"><span className="retail-skeleton-shimmer">&nbsp;</span></th>}
-                {visibleColumns.includes('brand') && <th className="retail-col-brand"><span className="retail-skeleton-shimmer">&nbsp;</span></th>}
-                {visibleColumns.includes('name') && <th className="retail-col-name"><span className="retail-skeleton-shimmer retail-skeleton-shimmer--wide">&nbsp;</span></th>}
-                {visibleColumns.includes('rack') && <th className="retail-col-rack"><span className="retail-skeleton-shimmer">&nbsp;</span></th>}
-                {visibleColumns.includes('stock') && <th className="retail-col-stock"><span className="retail-skeleton-shimmer retail-skeleton-shimmer--stock">&nbsp;</span></th>}
-                {visibleColumns.includes('price') && <th className="retail-col-price"><span className="retail-skeleton-shimmer retail-skeleton-shimmer--price">&nbsp;</span></th>}
-                {visibleColumns.includes('notes') && <th className="retail-col-notes"><span className="retail-skeleton-shimmer">&nbsp;</span></th>}
-                <th className="retail-col-action"><span className="retail-skeleton-shimmer retail-skeleton-shimmer--action">&nbsp;</span></th>
-              </tr>
-            </thead>
-            <tbody role="status" aria-label={requiredLocalized(l10n, 'retail-products-loading')}>
-              {Array.from({ length: 8 }).map((_, i) => (
-                <tr key={i} className="retail-skeleton-row">
-                  {visibleColumns.includes('sku') && <td className="retail-col-sku"><span className="retail-skeleton-shimmer">&nbsp;</span></td>}
-                  {visibleColumns.includes('barcode') && <td className="retail-col-barcode"><span className="retail-skeleton-shimmer">&nbsp;</span></td>}
-                  {visibleColumns.includes('category') && <td className="retail-col-category"><span className="retail-skeleton-shimmer">&nbsp;</span></td>}
-                  {visibleColumns.includes('brand') && <td className="retail-col-brand"><span className="retail-skeleton-shimmer">&nbsp;</span></td>}
-                  {visibleColumns.includes('name') && <td className="retail-col-name"><span className="retail-skeleton-shimmer retail-skeleton-shimmer--wide">&nbsp;</span></td>}
-                  {visibleColumns.includes('rack') && <td className="retail-col-rack"><span className="retail-skeleton-shimmer">&nbsp;</span></td>}
-                  {visibleColumns.includes('stock') && <td className="retail-col-stock"><span className="retail-skeleton-shimmer retail-skeleton-shimmer--stock">&nbsp;</span></td>}
-                  {visibleColumns.includes('price') && <td className="retail-col-price"><span className="retail-skeleton-shimmer retail-skeleton-shimmer--price">&nbsp;</span></td>}
-                  {visibleColumns.includes('notes') && <td className="retail-col-notes"><span className="retail-skeleton-shimmer">&nbsp;</span></td>}
-                  <td className="retail-col-action"><span className="retail-skeleton-shimmer retail-skeleton-shimmer--action">&nbsp;</span></td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <RetailSkeletonGrid visibleColumns={visibleColumns} l10n={l10n} />
       ) : filteredProducts.length === 0 ? (
-        <div className="retail-grid-empty" role="status">
-          {filterLowStock
-            ? (requiredLocalized(l10n, 'retail-no-low-stock-products'))
-            : searchQuery.trim()
-              ? (requiredLocalized(l10n, 'retail-no-products-match'))
-              : activeCategory
-                ? (requiredLocalized(l10n, 'retail-no-products-in-category'))
-                : (requiredLocalized(l10n, 'retail-no-products'))}
-        </div>
+        <RetailGridEmpty data={data} l10n={l10n} />
       ) : viewMode === 'grid' ? (
-        <div ref={gridContainerRef} className="retail-grid" data-testid="product-grid-scroll">
-          {gridWidth > 0 && (
-            <Grid
-              cellComponent={ProductTileCell}
-              cellProps={{
-                products: filteredProducts,
-                catHue,
-                columnCount: gridColCount,
-                onAddProduct: handleTileAdd,
-                outOfStockLabel: requiredLocalized(l10n, 'retail-product-out-of-stock'),
-                addedSku,
-                onRowContextMenu: actions.onRowContextMenu,
-                onOpenQtyPicker: actions.onOpenQtyPicker,
-              }}
-              columnCount={gridColCount}
-              columnWidth={gridCellWidth}
-              rowCount={Math.ceil(filteredProducts.length / gridColCount)}
-              rowHeight={TILE_HEIGHT + TILE_GAP}
-              overscanCount={4}
-              style={{ height: '100%', width: '100%' }}
-            />
-          )}
-        </div>
+        <RetailGridView
+          data={data}
+          actions={actions}
+          l10n={l10n}
+          catHue={catHue}
+          gridContainerRef={gridContainerRef}
+          gridWidth={gridWidth}
+          gridColCount={gridColCount}
+          gridCellWidth={gridCellWidth}
+          handleTileAdd={handleTileAdd}
+          addedSku={addedSku}
+        />
       ) : (
-        <div className="retail-grid" data-testid="product-grid-scroll">
-          <table className="retail-product-table">
-            <thead>
-              <tr>
-                {visibleColumns.includes('sku') && renderHeader('sku', 'retail-col-sku', 'retail-col-sku')}
-                {visibleColumns.includes('barcode') && <th scope="col" className="retail-col-barcode">{requiredLocalized(l10n, 'retail-col-barcode')}</th>}
-                {visibleColumns.includes('category') && <th scope="col" className="retail-col-category">{requiredLocalized(l10n, 'retail-col-category')}</th>}
-                {visibleColumns.includes('brand') && <th scope="col" className="retail-col-brand">{requiredLocalized(l10n, 'retail-col-brand')}</th>}
-                {visibleColumns.includes('name') && renderHeader('name', 'retail-col-name', 'retail-col-name')}
-                {visibleColumns.includes('rack') && <th scope="col" className="retail-col-rack">{requiredLocalized(l10n, 'retail-col-rack')}</th>}
-                {visibleColumns.includes('stock') && renderHeader('stock', 'retail-col-stock', 'retail-col-stock', true)}
-                {visibleColumns.includes('price') && renderHeader('price', 'retail-col-price', 'retail-col-price', false, true)}
-                {visibleColumns.includes('notes') && <th scope="col" className="retail-col-notes">{requiredLocalized(l10n, 'retail-col-notes')}</th>}
-                <th scope="col" className="retail-col-action">{requiredLocalized(l10n, 'retail-col-action')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {pagedProducts.map((p) => (
-                <ProductCard
-                  key={p.sku}
-                  product={p}
-                  catHue={catHue}
-                  formatMoney={formatMoney}
-                  handleAdd={handleTileAdd}
-                  isAdded={p.sku === addedSku}
-                  handleEdit={actions.onEditProduct}
-                  handleOpenQtyPicker={actions.onOpenQtyPicker}
-                  scaleEnabled={isScaleEnabled}
-                  onSetWeighTarget={actions.onSetWeighTarget}
-                  onRowContextMenu={actions.onRowContextMenu}
-                  visibleColumns={visibleColumns}
-                  outOfStockLabel={requiredLocalized(l10n, 'retail-product-out-of-stock')}
-                  addToCartTitle={requiredLocalized(l10n, 'retail-product-add-title')}
-                  addToCartAria={requiredLocalized(l10n, 'retail-product-add-aria', { name: p.name })}
-                  editProductTitle={requiredLocalized(l10n, 'retail-product-edit-title')}
-                  editProductAria={requiredLocalized(l10n, 'retail-product-edit-aria', { name: p.name })}
-                  weighProductAria={requiredLocalized(l10n, 'retail-product-weigh-aria', { name: p.name })}
-                />
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <RetailTableView
+          data={data}
+          actions={actions}
+          l10n={l10n}
+          catHue={catHue}
+          handleTileAdd={handleTileAdd}
+          addedSku={addedSku}
+          isScaleEnabled={isScaleEnabled}
+        />
       )}
       {viewMode === 'text' && totalPages > 1 && (
         <div className="retail-page-nav" role="navigation" aria-label={requiredLocalized(l10n, 'retail-page-nav-aria')}>
