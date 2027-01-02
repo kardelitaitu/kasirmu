@@ -404,6 +404,22 @@ fn row(id: &str, connection_type: &str, transport: &str, address: &str) -> EdcTe
 }
 
 #[tokio::test]
+async fn inactive_terminal_rows_are_not_registered() {
+    let registry = DriverRegistry::default();
+    let mut inactive = row("inactive", "wired", "serial", "COM3");
+    inactive.is_active = false;
+
+    let report = register_card_terminals(&registry, &[inactive]).await;
+
+    assert!(report.ok(), "inactive rows are intentionally skipped");
+    assert!(
+        registry.terminal("inactive").await.is_none(),
+        "an inactive persisted terminal must not remain usable"
+    );
+    assert!(registry.terminal(DEFAULT_TERMINAL_ID).await.is_none());
+}
+
+#[tokio::test]
 async fn register_bootstrap_merges_profile_and_terminal_reports() {
     let registry = DriverRegistry::default();
     let terminals = [row("terminal-1", "wired", "serial", "COM3")];
@@ -623,6 +639,21 @@ async fn no_rows_leaves_the_registry_without_a_default_terminal() {
     assert!(report.ok());
     assert_eq!(report.registered_count(), 0);
     assert!(registry.terminal(DEFAULT_TERMINAL_ID).await.is_none());
+}
+
+#[tokio::test]
+async fn reloading_an_existing_terminal_with_an_invalid_row_removes_the_stale_driver() {
+    let registry = DriverRegistry::default();
+    register_card_terminals(&registry, &[row("same-id", "wired", "serial", "COM3")]).await;
+
+    let report =
+        register_card_terminals(&registry, &[row("same-id", "wired", "tcp", "1.2.3.4")]).await;
+
+    assert!(!report.ok(), "the invalid replacement row must be rejected");
+    assert!(
+        registry.terminal("same-id").await.is_none(),
+        "a rejected replacement must not leave the prior terminal usable"
+    );
 }
 
 #[tokio::test]

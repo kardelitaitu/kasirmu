@@ -346,6 +346,12 @@ pub async fn register_card_terminals(
     let mut default_key: Option<(&str, &str)> = None;
 
     for row in rows {
+        // Inactive persisted rows are desired-state removals, not devices to
+        // register. Leaving them in the loop keeps a disabled terminal live
+        // across config reloads because `apply_config` only sees the transport.
+        if !row.is_active {
+            continue;
+        }
         let Some(connection) = terminal_connection(row) else {
             report.rejected.push((
                 format!("terminal:{}", row.id),
