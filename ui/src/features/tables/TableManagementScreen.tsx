@@ -37,6 +37,7 @@ import {
   moveTableFromPointer,
   resizeTableFromPointer,
   sizeForTableShape,
+  tableSizeFromRecord,
 } from './tableGeometry';
 import { useTableFeatureSettings } from './useTableFeatureSettings';
 import { useTableBillLookup } from './useTableBillLookup';
@@ -1026,7 +1027,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     const { x: snappedX, y: snappedY } = moveTableFromPointer(
       { x: dragStartPos.current.tableX, y: dragStartPos.current.tableY },
       { x: deltaXPercent, y: deltaYPercent },
-      { width: t.width ?? 8, height: t.height ?? 8 },
+      tableSizeFromRecord(t),
     );
 
     setTables((prev) =>
@@ -1093,12 +1094,13 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       // ignore
     }
     setResizingTableId(t.id);
-    resizeOriginDim.current = { width: t.width ?? 8, height: t.height ?? 8 };
+    const startSize = tableSizeFromRecord(t);
+    resizeOriginDim.current = startSize;
     resizeStartPos.current = {
       pointerX: e.clientX,
       pointerY: e.clientY,
-      startW: t.width ?? 8,
-      startH: t.height ?? 8,
+      startW: startSize.width,
+      startH: startSize.height,
     };
   }, []);
 
@@ -1182,8 +1184,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     if (!currentTable) return;
     const { width: w, height: h } = sizeForTableShape(
       newShape,
-      currentTable.width ?? 8,
-      currentTable.height ?? 8,
+      tableSizeFromRecord(currentTable).width,
+      tableSizeFromRecord(currentTable).height,
     );
     const updated: Table = { ...currentTable, shape: newShape, width: w, height: h };
     const nextCollections = replaceTableInCollections(tables, tablePool, updated);
@@ -1206,8 +1208,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     if (!currentTable) return;
     const { width: newW, height: newH } = adjustTableSize(
       currentTable.shape,
-      currentTable.width ?? 8,
-      currentTable.height ?? 8,
+      tableSizeFromRecord(currentTable).width,
+      tableSizeFromRecord(currentTable).height,
       deltaW,
       deltaH,
     );

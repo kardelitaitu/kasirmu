@@ -3,6 +3,10 @@ export interface TableSize {
   height: number;
 }
 
+export function tableSizeFromRecord(record: { width?: number | null; height?: number | null }): TableSize {
+  return { width: record.width ?? 8, height: record.height ?? 8 };
+}
+
 /** Applies the floorplan's even-step and footprint bounds to a resized table. */
 export function resizeTableFromPointer(
   start: TableSize,
