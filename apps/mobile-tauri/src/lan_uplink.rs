@@ -30,7 +30,17 @@ use kasirmu_core::{KdsLineItem, KdsOrder, Table};
 /// exactly, so a padded spelling names no bound terminal while a
 /// blank/garbled one is absent (desktop parity). `occurred_at` is
 /// the transition instant, both supplied by the caller so the frame is
-/// deterministic under test. The carried ticket/sale identities get
+/// deterministic under test; it is judged with the required-stamp
+/// outcome, like the desktop status builder and the line-bump
+/// builder below: it has no absent spelling on either arm, desktop
+/// and mobile recall receivers refuse an unbelievable stamp whole
+/// (and the desktop defers its re-broadcast), and reconnect
+/// consumers order replayed events against the snapshot
+/// `generated_at` as text, so a blank, padded, garbled, pre-floor,
+/// or far-future stamp publishes nothing on the ready arm or the
+/// recall arm and a believable one publishes canonical, not an
+/// offset spelling that sorts on the wrong side. The carried
+/// ticket/sale identities get
 /// the same normalisation: peers apply the frame by exact
 /// `kds_order_id` match, so a legacy row holding padded spellings
 /// published a frame no peer could match while the local transition
@@ -51,6 +61,7 @@ pub(crate) fn kds_status_uplink(
     terminal_id: Option<String>,
     occurred_at: String,
 ) -> Option<String> {
+    let occurred_at = foundation::timestamp::bounded_stamp(&occurred_at).ok()?;
     let kds_order_id =
         foundation::identity::trimmed_identity_strict_control(Some(order.id.clone()))?;
     let sale_id =
@@ -104,8 +115,14 @@ pub(crate) fn kds_status_uplink(
 /// and every peer's receive door refuses anything else, so a row
 /// carrying an unknown, blank, padded, or garbled `item_status`
 /// publishes nothing rather than a frame every peer refuses while
-/// the local bump answers Ok. Stations stay empty (broadcast), as
-/// in `kds_status_uplink`.
+/// the local bump answers Ok. `occurred_at` is judged with the
+/// required-stamp outcome, like the desktop line-bump builder: it
+/// has no absent spelling and reconnect consumers order replayed
+/// events against the snapshot `generated_at` as text, so a blank,
+/// padded, garbled, pre-floor, or far-future stamp publishes
+/// nothing and a believable one publishes canonical, not an offset
+/// spelling that sorts on the wrong side. Stations stay empty
+/// (broadcast), as in `kds_status_uplink`.
 pub(crate) fn kds_line_bumped_uplink(
     item: &KdsLineItem,
     sale_id: Option<String>,
@@ -113,6 +130,7 @@ pub(crate) fn kds_line_bumped_uplink(
     occurred_at: String,
 ) -> Option<String> {
     kasirmu_core::KdsStatus::from_str(&item.item_status)?;
+    let occurred_at = foundation::timestamp::bounded_stamp(&occurred_at).ok()?;
     let sale_id = foundation::identity::trimmed_identity_strict_control(sale_id)?;
     let kds_order_id =
         foundation::identity::trimmed_identity_strict_control(Some(item.kds_order_id.clone()))?;
@@ -166,6 +184,15 @@ pub(crate) fn kds_line_bumped_uplink(
 /// verbatim: the status receivers judge only the stamp and the
 /// pair above and core writes only those fields, so withholding
 /// them would lose a transition every peer would have applied.
+/// `occurred_at` is judged with the required-stamp outcome, like
+/// the desktop table-status builder and the KDS builders above: it
+/// has no absent spelling and peers store it as the row
+/// `updated_at` under a freshness rule, so a blank, padded,
+/// garbled, pre-floor, or far-future stamp publishes nothing
+/// (gated peers refuse it whole; an ungated peer would wedge on
+/// it, beating every later legitimate transition) and a
+/// believable one publishes canonical, not an offset spelling
+/// that sorts on the wrong side.
 pub(crate) fn table_status_uplink(table: &Table, occurred_at: String) -> Option<String> {
     if kasirmu_core::TableStatus::from_str(&table.status).is_none()
         || (table.status == "occupied") != table.active_sale_id.is_some()
@@ -175,6 +202,7 @@ pub(crate) fn table_status_uplink(table: &Table, occurred_at: String) -> Option<
     {
         return None;
     }
+    let occurred_at = foundation::timestamp::bounded_stamp(&occurred_at).ok()?;
     let mut table = table.clone();
     table.id = foundation::identity::trimmed_identity_strict_control(Some(table.id))?;
     table.active_sale_id = match table.active_sale_id {
@@ -207,7 +235,15 @@ pub(crate) fn table_status_uplink(table: &Table, occurred_at: String) -> Option<
 /// the release builder also refuses, so no frame ever carries it. A
 /// present-but-blank table number must not fall back to the tab key:
 /// that would claim a lease under the wrong identity. Only an absent
-/// table number keys on the (trimmed) tab.
+/// table number keys on the (trimmed) tab. `acquired_at` is judged
+/// with the required-stamp outcome, like the other uplink builders:
+/// it has no absent spelling and lease receivers refuse an
+/// unbelievable stamp whole, so a blank, padded, garbled, pre-floor,
+/// or far-future stamp publishes nothing and returns the refused
+/// empty key (the matching release then withholds too, rather than
+/// freeing a lease no peer took), and a believable one publishes
+/// canonical, not an offset spelling receivers compare as text on
+/// the wrong side.
 pub(crate) fn table_lease_claim_uplink(
     tab_id: &str,
     table_number: Option<&str>,
@@ -223,6 +259,9 @@ pub(crate) fn table_lease_claim_uplink(
     let Some(terminal_id) =
         foundation::identity::trimmed_identity_strict_control(Some(terminal_id.to_string()))
     else {
+        return refused();
+    };
+    let Ok(acquired_at) = foundation::timestamp::bounded_stamp(&acquired_at) else {
         return refused();
     };
     let table_id = match table_number {
@@ -255,7 +294,10 @@ pub(crate) fn table_lease_claim_uplink(
 /// exactly as the claim normalised them, so a release spelling either
 /// padded still frees what the claim took; a blank/garbled spelling
 /// (including the claim's refused empty key) names no lease a peer
-/// holds, so nothing publishes.
+/// holds, so nothing publishes. `released_at` gets the claim's
+/// required-stamp judgement for the same reason: an unbelievable
+/// stamp is a frame every lease receiver refuses whole, and a
+/// believable one publishes canonical.
 pub(crate) fn table_lease_release_uplink(
     table_id: &str,
     terminal_id: &str,
@@ -265,6 +307,7 @@ pub(crate) fn table_lease_release_uplink(
         foundation::identity::trimmed_identity_strict_control(Some(table_id.to_string()))?;
     let terminal_id =
         foundation::identity::trimmed_identity_strict_control(Some(terminal_id.to_string()))?;
+    let released_at = foundation::timestamp::bounded_stamp(&released_at).ok()?;
     let event = kasirmu_lan::TableSyncEvent::LockReleased(kasirmu_lan::TableLockReleased {
         table_id,
         terminal_id,

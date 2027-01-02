@@ -87,3 +87,7 @@ kernel.start_all()?;
 ```
 
 > last audited 09-12-26 by docs-auditor
+
+Every tax-breakdown row must also name its rate — string-or-null `rate_id` (null for a Lua override) — and a stamped line `tax_rate_id` must agree with the first row's `rate_id`; the converse is not judged, since import nulls an unknown `tax_rate_id` while keeping the breakdown as the historical record, and a `None` breakdown stays legacy-unjudged. Pinned by `create_sale_tx_refuses_tax_breakdown_rows_without_a_rate_identity`.
+
+The mirror's `update_sale_status` enforces the sale status DAG at the repository write door, matching the live core twin: only `Pending→Active` and `Active→Completed`/`Voided` persist, and every other transition — self-transitions, voiding a Completed sale, resurrecting a Voided one, completing a Pending sale that never went Active — refuses `Validation` on `status` with status and version untouched, so a direct caller cannot bypass the service matrix. Pinned by `update_sale_status_refuses_transitions_outside_the_dag`.

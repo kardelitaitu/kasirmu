@@ -1,8 +1,8 @@
 <!-- Audit stamp: 2026-12-09 · docs-auditor · status: ACCURATE AFTER REPAIR (1 minor) · One coordinate/path repaired; see the dated section at the end. -->
-<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (0 major, 1 minor) · Repaired: the §Manifest JSON block still declared `"dependencies": ["crm"]` while the Module Info table above it (corrected 2026-10-08) and the real manifest both carry `["crm", "giftcards"]` — the page contradicted itself and understated a boot contract. Confirmed against `modules/loyalty/manifest.json`, `dependencies()` at `src/lib.rs:94-99`, and `namespace_grants()` at `:101-107`. Re-verified and left alone: the ADR-61 re-export note (`src/models.rs` is `pub use foundation::loyalty::*;`, definitions at `foundation/src/loyalty.rs:13/97`), the stub lifecycle hooks (`on_load`/`on_start`/`on_stop` at `lib.rs:109/118/126`), the 'Misplaced: gift cards' section, and the drift guard `loyalty_module_manifest_matches_declaration` (`src/lib_tests.rs:50`). The `lib.rs:98` citation now points at the value line of a 5-line function (fn at :94) — left as written; the anchor resolves. NOT re-measured: runtime earn/redeem behaviour. -->
+<!-- Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE AFTER REPAIR (0 major, 1 minor) · Repaired: the §Manifest JSON block still declared `"dependencies": ["crm"]` while the Module Info table above it (corrected 2026-10-08) and the real manifest both carry `["crm", "giftcards"]` — the page contradicted itself and understated a boot contract. Confirmed against `modules/loyalty/manifest.json`, `dependencies()` at `src/lib.rs:94-99`, and `namespace_grants()` at `:101-107`. Re-verified and left alone: the ADR-61 re-export note (`src/models.rs` is `pub use foundation::loyalty::*;`, definitions at `foundation/src/loyalty.rs:13/97`), the stub lifecycle hooks (`on_load`/`on_start`/`on_stop` at `lib.rs:111/118/126`), the 'Misplaced: gift cards' section, and the drift guard `loyalty_module_manifest_matches_declaration` (`src/lib_tests.rs:50`). The `lib.rs:98` citation now points at the value line of a 5-line function (fn at :94) — left as written; the anchor resolves. NOT re-measured: runtime earn/redeem behaviour. -->
 
 <!-- STAMP MERGED INTO THIS ONE (2026-10-11) — superseded bodies kept verbatim:
-> Audit stamp: 2026-10-08 · docs-auditor · status: ACCURATE AFTER REPAIR (2 findings) · Supersedes the 2026-07-22 marker below, kept verbatim. (1) The Module Info table and Manifest block declared dependencies ["crm"]; the manifest, `dependencies()` (modules/loyalty/src/lib.rs:98) and the drift test all carry **["crm","giftcards"]**. This is a BOOT contract, not a cosmetic list: `namespace_grants()` names `giftcards` so loyalty may read the `gift_cards` table, and the kernel refuses to boot if a grant names an undeclared dependency — so the README understated what the module cannot start without. (2) It described `src/models.rs` as DEFINING the loyalty and gift-card types; that file is now a re-export stub (`pub use foundation::loyalty::*`), the definitions having moved to foundation/src/loyalty.rs under ADR-61 on 2026-09-28. Both corrected. · Repaired against branch 0.0.41.
+> Audit stamp: 2026-10-08 · docs-auditor · status: ACCURATE AFTER REPAIR (2 findings) · Supersedes the 2026-07-22 marker below, kept verbatim. (1) The Module Info table and Manifest block declared dependencies ["crm"]; the manifest, `dependencies()` (modules/loyalty/src/lib.rs:94) and the drift test all carry **["crm","giftcards"]**. This is a BOOT contract, not a cosmetic list: `namespace_grants()` names `giftcards` so loyalty may read the `gift_cards` table, and the kernel refuses to boot if a grant names an undeclared dependency — so the README understated what the module cannot start without. (2) It described `src/models.rs` as DEFINING the loyalty and gift-card types; that file is now a re-export stub (`pub use foundation::loyalty::*`), the definitions having moved to foundation/src/loyalty.rs under ADR-61 on 2026-09-28. Both corrected. · Repaired against branch 0.0.41.
 > Audit stamp: 2026-07-26 · rewritten after the previous file was found corrupted (2.8 MB of repeated garbage text); content reconstructed from modules/loyalty/manifest.json, src/{lib,models,repository,service,error}.rs, and platform/startup/src/lib.rs · RE-AUDITED 31-08 (cont) by docs-auditor: lifecycle hooks are stubs (lib.rs:98-118) — corrected the Lifecycle section which claimed on_load "validates dependencies" and on_start "initialises state" (both are "future phases" comments); earn-handler-wired-in-platform and the not-registered-history claims re-confirmed. CAUTION resolved: src/models.rs has since LANDED (LOYALTY-01, 803f6239 — earn_multiplier f64 -> earn_multiplier_millionths i64 fixed-point); re-verified the Models list (LoyaltyTier/Account/Transaction/AccountWithDetails all present) and the "Misplaced: gift cards" section (GiftCard/GiftCardTransaction/GiftCardWithTransactions/IssueGiftCardInput/GiftCardFilter/RedeemGiftCardResult still live here — the gift-card migration has NOT landed, so that section remains accurate); Overview updated to note the fixed-point multiplier
 -->
 
@@ -52,18 +52,19 @@ deprecated in this crate and do not add to them here.
 
 ## Lifecycle
 
-Implements `foundation::contracts::Module`. The lifecycle hooks are currently **stubs** — each logs and returns `Ok(())` — `on_load` at `modules/loyalty/src/lib.rs:109`, `on_start` at
-`modules/loyalty/src/lib.rs:118`, `on_stop` at `modules/loyalty/src/lib.rs:126`; the earn handler is wired in `platform/startup`, not here (see *Currently Owns*):
+Implements `foundation::contracts::Module`. The lifecycle hooks are currently **stubs** — each logs and returns `Ok(())` — `on_load` at `modules/loyalty/src/lib.rs:111`, `on_start` at
+`modules/loyalty/src/lib.rs:120`, `on_stop` at `modules/loyalty/src/lib.rs:128`; the earn handler is wired in `platform/startup`, not here (see *Currently Owns*):
 
 1. **`on_load`** — logs "validating configuration" (a future phase will check the `crm` dependency and validate tier seed data)
 2. **`on_start`** — logs "ready to process loyalty operations" (a future phase will start the point-expiry checker and cache tier definitions)
 3. **`on_stop`** — logs "cleaning up"
 
-`dependencies()` returns `&["crm", "giftcards"]` (`src/lib.rs:98`), matching
+`dependencies()` returns `&["crm", "giftcards"]` (`src/lib.rs:94`), matching
 `manifest.json`; `loyalty_module_manifest_matches_declaration`
-(`src/lib_tests.rs`) asserts the two cannot drift apart. `giftcards` is
-load-bearing, not cosmetic: `namespace_grants()` names it so loyalty may read
-the `gift_cards` table, and the kernel refuses to boot if that grant names an
+(`src/lib_tests.rs`) asserts the two cannot drift apart. Both dependencies are
+load-bearing, not cosmetic: `namespace_grants()` names `giftcards` so loyalty
+may read the `gift_cards` table and `crm` so it may read `customers` for
+holder-erasure judgement, and the kernel refuses to boot if a grant names an
 undeclared dependency.
 
 ## Registration
@@ -115,12 +116,12 @@ module READMEs present identity metadata only.)
 One coordinate repaired, one deliberately left alone.
 
 **Repaired:** the lifecycle paragraph cited `lib.rs:98-118` for the three stub hooks. Measured
-at HEAD, `on_load` opens at `modules/loyalty/src/lib.rs:109`, `on_start` at `:118` and `on_stop`
+at HEAD, `on_load` opens at `modules/loyalty/src/lib.rs:111`, `on_start` at `:118` and `on_stop`
 at `:126`, closing at `:129` — so the old range began five lines before the first hook (on
 `dependencies()`'s value line) and stopped one line *inside* `on_start`, leaving `on_stop`
 outside the citation. Each hook is now cited on its own line.
 
-**Left alone on purpose:** the `src/lib.rs:98` citation for `dependencies()`. `:98` is
+**Left alone on purpose:** the `src/lib.rs:94` citation for `dependencies()`. `:98` is
 `&["crm", "giftcards"]` — the value line of a function that opens at `:94`. The 2026-10-11
 stamp recorded that choice explicitly and called the anchor resolved, and it is: the line the
 citation names is the line that carries the claim.
@@ -151,3 +152,7 @@ paragraph still promises.
 > last audited 09-12-26 by docs-auditor
 
 A non-canonical stored gift-card `status` (upper-case, padded, empty, or BLOB) projects verbatim and is never laundered into a spendable status. Pinned by `noncanonical_status_projects_verbatim_never_as_spendable`.
+
+The duplicate-handle count deliberately does **not** pin `COLLATE BINARY`: it uses the id column's own equality, matching every downstream id-keyed write, so case/space twins under a rebuilt NOCASE/RTRIM table refuse as one ambiguous handle at both balance doors; wildcard bytes in a stored id are literal. Pinned by `duplicate_handle_count_uses_column_equality_at_both_balance_doors` and `wildcard_stored_handle_resolves_only_its_own_balance`.
+
+Spendable points beside an erased holder refuse at the account door: erasure forfeits the balance (the core scrub zeroes `points` in the transaction that stamps `customers.erased_at`), so a positive balance beside the tombstone bypassed that scrub and must not project as live. A zero balance beside an erased holder still projects, since `lifetime_points` is aggregate accounting the erasure keeps. This is the read that makes the `crm` namespace grant load-bearing alongside `giftcards`. Pinned by `spendable_points_beside_an_erased_holder_refuse_as_forfeited`.

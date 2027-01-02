@@ -535,6 +535,16 @@ fn decode_pull_cursor_splits_on_pipe() {
 }
 
 #[test]
+fn malformed_cursor_still_allows_anchor_expiry_recovery() {
+    let error = classify_anchor_expiry(
+        Some("2026-01-01T00:00:00Z"),
+        Some("poisoned-cursor"),
+        Some("2026-02-01T00:00:00Z"),
+    );
+    assert!(matches!(error, Some(SyncError::AnchorExpired { .. })));
+}
+
+#[test]
 fn decode_pull_cursor_missing_or_malformed() {
     assert_eq!(decode_pull_cursor(None), (None, None));
     assert_eq!(decode_pull_cursor(Some("no-pipe")), (None, None));
@@ -550,6 +560,15 @@ fn decode_pull_cursor_missing_or_malformed() {
     );
     assert_eq!(decode_pull_cursor(Some("|")), (None, None));
     assert_eq!(decode_pull_cursor(Some("")), (None, None));
+}
+
+#[test]
+fn decode_pull_cursor_rejects_extra_separator() {
+    assert_eq!(
+        decode_pull_cursor(Some("2026-01-01T00:00:00Z|item-42|extra")),
+        (None, None),
+        "cursor IDs must not smuggle an extra separator into the composite key"
+    );
 }
 
 #[test]

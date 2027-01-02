@@ -93,3 +93,5 @@ NOT re-measured: station routing or SLA escalation behaviour, since no Rust modu
 ticket state yet.
 
 > last audited 09-12-26 by docs-auditor
+
+Create-from-sale refuses a blank, whitespace-bearing (padded or interior), control-bearing, or invisible-only `store_id` (`Validation` on `store_id`, before the routing-disabled early return, sale left unconsumed for a corrected retry): the stamp is written verbatim onto the ticket, where the daily counter, ticket-prefix lookup, and tablet store filter match it exactly, so an inexact spelling would misfile a paid ticket under a store no consumer names. Pinned by `inexact_store_id_refuses_and_creates_no_misstamped_ticket`.

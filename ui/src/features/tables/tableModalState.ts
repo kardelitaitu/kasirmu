@@ -8,6 +8,22 @@ export interface TableModalState {
   shape: string;
 }
 
+export interface NormalizedTableModalState {
+  name: string;
+  capacity: number;
+  section: string;
+  shape: string;
+}
+
+export function normalizeTableModalState(state: TableModalState): NormalizedTableModalState {
+  return {
+    name: state.name.trim(),
+    capacity: Number(state.capacity) || 4,
+    section: state.section.trim() || 'Main',
+    shape: state.shape || 'circle',
+  };
+}
+
 export interface TableReservationModalState {
   table: Table;
   guestName: string;

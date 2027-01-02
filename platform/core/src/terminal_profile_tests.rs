@@ -143,6 +143,14 @@ fn profile_path_uses_terminal_id() {
 }
 
 #[test]
+fn profile_path_keeps_distinct_ids_in_distinct_files() {
+    let base = Path::new("/data");
+    let slash = TerminalProfile::profile_path(base, "a/b");
+    let underscore = TerminalProfile::profile_path(base, "a_b");
+    assert_ne!(slash, underscore, "distinct terminal IDs must not collide");
+}
+
+#[test]
 fn profile_path_keeps_traversal_ids_inside_profile_directory() {
     let dir = temp_dir();
     let base = dir.path();
@@ -152,6 +160,48 @@ fn profile_path_keeps_traversal_ids_inside_profile_directory() {
         !base.join("outside.json").exists(),
         "terminal profile path escaped its directory: {}",
         path.display()
+    );
+}
+
+#[test]
+fn ensure_default_recovers_a_lone_backup_instead_of_overwriting_it() {
+    let dir = temp_dir();
+    let path = TerminalProfile::profile_path(dir.path(), "recover-term");
+    let backup = path.with_extension("bak");
+    let previous = TerminalProfile {
+        printer_connection: "usb".into(),
+        ..Default::default()
+    };
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&backup, serde_json::to_string_pretty(&previous).unwrap()).unwrap();
+
+    assert!(!TerminalProfile::ensure_default(dir.path(), "recover-term").unwrap());
+    assert_eq!(TerminalProfile::load(&path).unwrap(), Some(previous));
+    assert!(!backup.exists(), "recovery consumes the restored backup");
+}
+
+#[cfg(unix)]
+#[test]
+fn ensure_default_refuses_symlinked_profile_path() {
+    use std::os::unix::fs::symlink;
+
+    let dir = temp_dir();
+    let external = temp_dir();
+    let path = TerminalProfile::profile_path(dir.path(), "linked-default");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let target = external.path().join("outside.json");
+    TerminalProfile::default().save(&target).unwrap();
+    symlink(&target, &path).unwrap();
+
+    let result = TerminalProfile::ensure_default(dir.path(), "linked-default");
+
+    assert!(
+        result.is_err(),
+        "ensure_default must refuse a symlinked profile path"
+    );
+    assert!(
+        path.is_symlink(),
+        "the refused symlink must remain untouched"
     );
 }
 
@@ -350,9 +400,58 @@ fn pc4_load_directory_is_err_and_ensure_default_leaves_it() {
     std::fs::create_dir_all(&path).unwrap();
     // A directory is not NotFound and not parseable: Err.
     assert!(TerminalProfile::load(&path).is_err());
-    // ensure_default sees an existing path and must not clobber it.
-    assert!(!TerminalProfile::ensure_default(dir.path(), "dir-term").unwrap());
+    // ensure_default must reject a non-regular existing path rather than
+    // treating it as an initialized profile.
+    assert!(TerminalProfile::ensure_default(dir.path(), "dir-term").is_err());
     assert!(path.is_dir());
+}
+
+#[test]
+fn save_refuses_a_directory_at_the_profile_path() {
+    let dir = temp_dir();
+    let path = TerminalProfile::profile_path(dir.path(), "directory-profile");
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join("sentinel"), b"keep").unwrap();
+
+    let result = TerminalProfile::default().save(&path);
+
+    assert!(
+        result.is_err(),
+        "save must refuse a non-file final profile path"
+    );
+    assert!(path.is_dir(), "the existing directory must remain in place");
+    assert!(
+        path.join("sentinel").exists(),
+        "refused save must not move the directory"
+    );
+    assert!(
+        !path.with_extension("bak").exists(),
+        "refused save must not leave a backup"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn save_refuses_a_symlinked_temp_path() {
+    use std::os::unix::fs::symlink;
+
+    let dir = temp_dir();
+    let external = temp_dir();
+    let path = TerminalProfile::profile_path(dir.path(), "temp-link");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let temp_path = path.with_extension("tmp");
+    let outside = external.path().join("redirected.json");
+    std::fs::write(&outside, b"sentinel").unwrap();
+    symlink(&outside, &temp_path).unwrap();
+
+    let result = TerminalProfile::default().save(&path);
+
+    assert!(result.is_err(), "save must refuse a symlinked temp path");
+    assert_eq!(std::fs::read(&outside).unwrap(), b"sentinel");
+    assert!(
+        !path.exists(),
+        "refused save must not create the final profile"
+    );
 }
 
 #[test]

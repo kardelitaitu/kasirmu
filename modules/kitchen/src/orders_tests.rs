@@ -447,3 +447,76 @@ fn blank_target_instance_refuses_and_creates_no_unreachable_ticket() {
         "retried ticket is visible to its target instance"
     );
 }
+
+#[test]
+fn inexact_store_id_refuses_and_creates_no_misstamped_ticket() {
+    // Twin of the blank-target gate above: `store_id` is stamped
+    // verbatim onto the ticket, where the daily display counter is
+    // keyed by it, the ticket prefix is looked up by it, and KDS
+    // tablets filter by it exactly (ADR #8). A blank, padded,
+    // control-bearing or invisible-only store id therefore created
+    // a paid ticket no tablet filter names, sharing the blank
+    // counter key with every other misstamped store. The door must
+    // refuse by field, create nothing, and leave the sale
+    // unconsumed for a corrected retry.
+    let conn = kasirmu_core::migrations::fresh_db();
+    kasirmu_core::migrations::seed_provisioned_baseline(&conn);
+    let store = Store::new(&conn);
+    let usd: kasirmu_core::Currency = "USD".parse().unwrap();
+    store
+        .create_product(
+            "BURGER",
+            "Burger",
+            Money {
+                minor_units: 500,
+                currency: usd,
+            },
+            None,
+            None,
+            100,
+            Some("restaurant"),
+        )
+        .unwrap();
+    let mut cart = Cart::new(usd);
+    cart.add_line(CartLine::new(
+        Sku::new("BURGER"),
+        1,
+        Money {
+            minor_units: 500,
+            currency: usd,
+        },
+    ))
+    .unwrap();
+    let sale = Sale::from_cart(&cart).unwrap();
+    store.create_sale(&sale).unwrap();
+
+    for store_id in [
+        "",
+        "  ",
+        " store-9",
+        "store-9 ",
+        "store 9",
+        "store-9\u{1b}",
+        "\u{200b}",
+    ] {
+        let err = create_from_sale(&conn, &sale.id, store_id, None).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                KitchenError::Validation {
+                    field: "store_id",
+                    ..
+                }
+            ),
+            "inexact store_id {store_id:?} must refuse by field: {err:?}"
+        );
+        assert!(
+            list_orders(&conn, None, "kds-main").unwrap().is_empty(),
+            "refused fan-out creates no ticket for store_id {store_id:?}"
+        );
+    }
+
+    let orders = create_from_sale(&conn, &sale.id, "store-9", None).unwrap();
+    assert_eq!(orders.len(), 1, "corrected retry still fires the ticket");
+    assert_eq!(orders[0].store_id.as_deref(), Some("store-9"));
+}

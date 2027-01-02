@@ -306,7 +306,7 @@ impl<'a> CurrencyRepository<'a> {
             "SELECT id, from_currency, to_currency, rate_millionths, source, effective_date, created_at
              FROM exchange_rates
              WHERE {usable}
-             ORDER BY from_currency, to_currency, effective_date DESC, created_at DESC
+             ORDER BY from_currency, to_currency, effective_date DESC, created_at DESC, rowid DESC
              LIMIT ?1",
             usable = usable_stored_rate("")
         ))?;
@@ -338,13 +338,17 @@ impl<'a> CurrencyRepository<'a> {
     /// a pair mirrors the CUR-04 rule: newest `effective_date` wins —
     /// `UNIQUE(from, to, effective_date)` makes ties impossible, so the
     /// `created_at`/`rowid` tail of the ordering is defence in depth.
+    /// The winning row is matched by `rowid`, not `id`: in a table
+    /// rebuilt without the PRIMARY KEY, rows sharing the winner's id
+    /// (an older rate, a corrupt negative twin) would otherwise all
+    /// match and break the one-row-per-pair promise.
     pub fn list_latest_exchange_rates(&self) -> Result<Vec<ExchangeRateRow>, CurrencyError> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT er.id, er.from_currency, er.to_currency, er.rate_millionths,
                     er.source, er.effective_date, er.created_at
              FROM exchange_rates er
-             WHERE er.id = (
-                 SELECT e2.id FROM exchange_rates e2
+             WHERE er.rowid = (
+                 SELECT e2.rowid FROM exchange_rates e2
                  WHERE e2.from_currency = er.from_currency
                    AND e2.to_currency = er.to_currency
                    AND {usable}
@@ -388,7 +392,7 @@ impl<'a> CurrencyRepository<'a> {
             "SELECT id, from_currency, to_currency, rate_millionths, source, effective_date, created_at
              FROM exchange_rates
              WHERE from_currency = ?1 AND to_currency = ?2 AND {usable}
-             ORDER BY effective_date DESC, created_at DESC",
+             ORDER BY effective_date DESC, created_at DESC, rowid DESC",
             usable = usable_stored_rate("")
         ))?;
         let rows = stmt.query_map(rusqlite::params![from_currency, to_currency], |row| {
@@ -415,7 +419,11 @@ impl<'a> CurrencyRepository<'a> {
     /// the earliest rate *after* the date as a forward-looking fallback
     /// (a rate with a future effective date is still better than none when
     /// the store just added it). Returns `None` when the pair has no rate
-    /// at all.
+    /// at all. Ties on `(effective_date, created_at)` -- possible
+    /// only in a table rebuilt without the uniqueness rule -- break
+    /// by `rowid DESC` (last writer wins) on every read door, so
+    /// this, the pair/bounded lists, and
+    /// `list_latest_exchange_rates` always name the same winner.
     pub fn get_latest_exchange_rate(
         &self,
         from_currency: &str,
@@ -432,7 +440,7 @@ impl<'a> CurrencyRepository<'a> {
                  FROM exchange_rates
                  WHERE from_currency = ?1 AND to_currency = ?2 AND effective_date <= ?3
                    AND {usable}
-                 ORDER BY effective_date DESC, created_at DESC
+                 ORDER BY effective_date DESC, created_at DESC, rowid DESC
                  LIMIT 1",
                 usable = usable_stored_rate("")
             ),
@@ -462,7 +470,7 @@ impl<'a> CurrencyRepository<'a> {
                  FROM exchange_rates
                  WHERE from_currency = ?1 AND to_currency = ?2 AND effective_date > ?3
                    AND {usable}
-                 ORDER BY effective_date ASC, created_at ASC
+                 ORDER BY effective_date ASC, created_at ASC, rowid DESC
                  LIMIT 1",
                 usable = usable_stored_rate("")
             ),

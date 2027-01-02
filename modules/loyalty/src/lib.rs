@@ -70,19 +70,13 @@ use tracing::info;
 /// lifecycle. Currently acts as a registration and configuration
 /// layer; the actual loyalty logic lives in the existing codebase
 /// and will be migrated into this module in upcoming phases.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct LoyaltyModule;
 
 impl LoyaltyModule {
     /// Create a new LoyaltyModule instance.
     pub fn new() -> Self {
         Self
-    }
-}
-
-impl Default for LoyaltyModule {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -100,10 +94,12 @@ impl Module for LoyaltyModule {
 
     fn namespace_grants(&self) -> &'static [&'static str] {
         // Phase 4 P4.1: the loyalty repository reads `gift_cards`, owned by the
-        // `giftcards` module (modules/ownership.json), so its store carries a
-        // foreign read grant. That grant must name a declared dependency; the
-        // kernel refuses boot otherwise. `giftcards` is in `dependencies()` above.
-        &["giftcards"]
+        // `giftcards` module, and `customers`, owned by the `crm` module
+        // (modules/ownership.json), so its store carries foreign read grants
+        // for both. Each grant must name a declared dependency; the kernel
+        // refuses boot otherwise. Both are in `dependencies()` above, and
+        // both reads are declared in the manifest `capabilities`.
+        &["crm", "giftcards"]
     }
 
     fn on_load(&mut self) -> ModuleResult {

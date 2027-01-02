@@ -1954,6 +1954,56 @@ fn table_discovery_withholds_inconsistent_status_sale_pairs() {
 }
 
 #[test]
+fn table_discovery_canonicalises_believable_offset_stamps() {
+    // The plausibility gate judges the stamps believable, but the
+    // row then published in its stored spelling: a legacy or
+    // hand-edited row stamped with a UTC offset (or whole seconds)
+    // reached the peer verbatim and was stored there as the row
+    // freshness. Stamps are compared as text by the doors that
+    // order them, and an offset spelling sorts on the wrong side
+    // of the canonical UTC-millisecond shape -- 07:00+07:00 is
+    // midnight UTC yet sorts after 06:00Z -- so a later legitimate
+    // edit or status transition could lose to this older row and
+    // the peer floor plan froze on it. A believable stamp must
+    // publish canonical, like the table-status and KDS builders;
+    // blank stays blank, the legacy spelling of absent.
+    let (manager, _dir) = lan_store_manager("canonical-stamps");
+    let conn = manager.open_store("store-a").expect("open store");
+    {
+        let guard = conn.lock().expect("lock");
+        let store = kasirmu_core::db::Store::new(&guard);
+        for (id, name) in [("t-offset", "Offset"), ("t-blank", "Blank")] {
+            store
+                .create_table(&lan_table(id, name))
+                .expect("create a table");
+        }
+        guard
+            .execute_batch(
+                "UPDATE tables SET created_at = '2026-12-29T07:00:00+07:00',
+                     updated_at = '2026-12-30T07:00:00.500+07:00'
+                     WHERE id = 't-offset';
+                 UPDATE tables SET created_at = '', updated_at = ''
+                     WHERE id = 't-blank';",
+            )
+            .expect("restamp rows the way a legacy database could hold them");
+    }
+
+    let states = super::collect_table_states(&manager);
+    let offset = states
+        .iter()
+        .find(|t| t.id == "t-offset")
+        .expect("believable offset stamps still publish");
+    assert_eq!(offset.created_at, "2026-12-29T00:00:00.000Z");
+    assert_eq!(offset.updated_at, "2026-12-30T00:00:00.500Z");
+    let blank = states
+        .iter()
+        .find(|t| t.id == "t-blank")
+        .expect("blank stamps still publish");
+    assert_eq!(blank.created_at, "");
+    assert_eq!(blank.updated_at, "");
+}
+
+#[test]
 fn the_loopback_passphrase_refuses_when_the_settings_table_cannot_be_read() {
     // load_or_create_loopback_psk_v2 reads LOOPBACK_PSK_SETTING first; an
     // unreadable settings table must answer None (LAN peers refused), never

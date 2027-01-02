@@ -6,7 +6,9 @@
 //! (`deny_unknown_fields`), unknown permissions, invalid plugin IDs and
 //! SemVer versions — and `validate()` additionally refuses unsupported
 //! capability flags (`allow_network` / `allow_filesystem` / `allow_http`
-//! fail closed), over-cap declaration counts, and malformed hook names.
+//! fail closed), any declared native drivers (nothing in the host loads
+//! one, so the declaration fails closed like the flags), over-cap
+//! declaration counts, and malformed hook names.
 //!
 //! The oracle checks the Ok side, not just no-panic: discarding the
 //! result would let a parser/validator regression that silently accepts
@@ -79,12 +81,14 @@
 //! is a real input shape no seed spelled; the corpus carries one
 //! now, byte-exact under the corpus-local `-text` attribute).
 //!
-//! Deliberately NOT asserted: script/driver path shape. `validate()`
-//! does not check declared script paths — the loader's
+//! Deliberately NOT asserted: script path shape. `validate()` does
+//! not check declared script paths — the loader's
 //! `resolve_plugin_scripts` rejects absolute/traversal paths when it
 //! resolves them (PLG-02) — so a manifest declaring `../evil.lua` is
 //! accepted here by design and refused at load. Asserting otherwise
-//! would crash on documented behaviour, not on a defect. Duplicate
+//! would crash on documented behaviour, not on a defect. Driver paths
+//! get no such pass: any `drivers` entry at all refuses (see above),
+//! whatever its shape — an empty-string entry included. Duplicate
 //! declarations (same permission/hook/script twice) are likewise
 //! accepted by design and harmless downstream.
 //!
@@ -231,23 +235,10 @@ fn reference_str_vec<'a>(table: &'a toml::Table, key: &str) -> Option<Vec<&'a st
     }
 }
 
-/// Independent reference verdict, re-derived from the raw TOML value
-/// alone (see module docs): `true` iff the loader contract —
-/// `toml::from_str::<PluginManifest>` plus `validate()` — must
-/// accept this text. Every rule mirrors a documented schema or
-/// `validate()` rule; nothing here calls the code under test, so a
-/// regression on either side (over- or under-rejection) diverges.
+/// The `[plugin]` table verdict of [`reference_accepts`], extracted
+/// for RS-R1000 complexity.
 #[cfg(feature = "kasirmu-plugin-fuzz")]
-fn reference_accepts(text: &str) -> bool {
-    let Ok(raw) = toml::from_str::<toml::Value>(text) else {
-        return false;
-    };
-    let Some(root) = raw.as_table() else {
-        return false;
-    };
-    if !keys_subset(root, &["plugin", "capabilities", "permissions"]) {
-        return false;
-    }
+fn reference_plugin_accepts(root: &toml::Table) -> bool {
     // [plugin]: required table; name/version required strings;
     // optional metadata absent or a string (a present non-string is
     // a refusal, never a silent drop to `None`).
@@ -282,6 +273,13 @@ fn reference_accepts(text: &str) -> bool {
     if !valid_id || !is_strict_semver(version) {
         return false;
     }
+    true
+}
+
+/// The `[capabilities]` table verdict of [`reference_accepts`],
+/// extracted for RS-R1000 complexity.
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+fn reference_capabilities_accepts(root: &toml::Table) -> bool {
     // [capabilities]: absent, or a table of string arrays within the
     // declaration caps, hook names in shape. A present non-table
     // (string, array, integer) refuses; it must not default away.
@@ -306,6 +304,14 @@ fn reference_accepts(text: &str) -> bool {
     if scripts.len() > 64 || drivers.len() > 64 || hooks.len() > 128 {
         return false;
     }
+    // Native drivers fail closed: the host loads no declared driver
+    // and the signature digest does not cover the declaration, so
+    // `validate()` refuses every non-empty list — an empty-string
+    // entry is still an entry. (After the count cap, mirroring
+    // production's refusal order; the verdict is the same either way.)
+    if !drivers.is_empty() {
+        return false;
+    }
     if hooks.iter().any(|hook| {
         hook.is_empty()
             || hook.len() > 128
@@ -315,6 +321,14 @@ fn reference_accepts(text: &str) -> bool {
     }) {
         return false;
     }
+    true
+}
+
+/// The `[permissions]` table verdict of [`reference_accepts`],
+/// extracted for RS-R1000 complexity.
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+fn reference_permissions_accepts(root: &toml::Table) -> bool {
+    let empty = toml::Table::new();
     // [permissions]: absent, or a table; allow flags absent or the
     // boolean `false` (a string/integer spelling refuses, `true`
     // fails closed); required_permissions a single known spelling or
@@ -356,6 +370,28 @@ fn reference_accepts(text: &str) -> bool {
         && declared
             .iter()
             .all(|spelling| ALL_PERMISSION_NAMES.contains(spelling))
+}
+
+/// Independent reference verdict, re-derived from the raw TOML value
+/// alone (see module docs): `true` iff the loader contract —
+/// `toml::from_str::<PluginManifest>` plus `validate()` — must
+/// accept this text. Every rule mirrors a documented schema or
+/// `validate()` rule; nothing here calls the code under test, so a
+/// regression on either side (over- or under-rejection) diverges.
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+fn reference_accepts(text: &str) -> bool {
+    let Ok(raw) = toml::from_str::<toml::Value>(text) else {
+        return false;
+    };
+    let Some(root) = raw.as_table() else {
+        return false;
+    };
+    if !keys_subset(root, &["plugin", "capabilities", "permissions"]) {
+        return false;
+    }
+    reference_plugin_accepts(root)
+        && reference_capabilities_accepts(root)
+        && reference_permissions_accepts(root)
 }
 
 /// Permission-allowlist completeness (see module docs): every name in
@@ -541,6 +577,14 @@ fn assert_manifest_door_probes() {
             "case-variant allow flag",
             format!("{BASE}[permissions]\nALLOW_NETWORK = true\n"),
         ),
+        (
+            "declared native driver",
+            format!("{BASE}[capabilities]\ndrivers = [\"printer.so\"]\n"),
+        ),
+        (
+            "empty-string native driver",
+            format!("{BASE}[capabilities]\ndrivers = [\"\"]\n"),
+        ),
         ("api_version claim", format!("{BASE}api_version = 1\n")),
         (
             "min_host_version claim",
@@ -640,9 +684,12 @@ fuzz_target!(|data: &[u8]| {
         manifest.capabilities.scripts.len() <= 64,
         "accepted manifest over scripts cap"
     );
+    // Native drivers fail closed (see module docs): an accepted
+    // manifest declares none, whatever the entry's shape.
     assert!(
-        manifest.capabilities.drivers.len() <= 64,
-        "accepted manifest over drivers cap"
+        manifest.capabilities.drivers.is_empty(),
+        "accepted manifest declares native drivers: {:?}",
+        manifest.capabilities.drivers
     );
     assert!(
         manifest.capabilities.hooks.len() <= 128,

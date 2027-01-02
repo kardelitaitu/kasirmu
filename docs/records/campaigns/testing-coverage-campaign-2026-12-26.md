@@ -21432,3 +21432,11 @@ Added `an_unusable_boot_lock_path_refuses_without_touching_the_request` to `apps
 Focused test passed 1/1. Clean archive pair filtered to `recovery::tests` passed 26 tests before and 27 after; `apps/mobile-tauri/src/recovery.rs` moved from 212/239 (88.70%) to 214/239 (89.54%), identical denominator, +2 covered lines. Reports: `/Volumes/External/kasirmu-tmp/recovery137-before.json` and `/Volumes/External/kasirmu-tmp/recovery137-after.json`.
 
 Open objectives: continue improving test coverage.
+
+## Round 142 — exact-expiry lease snapshots are skipped (2027-01-02, mobile)
+
+Added exactly_expired_snapshot_entry_is_skipped_without_seeding_the_tracker to apps/mobile-tauri/src/lan_table_lease_tests.rs. The fixture expires a discovered lease exactly at now_ms, reaching the explicit zero-remaining-TTL guard rather than the already-expired underflow path; it asserts no acquire or release announcement and an empty tracker.
+
+Focused lan_table_lease::tests passed 20/20. The clean baseline report /Volumes/External/kasirmu-tmp/lease142-base.json measured lan_table_lease.rs at 173/174 lines (99.43%); the after report /Volumes/External/kasirmu-tmp/lease142-after.json measured 174/174 (100.0%), identical denominator, +1 covered line.
+
+Open objectives: continue improving test coverage.

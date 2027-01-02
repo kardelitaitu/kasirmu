@@ -701,6 +701,64 @@ fn handler_subscribed_during_publish_misses_the_in_flight_event() {
     );
 }
 
+/// A snapshotted handler that has not started must be skipped after its
+/// module is unsubscribed while an earlier handler is in flight. Handlers
+/// already executing may finish, but stopped modules receive no new calls.
+#[test]
+fn unsubscribed_module_is_not_started_after_unsubscribe_returns() {
+    let bus = Arc::new(EventBus::new());
+    let entered = Arc::new(std::sync::Barrier::new(2));
+    let release = Arc::new(std::sync::Barrier::new(2));
+    let calls = Arc::new(AtomicI32::new(0));
+
+    struct BlockingHandler {
+        entered: Arc<std::sync::Barrier>,
+        release: Arc<std::sync::Barrier>,
+    }
+    impl EventHandler<TestEvent> for BlockingHandler {
+        fn handle(&self, _event: &TestEvent) -> ModuleResult {
+            self.entered.wait();
+            self.release.wait();
+            Ok(())
+        }
+    }
+    struct CountingHandler(Arc<AtomicI32>);
+    impl EventHandler<TestEvent> for CountingHandler {
+        fn handle(&self, _event: &TestEvent) -> ModuleResult {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    bus.subscribe(
+        "test.event",
+        Box::new(BlockingHandler {
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        }),
+    );
+    bus.subscribe_for_module(
+        "inventory",
+        "test.event",
+        Box::new(CountingHandler(Arc::clone(&calls))),
+    );
+
+    let publisher = {
+        let bus = Arc::clone(&bus);
+        std::thread::spawn(move || bus.publish(&TestEvent { value: 1 }).unwrap())
+    };
+    entered.wait();
+    assert_eq!(bus.unsubscribe_module("inventory"), 1);
+    release.wait();
+    publisher.join().unwrap();
+
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "a stopped module must not start a snapshotted handler"
+    );
+}
+
 /// Two distinct handlers owned by the same module on the same topic are
 /// both live subscriptions: both receive every event, and unsubscribing
 /// the module removes both. (Mutation survivor: deduping by module id

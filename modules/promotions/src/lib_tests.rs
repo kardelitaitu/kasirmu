@@ -456,10 +456,12 @@ fn manifest_capabilities_grant_exactly_the_declared_context() {
 /// Replay/restart discipline through the kernel, with promotions
 /// registered before its sales dependency so dependency order, not
 /// registration order, drives the lifecycle. The single-cycle pins
-/// above cannot see this surface: a second `start_all` must refuse
-/// rather than re-run `on_start` (once the engine migrates here, a
+/// above cannot see this surface: a second `start_all` is a replay
+/// that must not re-run `on_start` (once the engine migrates here, a
 /// double start that re-registered discount handlers could apply a
-/// promotion twice to the same cart), a stray `load_all` while started
+/// promotion twice to the same cart; the kernel's retry semantics
+/// skip already-started modules instead of refusing the replay), a
+/// stray `load_all` while started
 /// must not demote the module, stop must be replayable, and a restart
 /// after stop must come back with exactly the manifest capability set
 /// -- no duplicated grants and no `write:sales` creep across the
@@ -472,12 +474,32 @@ fn kernel_replay_and_restart_preserve_exact_grants() {
     let manifest = ModuleManifest::from_json(include_str!("../manifest.json"))
         .expect("manifest.json must parse as a kernel ModuleManifest");
 
+    // Recording dependency: the replay assertion below needs to see
+    // whether `on_start` actually re-ran, which a status check alone
+    // cannot distinguish from a re-run that landed back on Started.
+    #[derive(Debug)]
+    struct RecordingSales(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+    impl Module for RecordingSales {
+        fn id(&self) -> ModuleId {
+            "sales"
+        }
+
+        fn on_start(&mut self) -> ModuleResult {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    let sales_starts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut kernel = Kernel::new();
     kernel
         .register(Box::new(PromotionsModule::new()))
         .expect("register promotions first");
     kernel
-        .register(Box::new(StubModule("sales")))
+        .register(Box::new(RecordingSales(std::sync::Arc::clone(
+            &sales_starts,
+        ))))
         .expect("register sales stub");
     kernel
         .declare_from_manifest(MODULE_ID, &manifest.capabilities)
@@ -505,10 +527,33 @@ fn kernel_replay_and_restart_preserve_exact_grants() {
         Some(&platform_kernel::ModuleStatus::Started)
     );
 
-    match kernel.start_all() {
-        Err(KernelError::Internal(_)) => {}
-        other => panic!("expected Internal refusal on double start, got {other:?}"),
-    }
+    // Replay: a retried `start_all` after a full start is refused
+    // (only a retry after a partial start resumes), without
+    // re-running any `on_start` -- the no-double-registration
+    // property this pin exists for, under the kernel's current
+    // retry semantics.
+    assert_eq!(sales_starts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let err = kernel
+        .start_all()
+        .expect_err("replayed start_all after a full start is refused");
+    assert!(
+        matches!(
+            err,
+            platform_kernel::KernelError::Internal(ref msg)
+                if msg == "kernel is already started; stop_all before starting again"
+        ),
+        "unexpected replay refusal: {err:?}"
+    );
+    assert_eq!(
+        sales_starts.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "replayed start_all must not re-run on_start"
+    );
+    assert!(kernel.is_started());
+    assert_eq!(
+        kernel.all_statuses().get(MODULE_ID),
+        Some(&platform_kernel::ModuleStatus::Started)
+    );
 
     kernel.stop_all().expect("first stop_all");
     assert!(!kernel.is_started());
@@ -519,6 +564,11 @@ fn kernel_replay_and_restart_preserve_exact_grants() {
     kernel.stop_all().expect("replayed stop_all is tolerated");
 
     kernel.start_all().expect("restart after stop");
+    assert_eq!(
+        sales_starts.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "restart after stop must re-run on_start exactly once"
+    );
     assert!(kernel.is_started());
     assert_eq!(
         kernel.all_statuses().get(MODULE_ID),

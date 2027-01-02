@@ -300,7 +300,7 @@ async fn fixture(name: &str) -> Fixture {
     kasirmu_core::migrations::run(&mut global).unwrap();
     global.pragma_update(None, "journal_mode", "WAL").unwrap();
     global
-        .busy_timeout(std::time::Duration::from_secs(5))
+        .busy_timeout(std::time::Duration::from_secs(30))
         .unwrap();
     global
         .execute("UPDATE locations SET is_primary = 0", [])
@@ -381,7 +381,7 @@ async fn fixture(name: &str) -> Fixture {
 fn create_key_on_global(fx: &Fixture, name: &str, store_id: &str, preset: &str) -> String {
     let global = rusqlite::Connection::open(&fx.global_path).unwrap();
     global
-        .busy_timeout(std::time::Duration::from_secs(5))
+        .busy_timeout(std::time::Duration::from_secs(30))
         .unwrap();
     let created = api_key_doors::create_key(
         &global,
@@ -1564,8 +1564,11 @@ async fn cert_rotation_breaks_old_pem_and_serves_new_pem() {
                 {
                     let global =
                         rusqlite::Connection::open(&global_path).map_err(|e| e.to_string())?;
+                    // 30s, not 5: under nextest shard load a transient
+                    // writer on the global DB held the lock past 5s and
+                    // rotation failed `database is locked` (retry passed).
                     global
-                        .busy_timeout(std::time::Duration::from_secs(5))
+                        .busy_timeout(std::time::Duration::from_secs(30))
                         .map_err(|e| e.to_string())?;
                     crate::tls_identity::rotate_identity(&global, ip(LAN_BIND))
                         .map_err(|e| e.to_string())?;
@@ -1655,7 +1658,7 @@ async fn store_switch_restart_serves_new_store_only() {
     {
         let global = rusqlite::Connection::open(&fx.global_path).unwrap();
         global
-            .busy_timeout(std::time::Duration::from_secs(5))
+            .busy_timeout(std::time::Duration::from_secs(30))
             .unwrap();
         global
             .execute(

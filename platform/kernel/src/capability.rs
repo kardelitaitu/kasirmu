@@ -33,10 +33,10 @@ impl Capability {
                 message: "expected <namespace>:<action>".into(),
             });
         };
-        if ns.is_empty() || action.is_empty() {
+        if ns.is_empty() || action.is_empty() || action.contains(':') {
             return Err(KernelError::InvalidCapability {
                 capability: s.to_string(),
-                message: "namespace and action must both be non-empty".into(),
+                message: "capability must contain exactly one namespace/action separator".into(),
             });
         }
         Ok(Self(s.to_string()))

@@ -268,8 +268,8 @@ export default function TerminalManagementScreen() {
 
   const overridesState = useTerminalOverrides(sessionToken, editingId, l10n, writeSuperseded);
   const bindingState = useDeviceBinding(sessionToken, editingId, l10n, writeSuperseded);
-  const { resetOverrides } = overridesState;
-  const { resetBinding } = bindingState;
+  const { resetOverrides, overrideSavingRef, overridesResettingRef } = overridesState;
+  const { resetBinding, bindingSavingRef } = bindingState;
 
   // Dialog state belongs to the session that opened it, same as the reads
   // and writes above (and the shifts screen's dialogs). `writeSuperseded`
@@ -333,6 +333,29 @@ export default function TerminalManagementScreen() {
     setEditingId(null);
   }, [resetBinding, resetOverrides]);
 
+  // Dismissal is not the same act as the success path's close above.
+  // Cancel is disabled while a write is in flight, but Escape, the X
+  // and the overlay reach the popup's onClose directly and bypassed
+  // that rule -- the shifts write dialogs guard the same paths.
+  // Closing mid-write cleared the editing target and the loaded lists,
+  // and a refusal then wrote its error into a closed dialog: the
+  // operator reopened the terminal to its old values with no word that
+  // the typed save (or toggle, reset, or bind) never landed. The refs,
+  // not the state flags, because they are current in the same tick the
+  // write started. handleSave's own closeModal call stays unguarded:
+  // it runs while savingRef is still set, in the success arm.
+  const requestCloseModal = useCallback(() => {
+    if (
+      savingRef.current ||
+      overrideSavingRef.current ||
+      overridesResettingRef.current ||
+      bindingSavingRef.current
+    ) {
+      return;
+    }
+    closeModal();
+  }, [closeModal, overrideSavingRef, overridesResettingRef, bindingSavingRef]);
+
   const openDelete = useCallback((terminal: TerminalDto) => {
     setDeleteTarget(terminal);
   }, []);
@@ -340,6 +363,17 @@ export default function TerminalManagementScreen() {
   const closeDelete = useCallback(() => {
     setDeleteTarget(null);
   }, []);
+
+  // Same dismissal guard as requestCloseModal, destructive arm: the
+  // confirmation must stay up while its delete is in flight, or the
+  // outcome arrives with no dialog to report in and Edit can be
+  // reopened on a terminal being deleted underneath it. The footer
+  // Cancel is already disabled while deleting; Escape/X/overlay were
+  // not. handleDelete's own closeDelete stays unguarded.
+  const requestCloseDelete = useCallback(() => {
+    if (deletingRef.current) return;
+    closeDelete();
+  }, [closeDelete]);
 
   // ── Save / Update ──────────────────────────────────────────────
 
@@ -434,7 +468,7 @@ export default function TerminalManagementScreen() {
         l10n={l10n}
         overridesState={overridesState}
         bindingState={bindingState}
-        onClose={closeModal}
+        onClose={requestCloseModal}
         onSave={handleSave}
       />
 
@@ -442,7 +476,7 @@ export default function TerminalManagementScreen() {
         deleteTarget={deleteTarget}
         deleting={deleting}
         l10n={l10n}
-        closeDelete={closeDelete}
+        closeDelete={requestCloseDelete}
         handleDelete={handleDelete}
       />
     </div>
@@ -684,6 +718,8 @@ function useTerminalOverrides(sessionToken: string, editingId: string | null, l1
     overridesError,
     overrideSaving,
     overridesResetting,
+    overrideSavingRef,
+    overridesResettingRef,
     overrideEnabled,
     handleToggleOverride,
     handleResetOverrides,
@@ -874,6 +910,7 @@ function useDeviceBinding(sessionToken: string, editingId: string | null, l10n: 
     selectedInstanceId,
     setSelectedInstanceId,
     bindingSaving,
+    bindingSavingRef,
     bindingError,
     instancesError,
     handleBind,

@@ -353,7 +353,8 @@ fn stored_customer_stamps(
 }
 
 /// Map one live `customers` row to a [`Customer`] plus the live/erased
-/// row counts the `get_customer` query carries in columns 10 and 11.
+/// and type-variant live/erased row counts the `get_customer` query
+/// carries in columns 10 through 13.
 ///
 /// Extracted from `get_customer` (RS-R1000 complexity) with the read and
 /// validation order unchanged: contacts, id, name, currency, stamps,
@@ -362,7 +363,7 @@ fn stored_customer_stamps(
 /// (`erased_at IS NULL`), so a tombstone's scrubbed fields are never
 /// decoded here; the counts let the caller refuse a live row beside
 /// any number of erased twins without a row limit hiding one.
-fn map_customer_row(row: &rusqlite::Row<'_>) -> Result<(Customer, i64, i64), CrmError> {
+fn map_customer_row(row: &rusqlite::Row<'_>) -> Result<(Customer, i64, i64, i64, i64), CrmError> {
     // A non-text stored contact (a BLOB in a TEXT column)
     // is unparseable contact data, so it projects absent
     // under the same contract as invalid text rather than
@@ -391,6 +392,8 @@ fn map_customer_row(row: &rusqlite::Row<'_>) -> Result<(Customer, i64, i64), Crm
         },
         row.get(10)?,
         row.get(11)?,
+        row.get(12)?,
+        row.get(13)?,
     ))
 }
 
@@ -435,6 +438,26 @@ impl<'a> CrmRepository<'a> {
     /// the counts cannot drift from the fetched row between
     /// statements.
     ///
+    /// A stored id carrying the same spelling in a non-text SQLite
+    /// type is the same identity wearing a type variant: a BLOB id
+    /// sits in the TEXT primary key untouched by affinity, and an
+    /// INTEGER id survives in a rebuilt table whose id column lost
+    /// its type name. Neither compares equal to the text spelling,
+    /// so an exact-match-only door reads the balance-bearing row
+    /// as absent and invites a duplicate create under one rendered
+    /// id. A live variant refuses by field name, an erased variant
+    /// beside a live row retires the identity like an exact erased
+    /// twin, and an erased variant alone still reads absent. An
+    /// integral REAL id (`1234.0` in a column that lost its type
+    /// name) is that integer identity in a float spelling: its text
+    /// rendering is `1234.0`, never the canonical `1234` a caller
+    /// presents, so it is judged by its exact integer value; a
+    /// fractional REAL is a different identity and matches nothing.
+    /// The variant counts ride the same statement as the exact counts;
+    /// the no-live-row branch re-checks for a live variant alone,
+    /// which can only turn an absent verdict into a refusal, never
+    /// present a balance the first statement did not judge.
+    ///
     /// More than one live row carrying the id refuses as an ambiguous
     /// identity, the twin of the terminal lookup: the id column is
     /// the primary key, so duplicates mean the table was
@@ -455,12 +478,48 @@ impl<'a> CrmRepository<'a> {
                     (SELECT COUNT(*) FROM customers
                       WHERE id = ?1 COLLATE BINARY AND erased_at IS NULL),
                     (SELECT COUNT(*) FROM customers
-                      WHERE id = ?1 COLLATE BINARY AND erased_at IS NOT NULL)
+                      WHERE id = ?1 COLLATE BINARY AND erased_at IS NOT NULL),
+                    (SELECT COUNT(*) FROM customers
+                      WHERE ((typeof(id) <> 'text'
+                              AND CAST(id AS TEXT) = ?1 COLLATE BINARY)
+                             OR (typeof(id) = 'real'
+                                 AND id = CAST(id AS INTEGER)
+                                 AND CAST(CAST(id AS INTEGER) AS TEXT)
+                                     = ?1 COLLATE BINARY))
+                        AND erased_at IS NULL),
+                    (SELECT COUNT(*) FROM customers
+                      WHERE ((typeof(id) <> 'text'
+                              AND CAST(id AS TEXT) = ?1 COLLATE BINARY)
+                             OR (typeof(id) = 'real'
+                                 AND id = CAST(id AS INTEGER)
+                                 AND CAST(CAST(id AS INTEGER) AS TEXT)
+                                     = ?1 COLLATE BINARY))
+                        AND erased_at IS NOT NULL)
              FROM customers WHERE id = ?1 COLLATE BINARY AND erased_at IS NULL LIMIT 1",
             rusqlite::params![id],
             map_customer_row,
         )?;
-        let Some((customer, live_rows, erased_rows)) = rows.into_iter().next() else {
+        let Some((customer, live_rows, erased_rows, variant_live, variant_erased)) =
+            rows.into_iter().next()
+        else {
+            let variant_live = self.ns.own().query(
+                "SELECT COUNT(*) FROM customers
+                  WHERE ((typeof(id) <> 'text'
+                          AND CAST(id AS TEXT) = ?1 COLLATE BINARY)
+                         OR (typeof(id) = 'real'
+                             AND id = CAST(id AS INTEGER)
+                             AND CAST(CAST(id AS INTEGER) AS TEXT)
+                                 = ?1 COLLATE BINARY))
+                    AND erased_at IS NULL",
+                rusqlite::params![id],
+                |row| row.get::<_, i64>(0),
+            )?;
+            if variant_live.into_iter().next().unwrap_or(0) > 0 {
+                return Err(CrmError::validation(
+                    "id",
+                    format!("customer id {id} is stored in a non-text form; identity is ambiguous"),
+                ));
+            }
             return Ok(None);
         };
         if live_rows > 1 {
@@ -469,10 +528,16 @@ impl<'a> CrmRepository<'a> {
                 format!("customer id {id} matches more than one row; identity is ambiguous"),
             ));
         }
-        if erased_rows > 0 {
+        if erased_rows > 0 || variant_erased > 0 {
             return Err(CrmError::validation(
                 "id",
                 format!("customer {id} has been erased and its id cannot be reused"),
+            ));
+        }
+        if variant_live > 0 {
+            return Err(CrmError::validation(
+                "id",
+                format!("customer id {id} is stored in a non-text form; identity is ambiguous"),
             ));
         }
         Ok(Some(customer))
@@ -636,9 +701,27 @@ impl<'a> CrmRepository<'a> {
         // key a live row can sit beside the tombstone, and reading
         // only the first row would plant over the erased identity
         // whenever the live twin scanned first. Any erased row
-        // retires the id, in either scan order.
+        // retires the id, in either scan order. A matching row
+        // wearing a non-text type (a BLOB id affinity never
+        // converts, an INTEGER id in a rebuilt table whose id
+        // column lost its type name) is judged the same way: it
+        // never compares equal to the text spelling, so an
+        // exact-only scan would plant a second balance-bearing
+        // row under one rendered id, or reuse an erased id whose
+        // tombstone wears the variant. An integral REAL id is
+        // judged by its exact integer value for the same reason:
+        // `1234.0` renders as text `1234.0`, never the canonical
+        // `1234`, while a fractional REAL names a different
+        // identity and blocks nothing.
         let existing_rows = ns.own().query(
-            "SELECT erased_at FROM customers WHERE id = ?1 COLLATE BINARY",
+            "SELECT erased_at FROM customers
+              WHERE id = ?1 COLLATE BINARY
+                 OR (typeof(id) <> 'text'
+                     AND CAST(id AS TEXT) = ?1 COLLATE BINARY)
+                 OR (typeof(id) = 'real'
+                     AND id = CAST(id AS INTEGER)
+                     AND CAST(CAST(id AS INTEGER) AS TEXT)
+                         = ?1 COLLATE BINARY)",
             rusqlite::params![customer.id],
             |row| row.get::<_, rusqlite::types::Value>(0),
         )?;

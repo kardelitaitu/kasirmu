@@ -19,3 +19,75 @@ export function updateTablePosition(tables: Table[], tableId: string, posX: numb
 export function updateTableDimensions(tables: Table[], tableId: string, width: number, height: number): Table[] {
   return tables.map((table) => (table.id === tableId ? { ...table, width, height } : table));
 }
+
+export function appendTableToCollections(
+  tables: Table[],
+  tablePool: Table[],
+  created: Table,
+): { tables: Table[]; tablePool: Table[] } {
+  return {
+    tables: appendTable(tables, created),
+    tablePool: appendTable(tablePool, created),
+  };
+}
+
+export function replaceTableInCollections(
+  tables: Table[],
+  tablePool: Table[],
+  updated: Table,
+): { tables: Table[]; tablePool: Table[] } {
+  return {
+    tables: replaceTableById(tables, updated),
+    tablePool: replaceTableById(tablePool, updated),
+  };
+}
+
+export function removeTableFromCollections(
+  tables: Table[],
+  tablePool: Table[],
+  tableId: string,
+): { tables: Table[]; tablePool: Table[] } {
+  return {
+    tables: removeTableById(tables, tableId),
+    tablePool: removeTableById(tablePool, tableId),
+  };
+}
+
+export function restoreTablePositionIfUnchanged(
+  item: Table,
+  current: Table,
+  origin: { pos_x: number; pos_y: number },
+): Table {
+  return item.id === current.id &&
+      item.pos_x === current.pos_x &&
+      item.pos_y === current.pos_y &&
+      item.shape === current.shape &&
+      item.width === current.width &&
+      item.height === current.height
+    ? { ...item, pos_x: origin.pos_x, pos_y: origin.pos_y }
+    : item;
+}
+
+export function restoreTableDimensionsIfUnchanged(
+  item: Table,
+  current: Table,
+  origin: { width: number; height: number },
+): Table {
+  return item.id === current.id &&
+      item.pos_x === current.pos_x &&
+      item.pos_y === current.pos_y &&
+      item.shape === current.shape &&
+      item.width === current.width &&
+      item.height === current.height
+    ? { ...item, width: origin.width, height: origin.height }
+    : item;
+}
+
+export function restoreTableGeometryIfUnchanged(item: Table, before: Table, optimistic: Table): Table {
+  return item.id === optimistic.id &&
+      item.shape === optimistic.shape &&
+      item.width === optimistic.width &&
+      item.height === optimistic.height
+    ? { ...item, shape: before.shape, width: before.width, height: before.height }
+    : item;
+}

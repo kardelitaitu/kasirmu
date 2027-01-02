@@ -25,6 +25,12 @@ const MANIFEST: &str = include_str!("../manifest.json");
 /// the embedded manifest (Phase 4 P4.1).
 const GIFTCARDS: ModuleId = ModuleId("giftcards");
 
+/// The module whose table loyalty reads to judge whether an account
+/// holder has been erased (erasure forfeits the points balance).
+/// Like `GIFTCARDS`, the grant itself comes from the embedded
+/// manifest (`read:crm` in `capabilities`).
+const CRM: ModuleId = ModuleId("crm");
+
 /// Whether an identity presented at a balance door is effectively blank.
 ///
 /// `foundation::identity::is_blank_identity` names whitespace, controls
@@ -133,6 +139,15 @@ impl<'a> LoyaltyRepository<'a> {
     /// equality, the same match those id-keyed doors make, and reads
     /// at most two twin rows. A blank stored id refuses likewise:
     /// the handle must be an identity before it can name one row.
+    /// A spendable balance beside an erased holder refuses too:
+    /// erasure forfeits the points (the core scrub zeroes them in
+    /// the transaction that stamps `customers.erased_at`, and the
+    /// core earn/redeem doors refuse an erased holder), so points
+    /// surviving beside the tombstone arrived by bypassing that
+    /// scrub and must not project as a live balance. The refusal
+    /// is scoped to the forfeit: a zero balance beside an erased
+    /// holder still projects, since `lifetime_points` is aggregate
+    /// accounting the erasure deliberately keeps.
     pub fn get_account_by_customer(
         &self,
         customer_id: &str,
@@ -194,6 +209,30 @@ impl<'a> LoyaltyRepository<'a> {
                 "id",
                 "account id matches more than one row; handle is ambiguous",
             ));
+        }
+        // Erasure forfeits the balance: spendable points beside an
+        // erased holder bypassed the scrub that zeroes them, so
+        // they are not a live balance this door may project. The
+        // holder match is exact (`COLLATE BINARY`, TEXT stored id)
+        // like the account match above, and `erased_at` non-NULL is
+        // the only erased spelling. A zero balance skips the read:
+        // nothing spendable survived, and lifetime accounting is
+        // the erasure's to keep.
+        if account.points > 0 {
+            // namespace: cross-vertical read customers granted (loyalty judges holder erasure but crm owns the table)
+            let erased = self.ns.read(CRM)?.query_try(
+                "SELECT 1 FROM customers
+                 WHERE typeof(id) = 'text' AND id = ?1 COLLATE BINARY
+                   AND erased_at IS NOT NULL LIMIT 1",
+                rusqlite::params![customer_id],
+                |row| -> Result<i64, LoyaltyError> { Ok(row.get(0)?) },
+            )?;
+            if !erased.is_empty() {
+                return Err(LoyaltyError::validation(
+                    "customer_id",
+                    "customer has been erased; points balance was forfeited",
+                ));
+            }
         }
         Ok(Some(account))
     }

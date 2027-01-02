@@ -390,6 +390,18 @@ fn module_ids_returns_registered_ids() {
 }
 
 #[test]
+fn module_ids_are_deterministic_without_caller_sorting() {
+    let mut kernel = Kernel::new();
+    kernel.register(Box::new(TestModule::new("zeta"))).unwrap();
+    kernel.register(Box::new(TestModule::new("alpha"))).unwrap();
+    kernel
+        .register(Box::new(TestModule::new("middle")))
+        .unwrap();
+
+    assert_eq!(kernel.module_ids(), vec!["alpha", "middle", "zeta"]);
+}
+
+#[test]
 fn get_module_returns_registered_module() {
     let mut kernel = Kernel::new();
     kernel.register(Box::new(TestModule::new("test"))).unwrap();
@@ -858,6 +870,76 @@ fn stop_module_unsubscribes_that_modules_handlers() {
 /// `stop_all` already re-runs `load_all` → `on_load` (because
 /// `stop_all` clears `self.loaded`).
 #[test]
+fn failed_start_all_reload_removes_owned_handlers() {
+    use foundation::contracts::{DomainEvent, EventHandler};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicI32;
+
+    #[derive(Debug, Clone)]
+    struct ReloadEvent;
+    impl DomainEvent for ReloadEvent {
+        fn event_name(&self) -> &'static str {
+            "test.reload-failure"
+        }
+    }
+    struct ReloadHandler(Arc<AtomicI32>);
+    impl EventHandler<ReloadEvent> for ReloadHandler {
+        fn handle(&self, _event: &ReloadEvent) -> ModuleResult {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[derive(Debug)]
+    struct ReloadFailure {
+        fail_load: Arc<AtomicBool>,
+    }
+    impl Module for ReloadFailure {
+        fn id(&self) -> &'static str {
+            "reload-failure"
+        }
+        fn on_load(&mut self) -> ModuleResult {
+            if self.fail_load.load(Ordering::SeqCst) {
+                Err(anyhow::anyhow!("reload failed"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let fail_load = Arc::new(AtomicBool::new(false));
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(ReloadFailure {
+            fail_load: Arc::clone(&fail_load),
+        }))
+        .unwrap();
+    kernel.start_all().unwrap();
+    kernel.stop_module("reload-failure").unwrap();
+
+    kernel.event_bus().subscribe_for_module(
+        "reload-failure",
+        "test.reload-failure",
+        Box::new(ReloadHandler(Arc::new(AtomicI32::new(0)))),
+    );
+    assert_eq!(
+        kernel
+            .event_bus()
+            .handler_count_for_module("reload-failure"),
+        1
+    );
+    fail_load.store(true, Ordering::SeqCst);
+
+    assert!(kernel.start_all().is_err());
+    assert_eq!(
+        kernel
+            .event_bus()
+            .handler_count_for_module("reload-failure"),
+        0
+    );
+}
+
+#[test]
 fn restart_via_start_all_re_runs_on_load_after_stop_module() {
     use std::sync::Arc;
     use std::sync::atomic::AtomicI32;
@@ -893,6 +975,68 @@ fn restart_via_start_all_re_runs_on_load_after_stop_module() {
         loads.load(Ordering::SeqCst),
         2,
         "start_all must re-run on_load after stop_module"
+    );
+}
+
+#[test]
+fn failed_single_module_restart_cleans_up_owned_handlers() {
+    use foundation::contracts::{DomainEvent, EventHandler};
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    #[derive(Debug, Clone)]
+    struct RestartEvent;
+    impl DomainEvent for RestartEvent {
+        fn event_name(&self) -> &'static str {
+            "test.restart-failure"
+        }
+    }
+    struct RestartHandler;
+    impl EventHandler<RestartEvent> for RestartHandler {
+        fn handle(&self, _event: &RestartEvent) -> ModuleResult {
+            Ok(())
+        }
+    }
+
+    #[derive(Debug)]
+    struct FlakyLoad {
+        fail: Arc<AtomicBool>,
+    }
+    impl Module for FlakyLoad {
+        fn id(&self) -> &'static str {
+            "restart-failure"
+        }
+        fn on_load(&mut self) -> ModuleResult {
+            if self.fail.load(Ordering::SeqCst) {
+                Err(anyhow::anyhow!("restart load failed"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let fail = Arc::new(AtomicBool::new(false));
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(FlakyLoad {
+            fail: Arc::clone(&fail),
+        }))
+        .unwrap();
+    kernel.start_all().expect("initial start succeeds");
+    kernel.stop_module("restart-failure").expect("module stops");
+    kernel.event_bus().subscribe_for_module(
+        "restart-failure",
+        "test.restart-failure",
+        Box::new(RestartHandler),
+    );
+    fail.store(true, Ordering::SeqCst);
+
+    assert!(kernel.start_module("restart-failure").is_err());
+    assert_eq!(
+        kernel
+            .event_bus()
+            .handler_count_for_module("restart-failure"),
+        0,
+        "failed restart must not leave owned handlers registered"
     );
 }
 

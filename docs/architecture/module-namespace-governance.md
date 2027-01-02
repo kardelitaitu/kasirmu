@@ -108,8 +108,7 @@ edge carries a baseline entry and a grant marker (§4).
 
 The declaration side of Rule 3 has a runtime half. A module's `capabilities` list
 (`modules/<id>/manifest.json`) uses the plan's vocabulary (`todo-modular-scaffolding.md` §11.4):
-`read:<module>`, `write:<module>`, `subscribe:<event>`, `use:reporting_facade`,
-`use:lua_hook:<name>`. The kernel parses each entry as `<namespace>:<action>` and, at boot,
+`read:<module>`, `write:<module>`, `subscribe:<event>`, `use:reporting_facade`. A three-segment spelling such as `use:lua_hook:<name>` is not a valid capability — exactly one separator is allowed. The kernel parses each entry as `<namespace>:<action>` with no extra `:` and, at boot,
 `load_all` **fails fast** with `KernelError::MissingCapability` when a required capability was not
 granted (`platform/kernel/src/kernel/lifecycle.rs`).
 
@@ -185,9 +184,9 @@ module code. Each is either allowlisted (deliberate, with a reason) or baselined
 
 | Site | Reads | Owner module | Verdict |
 |---|---|---|---|
-| `modules/loyalty/src/repository.rs:233-234` | `gift_cards` | giftcards | **Baselined debt + grant marker.** `get_gift_card_by_number` reads a table owned by the `giftcards` module; loyalty now declares `deps: ["crm", "giftcards"]`. Carries the T3 marker. Not surfaced by the plan; found by this inventory. |
+| `modules/loyalty/src/repository.rs:272-273` | `gift_cards` | giftcards | **Baselined debt + grant marker.** `get_gift_card_by_number` reads a table owned by the `giftcards` module; loyalty now declares `deps: ["crm", "giftcards"]`. Carries the T3 marker. Not surfaced by the plan; found by this inventory. |
 
-**Genuine cross-vertical edges: 1** (loyalty→gift_cards). Verified 11-10-26 against `verify-namespace-governance.py --strict` (exactly one frozen edge); the edge's coordinate was re-derived 2027-01-02 as `modules/loyalty/src/repository.rs:233-234` (marker at `:219`, `read(GIFTCARDS)` call at `:220`). The §3 table above was re-derived against `modules/ownership.json` in the 11-10-26 pass and one row was stale: `sales` also owns `payments`,
+**Genuine cross-vertical edges: 1** (loyalty→gift_cards). Verified 11-10-26 against `verify-namespace-governance.py --strict` (exactly one frozen edge); the edge's coordinate was re-derived 2027-01-02 as `modules/loyalty/src/repository.rs:272-273` (marker at `:272`, `read(GIFTCARDS)` call at `:273`). The §3 table above was re-derived against `modules/ownership.json` in the 11-10-26 pass and one row was stale: `sales` also owns `payments`,
 which the firewall page records as assigned by P5.4 — so the map was **14 modules and 31 tables**
 (11-10-26 figure), not 30. Re-derived 2026-12-30: the map is now 15 modules and 32 tables (topology owns `topology_revisions`), and `verify-namespace-governance.py --check-ownership` prints the 32 figure and is green. It is baselined **and** carries a T3 grant
 marker; it is not new, so the gate is green today and a *new* one fails. The baseline is now only a

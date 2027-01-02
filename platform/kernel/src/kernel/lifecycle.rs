@@ -296,7 +296,9 @@ impl Kernel {
 
     /// IDs of all registered modules.
     pub fn module_ids(&self) -> Vec<&'static str> {
-        self.modules.keys().copied().collect()
+        let mut ids: Vec<_> = self.modules.keys().copied().collect();
+        ids.sort_unstable();
+        ids
     }
 
     /// Get the runtime status of a registered module.
@@ -366,6 +368,19 @@ impl Kernel {
                 .unwrap_or(ModuleStatus::Registered);
             if current_status == ModuleStatus::Loaded || current_status == ModuleStatus::Started {
                 debug!(module = id, "already loaded — skipping on_load");
+                // A partial load may leave this module Loaded while the
+                // capability declaration is repaired before retry. Refresh
+                // its context so it cannot retain stale grants. Started
+                // modules are already running and keep their current context.
+                if current_status == ModuleStatus::Loaded {
+                    let module = self.modules.get_mut(id).ok_or_else(|| {
+                        KernelError::Internal(format!(
+                            "module '{id}' not found after dependency resolution"
+                        ))
+                    })?;
+                    let ctx = KernelContext::new(id, &self.capabilities);
+                    module.on_context(&ctx);
+                }
                 continue;
             }
 
@@ -472,11 +487,14 @@ impl Kernel {
             }
             if current_status == ModuleStatus::Stopped {
                 debug!(module = id, "re-loading stopped module before start");
-                module.on_load().map_err(|e| KernelError::LifecycleError {
-                    module: id,
-                    operation: "load",
-                    source: e,
-                })?;
+                if let Err(source) = module.on_load() {
+                    self.event_bus.unsubscribe_module(id);
+                    return Err(KernelError::LifecycleError {
+                        module: id,
+                        operation: "load",
+                        source,
+                    });
+                }
                 let ctx = KernelContext::new(id, &self.capabilities);
                 module.on_context(&ctx);
                 self.statuses.insert(id, ModuleStatus::Loaded);
@@ -897,11 +915,14 @@ impl Kernel {
         // stop_module's unsubscribe_module call are never re-registered.
         if current_status == ModuleStatus::Stopped {
             debug!(module = id, "re-loading module on restart");
-            module.on_load().map_err(|e| KernelError::LifecycleError {
-                module: id,
-                operation: "load",
-                source: e,
-            })?;
+            if let Err(source) = module.on_load() {
+                self.event_bus.unsubscribe_module(id);
+                return Err(KernelError::LifecycleError {
+                    module: id,
+                    operation: "load",
+                    source,
+                });
+            }
             let ctx = KernelContext::new(id, &self.capabilities);
             module.on_context(&ctx);
             // The reload half of the restart has completed, so the

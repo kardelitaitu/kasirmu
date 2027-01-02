@@ -319,6 +319,51 @@ fn a_malformed_server_addr_sits_the_pass_out() {
         "[100::dead:beef]:9180",
         "[fec0::1]:9180",
         "[feff::1]:9180",
+        // The IPv4 documentation ranges (RFC 5737): TEST-NET-1
+        // 192.0.2.0/24, TEST-NET-2 198.51.100.0/24, TEST-NET-3
+        // 203.0.113.0/24 -- reserved for examples, never assigned
+        // to a host or routed, exactly like the IPv6 documentation
+        // prefix refused above. A stored host there (a pasted
+        // example address) counted as configured and was dialled
+        // forever. The mapped spelling names the same non-host
+        // through the bracketed door.
+        "192.0.2.1:9180",
+        "192.0.2.254:9180",
+        "198.51.100.1:9180",
+        "203.0.113.1:9180",
+        "[::ffff:192.0.2.1]:9180",
+        "[::ffff:203.0.113.1]:9180",
+        // Benchmarking ranges: 198.18.0.0/15 (RFC 2544) and
+        // 2001:2::/48 (RFC 5180) are reserved for isolated
+        // performance-testing labs, never assigned to a production
+        // host -- no desktop legitimately holds one on a store LAN,
+        // so a stored host there is a pairing that can never
+        // answer, exactly like the documentation ranges above.
+        // The mapped spelling names the same non-host.
+        "198.18.0.1:9180",
+        "198.19.255.254:9180",
+        "[::ffff:198.18.0.1]:9180",
+        "[2001:2::1]:9180",
+        "[2001:2:0:ffff::1]:9180",
+        // ORCHIDv2 2001:20::/28 (RFC 7343): cryptographic host
+        // identifiers for overlay naming, explicitly not routed
+        // and never assigned as interface addresses -- there is
+        // no host at the other end of a dial to one.
+        "[2001:20::1]:9180",
+        "[2001:2f:ffff::1]:9180",
+        // NAT64 translation prefixes: the well-known 64:ff9b::/96
+        // (RFC 6052) and local-use 64:ff9b:1::/48 (RFC 8215) embed
+        // an IPv4 address for a translator to reach; the desktop
+        // never holds the synthetic address itself, and nothing in
+        // discovery or pairing produces one -- the real peer is the
+        // embedded IPv4 host, stored directly. Dialling the
+        // synthetic form reaches at best a translator the store
+        // LAN may not even run, and embeds the never-a-peer forms
+        // above (documentation here) behind a routable-looking
+        // prefix.
+        "[64:ff9b::c0a8:132]:9180",
+        "[64:ff9b::c000:201]:9180",
+        "[64:ff9b:1::c0a8:132]:9180",
     ] {
         let read: Result<Option<String>, String> = Ok(Some(malformed.to_string()));
         assert_eq!(
@@ -370,6 +415,35 @@ fn a_dialable_server_addr_is_kept_verbatim() {
         // address real peers. Neither is a never-a-peer range.
         "169.254.10.20:9180",
         "100.64.1.50:9180",
+        // The addresses just outside each documentation /24 stay
+        // dialable: the refusal is exactly TEST-NET-1/2/3, not
+        // their neighbourhoods.
+        "192.0.1.1:9180",
+        "192.0.3.1:9180",
+        "198.51.99.1:9180",
+        "198.51.101.1:9180",
+        "203.0.112.1:9180",
+        "203.0.114.1:9180",
+        // Teredo 2001:0000::/32 and 6to4 2002::/16 stay dialable,
+        // deliberately: unlike the documentation ranges they are
+        // assigned, routable tunnel prefixes, and global IPv6
+        // already dials above -- refusing the tunnel spellings
+        // of a reachable peer while allowing its global spelling
+        // would not be a never-a-peer rule.
+        "[2001::1]:9180",
+        "[2002:c0a8:132::1]:9180",
+        // Exact-boundary neighbours of the benchmarking, ORCHIDv2
+        // and NAT64 refusals above stay dialable: each refusal is
+        // exactly its reserved prefix, not its neighbourhood.
+        "198.17.255.255:9180",
+        "198.20.0.1:9180",
+        "[2001:1:ffff::1]:9180",
+        "[2001:2:1::1]:9180",
+        "[2001:1f::1]:9180",
+        "[2001:30::1]:9180",
+        "[64:ff9c::c0a8:132]:9180",
+        "[64:ff9b:2::c0a8:132]:9180",
+        "[64:ff9b:0:0:0:1:c0a8:132]:9180",
     ] {
         let read: Result<Option<String>, String> = Ok(Some(dialable.to_string()));
         assert_eq!(

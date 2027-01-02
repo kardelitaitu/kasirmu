@@ -17,7 +17,7 @@ next: scale discovery + TCP printer discovery (Phase 2) | perf: short-lived read
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 use crate::drivers::drawer::PrinterKickCashDrawer;
 use crate::traits::barcode::BarcodeScanner;
@@ -37,6 +37,7 @@ pub struct DriverRegistry {
     displays: RwLock<HashMap<String, Arc<dyn CustomerDisplay>>>,
     scales: RwLock<HashMap<String, Arc<dyn WeightScale>>>,
     terminals: RwLock<HashMap<String, Arc<dyn EdcTerminal>>>,
+    terminal_reconciliation: Mutex<()>,
 }
 
 impl DriverRegistry {
@@ -233,6 +234,14 @@ impl DriverRegistry {
     /// Look up an EDC terminal by id. Returns `None` if none is registered.
     pub async fn terminal(&self, id: &str) -> Option<Arc<dyn EdcTerminal>> {
         self.terminals.read().await.get(id).cloned()
+    }
+
+    /// Serialize a complete terminal desired-state reconciliation.
+    ///
+    /// Callers hold this guard across their snapshot, registrations, and
+    /// cleanup so concurrent reloads cannot delete one another's entries.
+    pub async fn lock_terminal_reconciliation(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.terminal_reconciliation.lock().await
     }
 
     /// Snapshot of registered EDC terminal ids.

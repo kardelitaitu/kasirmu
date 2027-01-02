@@ -52,7 +52,10 @@ use kasirmu_core::db::{ProductWithDetails, Store};
 /// `category_id` or
 /// `default_supplier_id` reference rather than forwarding a
 /// sellable entry whose category tax / supplier silently
-/// resolve to nothing, and a `category_id` whose joined
+/// resolve to nothing, a barcode that equals a different
+/// product's SKU rather than forwarding one code that resolves
+/// to different products at the scanner and typed-code doors,
+/// and a `category_id` whose joined
 /// category name disagrees (one present, the other absent)
 /// rather than forwarding an entry whose displayed category
 /// and charged category tax diverge.
@@ -74,27 +77,33 @@ pub fn map_products_to_dtos(
     // the charged price (and the stock deducted) can differ from
     // the displayed one. Refuse by field name before any tax
     // read; distinct identities stay legitimate, and an absent
-    // barcode is not an identity many products share.
+    // barcode is not an identity many products share. The
+    // duplicated identity itself is not echoed: this guard runs
+    // before the per-product guards, so a duplicated
+    // control-bearing id would otherwise reach logs and the
+    // wire verbatim (forging log lines / terminal output), and
+    // a duplicated overlong SKU/barcode would echo unbounded --
+    // the same no-echo rule every other refusal here follows.
     let mut seen_ids = std::collections::HashSet::with_capacity(products.len());
-    let mut seen_skus = std::collections::HashSet::with_capacity(products.len());
+    let mut sku_owners = std::collections::HashMap::with_capacity(products.len());
     let mut seen_barcodes = std::collections::HashSet::with_capacity(products.len());
     for pwd in &products {
         if !seen_ids.insert(pwd.product.id.as_str()) {
             return Err(CoreError::Validation {
                 field: "id",
-                message: format!(
-                    "multiple products share id {}; refusing to forward an ambiguous catalog",
-                    pwd.product.id
-                ),
+                message: "multiple products share one id; refusing to forward an ambiguous catalog"
+                    .to_string(),
             });
         }
-        if !seen_skus.insert(pwd.product.sku.as_str()) {
+        if sku_owners
+            .insert(pwd.product.sku.as_str(), pwd.product.id.as_str())
+            .is_some()
+        {
             return Err(CoreError::Validation {
                 field: "sku",
-                message: format!(
-                    "multiple products share SKU {}; refusing to forward an ambiguous catalog",
-                    pwd.product.sku.as_str()
-                ),
+                message:
+                    "multiple products share one SKU; refusing to forward an ambiguous catalog"
+                        .to_string(),
             });
         }
         if let Some(barcode) = &pwd.product.barcode
@@ -102,10 +111,37 @@ pub fn map_products_to_dtos(
         {
             return Err(CoreError::Validation {
                 field: "barcode",
-                message: format!(
-                    "multiple products share barcode {}; refusing to forward an ambiguous catalog",
-                    barcode.as_str()
-                ),
+                message:
+                    "multiple products share one barcode; refusing to forward an ambiguous catalog"
+                        .to_string(),
+            });
+        }
+    }
+    // Cross-identity guard, twin of the duplicate guard above:
+    // per-kind uniqueness does not stop one product's barcode
+    // from equalling a different product's SKU, and no producer
+    // door cross-checks the two kinds (create/update rely on the
+    // per-kind unique indexes), so a restored/imported table or
+    // a caller-constructed list can carry the collision. The
+    // code-entry doors then resolve that one code to different
+    // products depending on how it arrives: the scanner door
+    // matches barcode only, while typed code entry matches
+    // `sku == code || barcode == code` first-in-list, so the
+    // same code can ring up either product's price and deduct
+    // either product's stock. Refuse by field name before any
+    // tax read, in either list order (hence the second pass);
+    // the code itself is not echoed, as it is caller-controlled.
+    // A barcode equalling its OWN product's SKU (the
+    // internal-label convention) resolves to itself at every
+    // door and stays legitimate.
+    for pwd in &products {
+        if let Some(barcode) = &pwd.product.barcode
+            && let Some(owner_id) = sku_owners.get(barcode.as_str())
+            && *owner_id != pwd.product.id.as_str()
+        {
+            return Err(CoreError::Validation {
+                field: "barcode",
+                message: "a product barcode equals a different product's SKU; refusing to forward a code that resolves to different products at the scanner and typed-code doors".to_string(),
             });
         }
     }
@@ -113,7 +149,30 @@ pub fn map_products_to_dtos(
         .iter()
         .map(|pwd| pwd.product.sku.to_string())
         .collect();
-    let tax_rates_by_sku = store.get_product_tax_rates_batch(&skus)?;
+    // Chunked tax read: the batch query binds one placeholder per
+    // SKU, and SQLite caps bound variables (32,766 on the bundled
+    // 3.4x, 999 before 3.32), so one unchunked read fails the
+    // WHOLE catalog load once the catalog crosses the cap. 900
+    // stays under even the pre-3.32 cap (the same conservative
+    // bound the image-refs IN-list uses). Duplicate SKUs were
+    // refused above, so each SKU lands in exactly one chunk and
+    // merging the per-chunk maps cannot split one product's
+    // assignments across chunks; per-SKU order is the query
+    // ORDER BY within its single chunk.
+    let mut tax_rates_by_sku: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    for chunk in skus.chunks(900) {
+        // Merge, never overwrite: `extend` would silently drop an
+        // earlier chunk's assignments if a SKU ever repeated across
+        // chunks (duplicate SKUs are refused above, so this is the
+        // belt to that brace -- RS-A1009).
+        for (sku, mut rate_ids) in store.get_product_tax_rates_batch(chunk)? {
+            tax_rates_by_sku
+                .entry(sku)
+                .or_default()
+                .append(&mut rate_ids);
+        }
+    }
     products
         .into_iter()
         .map(|pwd| {

@@ -200,8 +200,12 @@ pub(crate) fn server_addr_from_read<E>(
 /// cleartext to whatever local service answers, on an unset-key
 /// LAN), the limited broadcast, multicast, and the reserved
 /// `240.0.0.0/4` block -- IANA-reserved and never assigned to a
-/// host, so no desktop can ever hold one -- including the
-/// IPv4-mapped spellings of each. IPv6 link-local `fe80::/10`
+/// host, so no desktop can ever hold one -- and the IPv4
+/// documentation ranges `192.0.2.0/24`, `198.51.100.0/24` and
+/// `203.0.113.0/24` (RFC 5737, reserved for examples, never
+/// assigned or routed -- a pasted example address is a pairing
+/// that can never answer), including the IPv4-mapped spellings
+/// of each. IPv6 link-local `fe80::/10`
 /// is refused for a different reason: it names a peer only with
 /// a zone/scope id naming the interface, the stored grammar has
 /// no scope slot, and the dial path connects the string as-is,
@@ -213,9 +217,30 @@ pub(crate) fn server_addr_from_read<E>(
 /// `100::/64` (RFC 6666, traffic dropped by design), and
 /// deprecated site-local `fec0::/10` (RFC 3879, withdrawn from
 /// assignment) -- no desktop can hold one, so a stored host
-/// there is a pairing that can never answer. Unique-local
+/// there is a pairing that can never answer. The benchmarking
+/// ranges `198.18.0.0/15` (RFC 2544) and `2001:2::/48`
+/// (RFC 5180) join them: reserved for isolated performance-test
+/// labs, never assigned to a production host, so no desktop
+/// legitimately holds one on a store LAN. So does ORCHIDv2
+/// `2001:20::/28` (RFC 7343), cryptographic overlay identifiers
+/// that are explicitly not routed and never interface
+/// addresses -- a dial to one has no host at the other end.
+/// The NAT64 translation prefixes, well-known `64:ff9b::/96`
+/// (RFC 6052) and local-use `64:ff9b:1::/48` (RFC 8215), are
+/// refused for the mirror-image reason: they embed an IPv4
+/// address for a translator to reach, the desktop never holds
+/// the synthetic address itself, and nothing in discovery or
+/// pairing produces one -- the real peer is the embedded IPv4
+/// host, stored directly, while the synthetic form dials at
+/// best a translator the store LAN may not run and can embed
+/// the never-a-peer forms above behind a routable-looking
+/// prefix. Unique-local
 /// `fc00::/7` and global IPv6 still dial: they are where a real
-/// LAN peer legitimately lives. Loopback still dials (a
+/// LAN peer legitimately lives, and so do the assigned, routable
+/// tunnel prefixes Teredo `2001:0000::/32` and 6to4
+/// `2002::/16` -- unlike the documentation ranges they can
+/// route to a real host, so they are not never-a-peer ranges.
+/// Loopback still dials (a
 /// same-device server is a real peer), a `.255` host still
 /// dials (directed broadcast cannot be told from a host without
 /// the subnet), and so do link-local `169.254.0.0/16` (a desktop
@@ -225,73 +250,99 @@ pub(crate) fn server_addr_from_read<E>(
 /// never-a-peer range, and refusing APIPA would kill LAN sync in
 /// exactly the degraded-network case this product must survive.
 fn dialable_server_addr(addr: &str) -> bool {
-    // An IPv4 address that names no single host: the 0.0.0.0/8
-    // source-only range (0.0.0.0 itself included), the limited
-    // broadcast, multicast, or the reserved 240.0.0.0/4 block
-    // (first octet >= 240; `Ipv4Addr::is_reserved` is unstable).
-    fn never_a_peer_v4(ip: std::net::Ipv4Addr) -> bool {
-        ip.octets()[0] == 0 || ip.is_broadcast() || ip.is_multicast() || ip.octets()[0] >= 240
-    }
-    // The IPv6 spellings of the same rule, plus the special
-    // ranges refused above: documentation 2001:db8::/32,
-    // discard-only 100::/64, deprecated site-local fec0::/10.
-    fn never_a_peer_v6(ip: std::net::Ipv6Addr) -> bool {
-        let segments = ip.segments();
-        ip.is_unspecified()
-            || ip.is_multicast()
-            || ip.is_unicast_link_local()
-            || (segments[0] == 0x2001 && segments[1] == 0x0db8)
-            || segments[..4] == [0x0100, 0, 0, 0]
-            || segments[0] & 0xffc0 == 0xfec0
-            || ip.to_ipv4_mapped().is_some_and(never_a_peer_v4)
-    }
-    fn dialable_port(port: &str) -> bool {
-        !port.is_empty()
-            && port.bytes().all(|b| b.is_ascii_digit())
-            && port.parse::<u16>().is_ok_and(|port| port != 0)
-    }
     if addr.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return false;
     }
     if let Some(rest) = addr.strip_prefix('[') {
-        return match rest.split_once(']') {
-            Some((host, suffix)) => {
-                host.parse::<std::net::Ipv6Addr>()
-                    .is_ok_and(|ip| !never_a_peer_v6(ip))
-                    && suffix.strip_prefix(':').is_some_and(dialable_port)
-            }
-            None => false,
-        };
+        return dialable_bracketed_addr(rest);
     }
     match addr.split_once(':') {
-        Some((host, port)) => {
-            // One trailing dot is the FQDN root label; every label
-            // before it must be non-empty.
-            let labels = host.strip_suffix('.').unwrap_or(host);
-            let labels: Vec<&str> = labels.split('.').collect();
-            // An all-numeric host dials only as a canonical IPv4
-            // quad: four decimal octets, no leading zero unless
-            // the octet is zero itself, and no trailing dot. Every
-            // other all-numeric form is refused above.
-            let numeric_host = labels
-                .iter()
-                .all(|label| label.bytes().all(|b| b.is_ascii_digit()));
-            let canonical_quad = labels.len() == 4
-                && !host.ends_with('.')
-                && labels.iter().all(|octet| {
-                    (octet.len() == 1 || !octet.starts_with('0')) && octet.parse::<u8>().is_ok()
-                });
-            !labels.iter().any(|label| label.is_empty())
-                && (!numeric_host
-                    || (canonical_quad
-                        && host
-                            .parse::<std::net::Ipv4Addr>()
-                            .is_ok_and(|ip| !never_a_peer_v4(ip))))
-                && !host.contains(['/', '\\', '@', '#', '?', '[', ']'])
-                && dialable_port(port)
+        Some((host, port)) => dialable_host_port(host, port),
+        None => false,
+    }
+}
+
+// An IPv4 address that names no single host: the 0.0.0.0/8
+// source-only range (0.0.0.0 itself included), the limited
+// broadcast, multicast, the reserved 240.0.0.0/4 block
+// (first octet >= 240; `Ipv4Addr::is_reserved` is unstable),
+// a documentation range (TEST-NET-1/2/3), or the
+// benchmarking range 198.18.0.0/15. Extracted from
+// `dialable_server_addr` for RS-R1000 complexity.
+fn never_a_peer_v4(ip: std::net::Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    octets[0] == 0
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || octets[0] >= 240
+        || ip.is_documentation()
+        || (octets[0] == 198 && octets[1] & 0xfe == 18)
+}
+
+// The IPv6 spellings of the same rule, plus the special
+// ranges refused above: documentation 2001:db8::/32,
+// discard-only 100::/64, deprecated site-local fec0::/10,
+// benchmarking 2001:2::/48, ORCHIDv2 2001:20::/28, and the
+// NAT64 prefixes 64:ff9b::/96 and 64:ff9b:1::/48.
+fn never_a_peer_v6(ip: std::net::Ipv6Addr) -> bool {
+    let segments = ip.segments();
+    ip.is_unspecified()
+        || ip.is_multicast()
+        || ip.is_unicast_link_local()
+        || (segments[0] == 0x2001 && segments[1] == 0x0db8)
+        || segments[..4] == [0x0100, 0, 0, 0]
+        || segments[0] & 0xffc0 == 0xfec0
+        || segments[..3] == [0x2001, 0x0002, 0]
+        || (segments[0] == 0x2001 && segments[1] & 0xfff0 == 0x0020)
+        || (segments[..2] == [0x0064, 0xff9b]
+            && (segments[2] == 1 || segments[2..6] == [0, 0, 0, 0]))
+        || ip.to_ipv4_mapped().is_some_and(never_a_peer_v4)
+}
+
+fn dialable_port(port: &str) -> bool {
+    !port.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|port| port != 0)
+}
+
+/// The bracketed IPv6 form `[host]:port` of [`dialable_server_addr`],
+/// extracted for RS-R1000 complexity.
+fn dialable_bracketed_addr(rest: &str) -> bool {
+    match rest.split_once(']') {
+        Some((host, suffix)) => {
+            host.parse::<std::net::Ipv6Addr>()
+                .is_ok_and(|ip| !never_a_peer_v6(ip))
+                && suffix.strip_prefix(':').is_some_and(dialable_port)
         }
         None => false,
     }
+}
+
+/// The `host:port` form of [`dialable_server_addr`], extracted for
+/// RS-R1000 complexity. One trailing dot is the FQDN root label;
+/// every label before it must be non-empty. An all-numeric host
+/// dials only as a canonical IPv4 quad: four decimal octets, no
+/// leading zero unless the octet is zero itself, and no trailing
+/// dot. Every other all-numeric form is refused.
+fn dialable_host_port(host: &str, port: &str) -> bool {
+    let labels = host.strip_suffix('.').unwrap_or(host);
+    let labels: Vec<&str> = labels.split('.').collect();
+    let numeric_host = labels
+        .iter()
+        .all(|label| label.bytes().all(|b| b.is_ascii_digit()));
+    let canonical_quad = labels.len() == 4
+        && !host.ends_with('.')
+        && labels.iter().all(|octet| {
+            (octet.len() == 1 || !octet.starts_with('0')) && octet.parse::<u8>().is_ok()
+        });
+    !labels.iter().any(|label| label.is_empty())
+        && (!numeric_host
+            || (canonical_quad
+                && host
+                    .parse::<std::net::Ipv4Addr>()
+                    .is_ok_and(|ip| !never_a_peer_v4(ip))))
+        && !host.contains(['/', '\\', '@', '#', '?', '[', ']'])
+        && dialable_port(port)
 }
 
 #[cfg(test)]

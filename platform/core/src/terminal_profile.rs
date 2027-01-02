@@ -189,17 +189,18 @@ impl TerminalProfile {
         // Terminal ids normally come from the UUID-minted database row, but this
         // public helper also serves recovery tooling. Keep malformed ids as a
         // filename under the profile directory rather than allowing traversal.
-        let safe_id: String = terminal_id
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let safe_id = safe_id.replace("..", "__");
+        // Encode disallowed bytes instead of replacing them: replacement would
+        // make distinct IDs (for example `a/b` and `a_b`) collide. The `~HH`
+        // form is injective because `~` itself is encoded.
+        let mut safe_id = String::with_capacity(terminal_id.len());
+        for byte in terminal_id.bytes() {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.') {
+                safe_id.push(byte as char);
+            } else {
+                use std::fmt::Write as _;
+                write!(&mut safe_id, "~{byte:02X}").expect("writing to String cannot fail");
+            }
+        }
         base_dir
             .join("terminal_profiles")
             .join(format!("{safe_id}.json"))
@@ -321,7 +322,29 @@ impl TerminalProfile {
             })?;
         }
 
-        // Phase 1: Write to temp file.
+        // An existing final path must be a regular file. Refuse directories and
+        // other non-regular entries before creating the temp file or backup.
+        // skipcq: RS-A1000 -- symlink_metadata (not metadata) is the point: a planted symlink must refuse, not resolve to its target
+        if let Ok(metadata) = fs::symlink_metadata(path)
+            && (metadata.file_type().is_symlink() || !metadata.file_type().is_file())
+        {
+            return Err(PlatformError::Internal(format!(
+                "refusing terminal profile path that is not a regular file: {}",
+                path.display()
+            )));
+        }
+
+        // Phase 1: Write to temp file. Refuse a planted symlink or non-file
+        // at the temporary path before fs::write follows it.
+        // skipcq: RS-A1000 -- symlink_metadata (not metadata) is the point: a planted symlink must refuse, not resolve to its target
+        if let Ok(metadata) = fs::symlink_metadata(&tmp_path)
+            && (metadata.file_type().is_symlink() || !metadata.file_type().is_file())
+        {
+            return Err(PlatformError::Internal(format!(
+                "refusing terminal profile temp path that is not a regular file: {}",
+                tmp_path.display()
+            )));
+        }
         let json = serde_json::to_string_pretty(self).map_err(|e| {
             PlatformError::Internal(format!("failed to serialize terminal profile: {e}"))
         })?;
@@ -356,7 +379,31 @@ impl TerminalProfile {
     /// for the given terminal. Returns `true` if a new profile was created.
     pub fn ensure_default(base_dir: &Path, terminal_id: &str) -> Result<bool, PlatformError> {
         let path = Self::profile_path(base_dir, terminal_id);
-        if path.exists() {
+        // skipcq: RS-A1000 -- symlink_metadata (not metadata) is the point: a planted symlink must refuse, not resolve to its target
+        match fs::symlink_metadata(&path) {
+            Ok(metadata)
+                if metadata.file_type().is_symlink() || !metadata.file_type().is_file() =>
+            {
+                return Err(PlatformError::Internal(format!(
+                    "refusing terminal profile path that is not a regular file: {}",
+                    path.display()
+                )));
+            }
+            Ok(_) => return Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(PlatformError::Internal(format!(
+                    "failed to inspect terminal profile {}: {error}",
+                    path.display()
+                )));
+            }
+        }
+        // A crash can leave only the last good backup. Restore it before
+        // creating defaults, otherwise the first boot after the crash would
+        // overwrite the recoverable profile and discard the backup.
+        let backup_path = path.with_extension("bak");
+        if backup_path.exists() {
+            Self::load_backup(&path)?;
             return Ok(false);
         }
         let profile = TerminalProfile::default();

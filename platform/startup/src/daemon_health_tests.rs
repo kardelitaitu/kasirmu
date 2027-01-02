@@ -71,6 +71,25 @@ fn recording_a_state_for_an_unregistered_task_still_surfaces_it() {
 }
 
 #[test]
+fn stale_exit_from_previous_generation_must_not_kill_restarted_daemon() {
+    let r = DaemonRegistry::new();
+    let first_generation = r.register_named("rate-sync", DaemonKind::Daemon);
+    // The first generation exits after a restart has already registered the
+    // replacement. Its delayed watchdog callback must not overwrite generation 2.
+    r.register_named("rate-sync", DaemonKind::Daemon);
+    r.record_generation(
+        "rate-sync",
+        first_generation,
+        DaemonState::ExitedUnexpectedly,
+    );
+    assert_eq!(
+        r.state("rate-sync"),
+        DaemonState::Running,
+        "a stale callback from generation 1 marked the replacement dead"
+    );
+}
+
+#[test]
 fn re_registering_a_name_resets_it_to_running() {
     // What a manual restart of a named task means.
     let r = DaemonRegistry::new();

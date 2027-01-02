@@ -1432,6 +1432,9 @@ pub fn is_manager_owned_key(key: &str) -> bool {
     candidate.starts_with("local_api.")
         || candidate.starts_with("lan_server.")
         || candidate.starts_with("lan_client.")
+        // API token revocations are application-owned security state. An
+        // untrusted package or sync payload must not clear or plant this row.
+        || candidate == "auth.token_revocations"
         // MSL-17: the audit-retention sweep marker. This is not a manager key by
         // prefix, but it is the SAME KIND of thing — a row the application writes
         // for its own machinery, whose presence changes a SECURITY decision.

@@ -2061,3 +2061,95 @@ fn status_occurred_at_is_judged_in_the_builder() {
         }
     }
 }
+
+/// The placed builder judges `occurred_at` itself, like the
+/// status builder: peer ingest refuses an unbelievable one whole
+/// (it becomes the ticket `received_at`, ordered as text), so a
+/// blank, padded, garbled, pre-floor, or far-future stamp must
+/// publish nothing rather than a frame refused or misordered
+/// there while local creation answers Ok. A believable stamp
+/// publishes in the canonical spelling, not an offset spelling
+/// that sorts on the wrong side. The producer minting
+/// `Utc::now` first does not excuse the seam.
+#[test]
+fn placed_occurred_at_is_judged_in_the_builder() {
+    match kds_placed_event(
+        &carried_order("pending"),
+        Some(vec![]),
+        vec![carried_line()],
+        "2027-01-02T13:46:00+07:00".to_string(),
+    ) {
+        Some(KdsSyncEvent::OrderPlaced(e)) => {
+            assert_eq!(e.occurred_at, "2027-01-02T06:46:00.000Z")
+        }
+        other => panic!("placed with a believable stamp still publishes: {other:?}"),
+    }
+    for occurred_at in [
+        "",
+        "   ",
+        "not-a-timestamp",
+        " 2027-01-02T06:46:00Z ",
+        "2027-01-02T06:46:00Z\u{7}",
+        "1970-01-01T00:00:00Z",
+        "2999-01-01T00:00:00Z",
+    ] {
+        assert!(
+            kds_placed_event(
+                &carried_order("pending"),
+                Some(vec![]),
+                vec![carried_line()],
+                occurred_at.to_string(),
+            )
+            .is_none(),
+            "placed occurred_at {occurred_at:?} must publish no frame"
+        );
+    }
+}
+
+/// The line-bump builder judges `occurred_at` itself, like the
+/// status and placed builders: it is a required stamp with no
+/// absent spelling, and reconnect consumers order replayed KDS
+/// events against the snapshot `generated_at` as text, so a
+/// blank, padded, garbled, pre-floor, or far-future stamp must
+/// publish nothing rather than a frame discarded as
+/// already-applied or replayed on the wrong side there while
+/// the local bump answers Ok. A believable stamp publishes in
+/// the canonical spelling, not an offset spelling that sorts
+/// on the wrong side. The producer minting `Utc::now` first
+/// does not excuse the seam.
+#[test]
+fn line_bump_occurred_at_is_judged_in_the_builder() {
+    match kds_line_bumped_event(
+        &carried_line(),
+        "sale-1",
+        Some(vec![]),
+        None,
+        "2027-01-02T13:46:00+07:00".to_string(),
+    ) {
+        Some(KdsSyncEvent::LineItemBumped(e)) => {
+            assert_eq!(e.occurred_at, "2027-01-02T06:46:00.000Z")
+        }
+        other => panic!("line bump with a believable stamp still publishes: {other:?}"),
+    }
+    for occurred_at in [
+        "",
+        "   ",
+        "not-a-timestamp",
+        " 2027-01-02T06:46:00Z ",
+        "2027-01-02T06:46:00Z\u{7}",
+        "1970-01-01T00:00:00Z",
+        "2999-01-01T00:00:00Z",
+    ] {
+        assert!(
+            kds_line_bumped_event(
+                &carried_line(),
+                "sale-1",
+                Some(vec![]),
+                None,
+                occurred_at.to_string(),
+            )
+            .is_none(),
+            "line bump occurred_at {occurred_at:?} must publish no frame"
+        );
+    }
+}

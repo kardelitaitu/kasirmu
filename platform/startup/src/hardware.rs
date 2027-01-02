@@ -334,6 +334,9 @@ pub async fn register_card_terminals(
     registry: &DriverRegistry,
     rows: &[EdcTerminalConfig],
 ) -> BootstrapReport {
+    // Serialize the complete desired-state reconciliation. Without this guard,
+    // concurrent reloads snapshot and clean up against each other's state.
+    let _reconciliation = registry.lock_terminal_reconciliation().await;
     let mut report = BootstrapReport::default();
     let mut current_ids = std::collections::HashSet::new();
     let previous_ids = registry.terminal_ids().await;

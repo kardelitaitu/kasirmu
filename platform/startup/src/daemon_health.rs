@@ -54,6 +54,7 @@ pub enum DaemonState {
 pub struct DaemonHealth {
     /// The name the task was spawned under.
     pub name: String,
+    generation: u64,
     /// Whether the task was spawned as a daemon or a one-shot.
     pub kind: DaemonKind,
     /// The last state the watchdog observed.
@@ -85,17 +86,23 @@ impl DaemonRegistry {
     ///
     /// Registering the same name twice replaces the entry, which is what a
     /// restart of a named task means.
-    pub fn register_named(&self, name: &str, kind: DaemonKind) {
-        if let Ok(mut map) = self.entries.lock() {
-            map.insert(
-                name.to_owned(),
-                DaemonHealth {
-                    name: name.to_owned(),
-                    kind,
-                    state: DaemonState::Running,
-                },
-            );
-        }
+    pub fn register_named(&self, name: &str, kind: DaemonKind) -> u64 {
+        let Ok(mut map) = self.entries.lock() else {
+            return 0;
+        };
+        let generation = map
+            .get(name)
+            .map_or(1, |entry| entry.generation.saturating_add(1));
+        map.insert(
+            name.to_owned(),
+            DaemonHealth {
+                name: name.to_owned(),
+                generation,
+                kind,
+                state: DaemonState::Running,
+            },
+        );
+        generation
     }
 
     /// Record a daemon as spawned and running.
@@ -105,8 +112,16 @@ impl DaemonRegistry {
 
     /// Record the state the watchdog observed for a task.
     pub fn record(&self, name: &str, state: DaemonState) {
+        self.record_generation(name, 0, state);
+    }
+
+    /// Record a state for a specific generation, ignoring stale callbacks.
+    pub fn record_generation(&self, name: &str, generation: u64, state: DaemonState) {
         if let Ok(mut map) = self.entries.lock() {
             if let Some(entry) = map.get_mut(name) {
+                if generation != 0 && entry.generation != generation {
+                    return;
+                }
                 entry.state = state;
                 return;
             }
@@ -117,6 +132,7 @@ impl DaemonRegistry {
                 name.to_owned(),
                 DaemonHealth {
                     name: name.to_owned(),
+                    generation: 0,
                     kind: DaemonKind::Daemon,
                     state,
                 },

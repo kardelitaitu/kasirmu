@@ -1473,3 +1473,72 @@ async fn trash_purge_tick_reports_erasure_counts_per_trash_half() {
         "a second tick erases nothing twice"
     );
 }
+
+#[tokio::test]
+async fn audit_retention_tick_isolates_a_store_whose_sweep_fails() {
+    // Mirror of the global-broken case, one level down: a store whose
+    // audit DELETE errors must not abort the tick, lose the global
+    // count, or block the other stores' purges -- and its own row
+    // must stay for the next tick rather than be counted deleted.
+    // The abort trigger fails only the DELETE, exactly as a corrupt
+    // page or a constraint the delete trips would in production.
+    let db = tokio::sync::Mutex::new(provisioned_db());
+    {
+        let conn = db.lock().await;
+        conn.execute(
+            "INSERT INTO audit_log (id, user_id, action, created_at) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params!["a-old", "u-1", "sale.void", "2020-01-01T00:00:00.000Z"],
+        )
+        .expect("an expired global audit row");
+    }
+    let (manager, _dir) = daemon_store_manager("audit-tick-store-broken");
+    let broken_conn = manager.open_store("store-broken").expect("open a store");
+    {
+        let conn = broken_conn.lock().expect("lock the broken store");
+        conn.execute(
+            "INSERT INTO audit_log (id, user_id, action, created_at) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params!["b-old", "u-1", "sale.void", "2020-01-01T00:00:00.000Z"],
+        )
+        .expect("an expired broken-store audit row");
+        conn.execute_batch(
+            "CREATE TRIGGER audit_delete_aborts BEFORE DELETE ON audit_log \
+             BEGIN SELECT RAISE(ABORT, 'delete blocked'); END;",
+        )
+        .expect("arm the failing store delete");
+    }
+    let healthy_conn = manager.open_store("store-healthy").expect("open a store");
+    {
+        let conn = healthy_conn.lock().expect("lock the healthy store");
+        conn.execute(
+            "INSERT INTO audit_log (id, user_id, action, created_at) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params!["h-old", "u-1", "sale.void", "2020-01-01T00:00:00.000Z"],
+        )
+        .expect("an expired healthy-store audit row");
+    }
+
+    let (global, stores) = audit_retention_tick(&db, &manager, NOW)
+        .await
+        .expect("one broken store must not fail the whole tick");
+    assert_eq!(global, 1, "the global purge still lands and is counted");
+    assert_eq!(
+        stores, 1,
+        "only the healthy store's row counts; the broken store deletes nothing"
+    );
+
+    let count = |conn: &rusqlite::Connection| -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM audit_log", [], |row| row.get(0))
+            .expect("count audit rows")
+    };
+    assert_eq!(
+        count(&broken_conn.lock().expect("lock the broken store")),
+        1,
+        "the failed store delete leaves its row for the next tick"
+    );
+    assert_eq!(
+        count(&healthy_conn.lock().expect("lock the healthy store")),
+        0,
+        "the healthy store is purged on schedule despite its broken peer"
+    );
+    let global_conn = db.lock().await;
+    assert_eq!(count(&global_conn), 0, "the global row was purged");
+}

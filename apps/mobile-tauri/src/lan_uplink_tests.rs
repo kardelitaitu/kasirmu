@@ -55,7 +55,7 @@ fn ready_publishes_order_ready_frame() {
     assert_eq!(v["display_number"], 42);
     assert_eq!(v["ready_at"], "2026-12-30T05:05:00.000Z");
     assert_eq!(v["bumped_by"], "tablet-7");
-    assert_eq!(v["occurred_at"], "2026-12-30T05:05:01Z");
+    assert_eq!(v["occurred_at"], "2026-12-30T05:05:01.000Z");
 }
 
 /// A ticket with no display number or ready stamp still publishes, with
@@ -87,7 +87,7 @@ fn recall_publishes_order_recalled_frame() {
         assert_eq!(v["stations"], serde_json::json!([]));
         assert_eq!(v["recall_to"], status);
         assert_eq!(v["reason"], serde_json::Value::Null);
-        assert_eq!(v["occurred_at"], "2026-12-30T05:05:01Z");
+        assert_eq!(v["occurred_at"], "2026-12-30T05:05:01.000Z");
     }
 }
 
@@ -138,7 +138,7 @@ fn table_status_publishes_status_changed_frame() {
         .expect("status change publishes");
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(v["type"], "table.status_changed");
-    assert_eq!(v["occurred_at"], "2026-12-30T05:05:01Z");
+    assert_eq!(v["occurred_at"], "2026-12-30T05:05:01.000Z");
     assert_eq!(v["table"]["id"], "table-1");
     assert_eq!(v["table"]["name"], "Table 7");
     assert_eq!(v["table"]["status"], "occupied");
@@ -430,6 +430,56 @@ fn lease_release_blank_or_garbled_identity_publishes_nothing() {
     }
 }
 
+/// The lease stamps get the required-stamp judgement every other
+/// uplink builder applies: peers refuse an unbelievable
+/// `acquired_at`/`released_at` whole, so a blank, padded, garbled,
+/// pre-floor, or far-future stamp (a tablet clock reset before the
+/// floor mints exactly that) publishes nothing while the local door
+/// answers Ok -- and the claim returns the refused empty key, so the
+/// matching release withholds too instead of freeing a lease no peer
+/// ever took. A believable stamp publishes canonical, not an offset
+/// spelling receivers compare as text on the wrong side.
+#[test]
+fn lease_claim_and_release_unbelievable_stamp_publish_nothing() {
+    for stamp in [
+        "",
+        "   ",
+        " 2026-12-30T05:05:01.000Z ",
+        "not-a-stamp",
+        "1999-12-31T23:59:59.000Z",
+        "2999-01-01T00:00:00.000Z",
+    ] {
+        let (key, frame) =
+            table_lease_claim_uplink("sale-42", Some("Table 7"), "tablet-7", stamp.to_string());
+        assert!(
+            frame.is_none(),
+            "claim stamp {stamp:?} must publish nothing"
+        );
+        assert_eq!(key, "", "claim stamp {stamp:?} must return refused key");
+        assert!(
+            table_lease_release_uplink("Table 7", "tablet-7", stamp.to_string()).is_none(),
+            "release stamp {stamp:?} must publish nothing"
+        );
+    }
+    let (key, frame) = table_lease_claim_uplink(
+        "sale-42",
+        Some("Table 7"),
+        "tablet-7",
+        "2026-12-30T12:05:01.000+07:00".to_string(),
+    );
+    assert_eq!(key, "Table 7");
+    let v: serde_json::Value = serde_json::from_str(&frame.expect("claim publishes")).unwrap();
+    assert_eq!(v["acquired_at"], "2026-12-30T05:05:01.000Z");
+    let json = table_lease_release_uplink(
+        "Table 7",
+        "tablet-7",
+        "2026-12-30T12:10:01.000+07:00".to_string(),
+    )
+    .expect("release publishes");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["released_at"], "2026-12-30T05:10:01.000Z");
+}
+
 fn line_item() -> kasirmu_core::KdsLineItem {
     kasirmu_core::KdsLineItem {
         id: "line-9".to_string(),
@@ -469,7 +519,7 @@ fn line_bump_publishes_line_item_bumped_frame() {
     assert_eq!(v["stations"], serde_json::json!([]));
     assert_eq!(v["to_status"], "ready");
     assert_eq!(v["bumped_by"], "tablet-7");
-    assert_eq!(v["occurred_at"], "2026-12-30T05:05:01Z");
+    assert_eq!(v["occurred_at"], "2026-12-30T05:05:01.000Z");
 }
 
 /// A bump whose parent ticket cannot be resolved (lookup missed or
@@ -821,4 +871,129 @@ fn table_status_with_non_finite_geometry_publishes_nothing() {
     assert_eq!(v["table"]["width"], 1.0);
     assert_eq!(v["table"]["capacity"], -1);
     assert_eq!(v["table"]["status"], "occupied");
+}
+
+/// The line-bump builder judges `occurred_at` itself, like the
+/// desktop line-bump builder: it is a required stamp with no absent
+/// spelling, and reconnect consumers order replayed KDS events
+/// against the snapshot `generated_at` as text, so a blank, padded,
+/// garbled, pre-floor, or far-future stamp must publish nothing
+/// rather than a frame discarded as already-applied or replayed on
+/// the wrong side there while the local bump answers Ok. A
+/// believable stamp publishes in the canonical spelling, not an
+/// offset spelling that sorts on the wrong side. The caller minting
+/// `Utc::now` first does not excuse the seam.
+#[test]
+fn line_bump_occurred_at_is_judged_in_the_builder() {
+    let json = kds_line_bumped_uplink(
+        &line_item(),
+        Some("sale-1".to_string()),
+        Some("tablet-7".to_string()),
+        "2026-12-30T12:05:01+07:00".to_string(),
+    )
+    .expect("line bump with a believable stamp still publishes");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["occurred_at"], "2026-12-30T05:05:01.000Z");
+    for occurred_at in [
+        "",
+        "   ",
+        "not-a-timestamp",
+        " 2026-12-30T05:05:01Z ",
+        "2026-12-30T05:05:01Z\u{7}",
+        "1970-01-01T00:00:00Z",
+        "2999-01-01T00:00:00Z",
+    ] {
+        assert!(
+            kds_line_bumped_uplink(
+                &line_item(),
+                Some("sale-1".to_string()),
+                Some("tablet-7".to_string()),
+                occurred_at.to_string(),
+            )
+            .is_none(),
+            "line bump occurred_at {occurred_at:?} must publish no frame"
+        );
+    }
+}
+
+/// The status builder judges `occurred_at` itself, like the desktop
+/// status builder and the line-bump builder below: it is a required
+/// stamp with no absent spelling on either arm. Desktop and mobile
+/// recall receivers refuse an unbelievable stamp whole (and the
+/// desktop defers its re-broadcast), and reconnect consumers order
+/// replayed KDS events against the snapshot `generated_at` as text,
+/// so a blank, padded, garbled, pre-floor, or far-future stamp must
+/// publish nothing on the ready arm or the recall arm rather than a
+/// frame every peer refuses -- or replays on the wrong side -- while
+/// the local transition answers Ok. A believable stamp publishes in
+/// the canonical spelling, not an offset spelling that sorts on the
+/// wrong side. The caller minting `Utc::now` first does not excuse
+/// the seam.
+#[test]
+fn status_occurred_at_is_judged_in_the_builder() {
+    for status in ["ready", "preparing", "pending"] {
+        let json = kds_status_uplink(
+            &order(status),
+            Some("tablet-7".to_string()),
+            "2026-12-30T12:05:01+07:00".to_string(),
+        )
+        .unwrap_or_else(|| panic!("status {status} with a believable stamp still publishes"));
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            v["occurred_at"], "2026-12-30T05:05:01.000Z",
+            "status {status}"
+        );
+        for occurred_at in [
+            "",
+            "   ",
+            "not-a-timestamp",
+            " 2026-12-30T05:05:01Z ",
+            "2026-12-30T05:05:01Z\u{7}",
+            "1970-01-01T00:00:00Z",
+            "2999-01-01T00:00:00Z",
+        ] {
+            assert!(
+                kds_status_uplink(
+                    &order(status),
+                    Some("tablet-7".to_string()),
+                    occurred_at.to_string(),
+                )
+                .is_none(),
+                "status {status} occurred_at {occurred_at:?} must publish no frame"
+            );
+        }
+    }
+}
+
+/// The table-status builder judges `occurred_at` itself, like the
+/// desktop table-status builder and the KDS builders above: it is a
+/// required stamp with no absent spelling, and peers store it as the
+/// row `updated_at` under a freshness rule, so a blank, padded,
+/// garbled, pre-floor, or far-future stamp must publish nothing
+/// rather than a frame gated peers refuse whole -- or an ungated
+/// peer wedges on, beating every later legitimate transition --
+/// while the local transition answers Ok. A believable stamp
+/// publishes in the canonical spelling, not an offset spelling that
+/// sorts on the wrong side. The caller minting `Utc::now` first
+/// does not excuse the seam.
+#[test]
+fn table_status_occurred_at_is_judged_in_the_builder() {
+    let json = table_status_uplink(&table(), "2026-12-30T12:05:01+07:00".to_string())
+        .expect("table status with a believable stamp still publishes");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["occurred_at"], "2026-12-30T05:05:01.000Z");
+    for occurred_at in [
+        "",
+        "   ",
+        "not-a-timestamp",
+        " 2026-12-30T05:05:01Z ",
+        "2026-12-30T05:05:01Z\u{7}",
+        "1970-01-01T00:00:00Z",
+        "2999-01-01T00:00:00Z",
+    ] {
+        assert!(
+            table_status_uplink(&table(), occurred_at.to_string()).is_none(),
+            "table status occurred_at {occurred_at:?} must publish no frame"
+        );
+    }
 }

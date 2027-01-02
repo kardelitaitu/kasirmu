@@ -368,6 +368,35 @@ fn effective_role_id(store: &Store<'_>, user: &User) -> Result<String, StaffPoli
         .map_or_else(|| user.role_id.clone(), |a| a.role_id))
 }
 
+/// Every `users.role_id` spelling carried by rows with `user_id`:
+/// the row `get_user` surfaces (trashed included) plus every live
+/// row `list_users` carries under the id, deduplicated.
+///
+/// `get_user` returns the first row a scan happens to surface, so
+/// judging that spelling alone let a Lite first row hide an Admin
+/// or Owner second row under the same id in a rebuilt/restored
+/// users table without the primary key — the repository doors
+/// refuse such duplicates as an ambiguous identity and the
+/// last-owner count refuses to count them, but the target-side
+/// arms read the id as Lite: a cashier could PIN-reset and demote
+/// it, and an Admin could demote or branch-scope the owner-spelled
+/// recovery id while zero effective Owners remained. Every write
+/// lands by id, on all rows at once, so the id is judged by every
+/// spelling it carries — the duplicate-role widest-row verdict on
+/// the user side.
+fn user_role_spellings(store: &Store<'_>, user_id: &str) -> Result<Vec<String>, StaffPolicyError> {
+    let mut spellings: Vec<String> = Vec::new();
+    if let Some(user) = store.get_user(user_id)? {
+        spellings.push(user.role_id);
+    }
+    for user in store.list_users()? {
+        if user.id == user_id && !spellings.iter().any(|held| held == &user.role_id) {
+            spellings.push(user.role_id);
+        }
+    }
+    Ok(spellings)
+}
+
 /// Whether `user_id` has an assignment row that cannot be read.
 ///
 /// [`Store::assignment_for_user`] collapses a corrupt row to `None`,
@@ -384,6 +413,47 @@ fn assignment_unreadable(store: &Store<'_>, user_id: &str) -> Result<bool, Staff
         Err(CoreError::PermissionDenied(_)) => Ok(true),
         Err(other) => Err(other.into()),
     }
+}
+
+/// Whether the CALLER's user id is carried by more than one row, or
+/// by rows spelling different roles: the caller-side twin of the
+/// duplicate target verdict (`user_role_spellings`) and the
+/// repository doors' ambiguous-identity refusal. `get_user` returns
+/// the first row a scan surfaces and `user_is_live` is an EXISTS
+/// over every row, so an Owner first row (or a trashed Owner row
+/// beside a live Lite one) hid the Lite spelling under the same id
+/// in a rebuilt/restored users table without the primary key — the
+/// ceiling read the caller as exempt, the assignment door let it
+/// mint an Owner, and staff reach read it as org-global. An
+/// ambiguous caller proves no grants and no reach.
+fn caller_user_ambiguous(store: &Store<'_>, user_id: &str) -> Result<bool, StaffPolicyError> {
+    if store
+        .list_users()?
+        .iter()
+        .filter(|user| user.id == user_id)
+        .count()
+        > 1
+    {
+        return Ok(true);
+    }
+    Ok(user_role_spellings(store, user_id)?.len() > 1)
+}
+
+/// Whether the caller's effective role id is carried by more than
+/// one live row: the caller-side twin of the duplicate target-role
+/// verdict (`judged_role_grants_for_id`), inverted — a target role
+/// is judged by its widest row, a caller by no row at all when the
+/// rows disagree about who the caller is. `get_live_role` returns
+/// the first live row a scan surfaces, so a `*` first row hid an
+/// empty second row under the caller's role id and every
+/// grant-deciding door read the caller as full access.
+fn caller_role_ambiguous(store: &Store<'_>, role_id: &str) -> Result<bool, StaffPolicyError> {
+    Ok(store
+        .list_roles()?
+        .iter()
+        .filter(|role| role.id == role_id)
+        .count()
+        > 1)
 }
 
 /// A role's stored grants, or `None` when they cannot be read.
@@ -521,6 +591,13 @@ pub fn role_grants_subset_of_caller(
     let Some(grants) = grants else {
         return Ok(false);
     };
+    // An ambiguous caller role (duplicate live rows under its id)
+    // holds nothing here either: the passed row is whichever one a
+    // scan surfaced first, not a proven grant set.
+    let caller_role = match caller_role {
+        Some(caller) if caller_role_ambiguous(store, &caller.id)? => None,
+        other => other,
+    };
     Ok(match caller_role {
         Some(caller) => grants.iter().all(|grant| caller.has_permission(grant)),
         None => grants.is_empty(),
@@ -569,6 +646,9 @@ fn effective_caller_role(
         return Ok(None);
     }
     let role_id = effective_role_id(store, &user)?;
+    if caller_user_ambiguous(store, caller_user_id)? || caller_role_ambiguous(store, &role_id)? {
+        return Ok(None);
+    }
     Ok(store.get_live_role(&role_id)?)
 }
 
@@ -625,43 +705,12 @@ pub fn enforce_role_authoring_grants(
     Ok(())
 }
 
-/// Enforce role-assignment policy (STAFF-02).
-///
-/// - Assigning a role whose grant set is not a subset of the caller's
-///   own grants requires `staff:manage_roles`. The Owner role (`*`) is
-///   the extreme case — a subset only of another `*` caller — and the
-///   Admin preset is the everyday one: a Manager (who holds
-///   `staff:create`/`staff:update` but not `staff:manage_roles`) may
-///   not create an Admin account with a caller-chosen PIN, nor promote
-///   a confederate to Admin, nor assign an authored role carrying keys
-///   the Manager lacks.
-/// - Editing an account whose CURRENT role already exceeds the
-///   caller's grants likewise requires `staff:manage_roles`, even when
-///   the target role is unchanged: resetting that account's PIN is
-///   taking over every grant it holds.
-/// - A caller may not change their own role (no self-promotion).
-/// - The last active Owner may not be deactivated, demoted, or edited away.
-/// - A full-access (`*`) role may only be ASSIGNED by a caller who
-///   already holds `*`: `staff:manage_roles` lets an Admin assign roles
-///   beyond their own grants, but minting a new Owner is ownership
-///   transfer — the one thing the Admin preset excludes — and the
-///   authoring ceiling already refuses a non-Owner a `*` grant, so
-///   assignment must not be the way around it. A role whose stored
-///   grants cannot be read is judged the same way — a mixed array
-///   can hide a literal `*` behind the parse failure, so its grants
-///   cannot be proven short of full access — and so is a preset row
-///   narrowed below its preset: the seeder re-syncs preset grants,
-///   so the Owner preset is full access however empty its stored
-///   row currently reads (`judged_role_grants`). Editing an account that
-///   already holds the role mints nothing and stays on the
-///   manage-roles arm above.
-pub fn enforce_role_assignment_policy(
+/// The caller's effective role for [`enforce_role_assignment_policy`],
+/// extracted for RS-R1000 complexity.
+fn assignment_caller_role(
     store: &Store<'_>,
     caller_user_id: &str,
-    target_user_id: Option<&str>,
-    target_role_id: &str,
-    target_is_active: bool,
-) -> Result<(), StaffPolicyError> {
+) -> Result<Option<Role>, StaffPolicyError> {
     // The caller's effective role, resolved as authorization resolves
     // it. Both command bodies gate on `staff:create`/`staff:update`
     // before calling here, and that gate refuses an unreadable caller
@@ -669,31 +718,54 @@ pub fn enforce_role_assignment_policy(
     // `effective_role_id` only ever means a legacy row with no
     // assignment. The unreadable check below keeps this function
     // fail-closed even for a future caller that forgets the gate.
-    let caller_role = match store.get_user(caller_user_id)? {
+    Ok(match store.get_user(caller_user_id)? {
         // A dead holder (inactive or trashed) holds no grants here
         // either: every grant-bearing assignment then takes the
         // `staff:manage_roles` arm, whose gate denies the holder.
         Some(caller) if store.user_is_live(caller_user_id)? => {
             let role_id = effective_role_id(store, &caller)?;
+            // An ambiguous caller identity refuses outright rather
+            // than merely holding nothing: holding nothing still
+            // takes the `staff:manage_roles` arm, whose core gate
+            // reads the same first row and would wave the write
+            // through on the hidden spelling's grants.
+            if caller_user_ambiguous(store, caller_user_id)?
+                || caller_role_ambiguous(store, &role_id)?
+            {
+                return Err(StaffPolicyError::PermissionDenied(
+                    "caller identity is ambiguous; refusing staff change".into(),
+                ));
+            }
             store.get_live_role(&role_id)?
         }
         _ => None,
-    };
-    let caller_role = caller_role.as_ref();
+    })
+}
 
+/// Whether the assignment takes the `staff:manage_roles` arm of
+/// [`enforce_role_assignment_policy`], extracted for RS-R1000
+/// complexity.
+fn assignment_needs_manage_roles(
+    store: &Store<'_>,
+    caller_role: Option<&Role>,
+    caller_user_id: &str,
+    target_user_id: Option<&str>,
+    target_role_id: &str,
+) -> Result<bool, StaffPolicyError> {
     let mut needs_manage_roles = !role_grants_subset_of_caller(store, caller_role, target_role_id)?;
 
-    if let Some(target_id) = target_user_id
-        && let Some(target) = store.get_user(target_id)?
-    {
-        // Both spellings of the target's current role: the assignment
-        // authorization reads, and `users.role_id`. The writes keep
-        // them in sync, so a divergence is a corrupt-ish row — and a
-        // PIN reset on an account either spelling calls Admin is not
-        // a Manager's to make.
-        let mut current_role_ids = vec![target.role_id.clone()];
+    if let Some(target_id) = target_user_id {
+        // Every spelling of the target's current role: the
+        // assignment authorization reads, and each `users.role_id`
+        // row carrying the id (see `user_role_spellings`). The
+        // writes keep them in sync, so a divergence is a corrupt-ish
+        // row — and a PIN reset on an account any spelling calls
+        // Admin is not a Manager's to make.
+        let mut current_role_ids = user_role_spellings(store, target_id)?;
         if let Some(assignment) = store.assignment_for_user(target_id)?
-            && assignment.role_id != target.role_id
+            && !current_role_ids
+                .iter()
+                .any(|held| held == &assignment.role_id)
         {
             current_role_ids.push(assignment.role_id);
         }
@@ -715,10 +787,19 @@ pub fn enforce_role_assignment_policy(
         needs_manage_roles = true;
     }
 
-    if needs_manage_roles {
-        require_permission_for_user(store, caller_user_id, permissions::STAFF_MANAGE_ROLES)?;
-    }
+    Ok(needs_manage_roles)
+}
 
+/// The self-change and last-Owner guards of
+/// [`enforce_role_assignment_policy`], extracted for RS-R1000
+/// complexity.
+fn refuse_self_or_last_owner_change(
+    store: &Store<'_>,
+    caller_user_id: &str,
+    target_user_id: Option<&str>,
+    target_role_id: &str,
+    target_is_active: bool,
+) -> Result<(), StaffPolicyError> {
     if let Some(target_id) = target_user_id {
         // No self-promotion / self-deactivation: a user cannot change their
         // own role and cannot deactivate their own account (STAFF-10).
@@ -751,13 +832,19 @@ pub fn enforce_role_assignment_policy(
         // manage-roles arm above: an account authorization resolves
         // as Owner through its assignment row is an Owner for this
         // guard even when users.role_id says otherwise.
-        if let Some(target) = store.get_user(target_id)?
-            && (target_role_id != kasirmu_core::builtin_roles::OWNER || !target_is_active)
-        {
+        if target_role_id != kasirmu_core::builtin_roles::OWNER || !target_is_active {
             let assignment_owner = store
                 .assignment_for_user(target_id)?
                 .is_some_and(|a| a.role_id == kasirmu_core::builtin_roles::OWNER);
-            if target.role_id == kasirmu_core::builtin_roles::OWNER || assignment_owner {
+            // Every users-row spelling counts, not just the first
+            // row `get_user` surfaces: a Lite first row hid an
+            // Owner second row from this guard exactly as it hid
+            // an Admin one from the current-role arm above.
+            let owner_spelled = assignment_owner
+                || user_role_spellings(store, target_id)?
+                    .iter()
+                    .any(|role_id| role_id == kasirmu_core::builtin_roles::OWNER);
+            if owner_spelled {
                 let effective_owners = effective_active_owner_ids(store)?;
                 // Block when this write would leave zero effective
                 // Owners: the target is the sole one, or there is
@@ -777,6 +864,18 @@ pub fn enforce_role_assignment_policy(
         }
     }
 
+    Ok(())
+}
+
+/// The Owner-only full-access assignment guard of
+/// [`enforce_role_assignment_policy`], extracted for RS-R1000
+/// complexity.
+fn refuse_full_access_assignment(
+    store: &Store<'_>,
+    caller_role: Option<&Role>,
+    target_user_id: Option<&str>,
+    target_role_id: &str,
+) -> Result<(), StaffPolicyError> {
     // Full-access assignment is Owner-only (see the doc bullet above).
     // Judged on the target role id's grants over every row carrying
     // it, trashed or not (see `judged_role_grants_for_id`) — a
@@ -819,6 +918,69 @@ pub fn enforce_role_assignment_policy(
     }
 
     Ok(())
+}
+
+/// Enforce role-assignment policy (STAFF-02).
+///
+/// - Assigning a role whose grant set is not a subset of the caller's
+///   own grants requires `staff:manage_roles`. The Owner role (`*`) is
+///   the extreme case — a subset only of another `*` caller — and the
+///   Admin preset is the everyday one: a Manager (who holds
+///   `staff:create`/`staff:update` but not `staff:manage_roles`) may
+///   not create an Admin account with a caller-chosen PIN, nor promote
+///   a confederate to Admin, nor assign an authored role carrying keys
+///   the Manager lacks.
+/// - Editing an account whose CURRENT role already exceeds the
+///   caller's grants likewise requires `staff:manage_roles`, even when
+///   the target role is unchanged: resetting that account's PIN is
+///   taking over every grant it holds.
+/// - A caller may not change their own role (no self-promotion).
+/// - The last active Owner may not be deactivated, demoted, or edited away.
+/// - A full-access (`*`) role may only be ASSIGNED by a caller who
+///   already holds `*`: `staff:manage_roles` lets an Admin assign roles
+///   beyond their own grants, but minting a new Owner is ownership
+///   transfer — the one thing the Admin preset excludes — and the
+///   authoring ceiling already refuses a non-Owner a `*` grant, so
+///   assignment must not be the way around it. A role whose stored
+///   grants cannot be read is judged the same way — a mixed array
+///   can hide a literal `*` behind the parse failure, so its grants
+///   cannot be proven short of full access — and so is a preset row
+///   narrowed below its preset: the seeder re-syncs preset grants,
+///   so the Owner preset is full access however empty its stored
+///   row currently reads (`judged_role_grants`). Editing an account that
+///   already holds the role mints nothing and stays on the
+///   manage-roles arm above.
+pub fn enforce_role_assignment_policy(
+    store: &Store<'_>,
+    caller_user_id: &str,
+    target_user_id: Option<&str>,
+    target_role_id: &str,
+    target_is_active: bool,
+) -> Result<(), StaffPolicyError> {
+    let caller_role_owned = assignment_caller_role(store, caller_user_id)?;
+    let caller_role = caller_role_owned.as_ref();
+
+    let needs_manage_roles = assignment_needs_manage_roles(
+        store,
+        caller_role,
+        caller_user_id,
+        target_user_id,
+        target_role_id,
+    )?;
+
+    if needs_manage_roles {
+        require_permission_for_user(store, caller_user_id, permissions::STAFF_MANAGE_ROLES)?;
+    }
+
+    refuse_self_or_last_owner_change(
+        store,
+        caller_user_id,
+        target_user_id,
+        target_role_id,
+        target_is_active,
+    )?;
+
+    refuse_full_access_assignment(store, caller_role, target_user_id, target_role_id)
 }
 
 /// Active Owners who actually hold org-global full access: the
@@ -920,19 +1082,20 @@ fn refuse_narrowing_sole_effective_owner(
             "cannot narrow the last active Owner below org-global scope".into(),
         ));
     }
-    if effective_owners.is_empty()
-        && let Some(target) = store.get_user(target_id)?
-    {
-        // Zero-effective arm, the demote guard's twin: both role
-        // spellings count, and only an account currently org-wide
+    if effective_owners.is_empty() {
+        // Zero-effective arm, the demote guard's twin: every role
+        // spelling counts (each users row carrying the id, plus
+        // the assignment), and only an account currently org-wide
         // (org-wide row, or the absent legacy row) has recovery
         // scope to strip — an already-scoped owner-spelled account
         // holds none, so its scope stays editable.
         let assignment = store.assignment_for_user(target_id)?;
-        let owner_spelled = target.role_id == kasirmu_core::builtin_roles::OWNER
-            || assignment
-                .as_ref()
-                .is_some_and(|a| a.role_id == kasirmu_core::builtin_roles::OWNER);
+        let owner_spelled = assignment
+            .as_ref()
+            .is_some_and(|a| a.role_id == kasirmu_core::builtin_roles::OWNER)
+            || user_role_spellings(store, target_id)?
+                .iter()
+                .any(|role_id| role_id == kasirmu_core::builtin_roles::OWNER);
         let currently_org_wide = assignment.as_ref().is_none_or(|a| a.is_org_wide());
         if owner_spelled && currently_org_wide {
             return Err(StaffPolicyError::PermissionDenied(
@@ -982,6 +1145,9 @@ fn is_org_global_caller(store: &Store<'_>, user_id: &str) -> Result<bool, StaffP
     if role_id != kasirmu_core::builtin_roles::OWNER
         && role_id != kasirmu_core::builtin_roles::ADMIN
     {
+        return Ok(false);
+    }
+    if caller_user_ambiguous(store, user_id)? || caller_role_ambiguous(store, &role_id)? {
         return Ok(false);
     }
     // A trashed role grants nothing at the authorize root, so it
@@ -1047,6 +1213,14 @@ pub fn caller_staff_reach(
     if store.get_user(caller_user_id)?.is_some() && !store.user_is_live(caller_user_id)? {
         return Err(staff_scope_refusal());
     }
+    // An ambiguous caller identity holds no reach either — not the
+    // org-global reach its first row spells, and not the restricted
+    // reach its assignment row carries. A ghost caller is not
+    // ambiguous and keeps the verdict path below, whose fault arm a
+    // missing assignment table must still reach.
+    if store.get_user(caller_user_id)?.is_some() && caller_user_ambiguous(store, caller_user_id)? {
+        return Err(staff_scope_refusal());
+    }
     if is_org_global_caller(store, caller_user_id)? {
         return Ok(None);
     }
@@ -1070,9 +1244,10 @@ pub fn caller_staff_reach(
             // no user proves no holder either. Checked after the
             // verdict so a faulted assignment table still surfaces
             // as Core for an unknown caller, never as out-of-scope.
-            let role_provable = store
-                .get_live_role(&reach.role_id)?
-                .is_some_and(|role| stored_role_grants(&role).is_some());
+            let role_provable = !caller_role_ambiguous(store, &reach.role_id)?
+                && store
+                    .get_live_role(&reach.role_id)?
+                    .is_some_and(|role| stored_role_grants(&role).is_some());
             if store.get_user(caller_user_id)?.is_none() || !role_provable {
                 return Err(staff_scope_refusal());
             }

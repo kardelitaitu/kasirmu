@@ -370,6 +370,33 @@ fn unpinned_cutoff_revision(
         .optional()?)
 }
 
+/// A revision number carried by more than one row of one branch, if
+/// any — the ambiguous identity only a table rebuilt/restored
+/// without its UNIQUE constraint can hold. Extracted so the
+/// retention sweep and the pin result ask the SAME question: the
+/// sweep refuses such a branch whole and deflates nothing, so a
+/// pin prediction that ranked the rows without this probe would
+/// warn of pruning the sweep then refuses to perform. The branch
+/// match pins `COLLATE BINARY`, so a case-variant branch under a
+/// rebuilt `COLLATE NOCASE` table is a different branch, not a
+/// duplicate of this one.
+fn branch_duplicate_revision(
+    conn: &Connection,
+    branch_id: &str,
+) -> Result<Option<i64>, TopologyError> {
+    Ok(conn
+        .query_row(
+            "SELECT revision FROM topology_revisions
+             WHERE branch_id = ?1 COLLATE BINARY
+             GROUP BY revision
+             HAVING COUNT(*) > 1
+             LIMIT 1",
+            params![branch_id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 /// Pin or unpin one revision (ADR #46 §4).
 ///
 /// # Why this exists at all
@@ -453,9 +480,15 @@ pub fn set_topology_revision_pinned(
     // a pin is for. Caught by a_pin_protects_a_row_the_sweep_would_otherwise_deflate.
     // Already-deflated rows have nothing left for the sweep to
     // prune, so they never warn: the warning is a biconditional
-    // with what the next sweep actually drops.
+    // with what the next sweep actually drops. The same
+    // biconditional covers the sweep's duplicate-identity refusal:
+    // duplicate rows at OTHER revisions of this branch make the
+    // sweep refuse the branch whole and deflate nothing, however
+    // far past the budget this row sits, so no warning fires while
+    // the branch is ambiguous.
     let pruned_by_next_sweep = !pinned
         && restorable
+        && branch_duplicate_revision(&tx, branch_id)?.is_none()
         && matches!(
             unpinned_cutoff_revision(&tx, branch_id, TOPOLOGY_REVISION_RESTORABLE_KEEP)?,
             Some(cutoff) if revision <= cutoff
@@ -531,21 +564,9 @@ pub fn cleanup_old_topology_revisions(
     let mut first_refusal: Option<TopologyError> = None;
     for branch_id in branches {
         // Duplicate-identity refusal, per branch, before any ranking
-        // or write for that branch (see the doc above). The probe
-        // matches branch identity exactly, so a case-variant branch
-        // under a rebuilt COLLATE NOCASE table is a different branch,
-        // not a duplicate of this one.
-        let duplicate_revision: Option<i64> = conn
-            .query_row(
-                "SELECT revision FROM topology_revisions
-                 WHERE branch_id = ?1 COLLATE BINARY
-                 GROUP BY revision
-                 HAVING COUNT(*) > 1
-                 LIMIT 1",
-                params![branch_id],
-                |r| r.get(0),
-            )
-            .optional()?;
+        // or write for that branch (see the doc above), through the
+        // same probe the pin prediction consults.
+        let duplicate_revision = branch_duplicate_revision(conn, &branch_id)?;
         if let Some(revision) = duplicate_revision {
             if first_refusal.is_none() {
                 first_refusal = Some(TopologyError::Invalid(format!(

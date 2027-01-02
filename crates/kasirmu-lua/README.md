@@ -53,6 +53,7 @@ end
 
 - Script files (`load_file`/`load_file_in_env`/`load_dir`) must be regular files ≤1 MiB (`MAX_SCRIPT_FILE_SIZE`), judged before opening and again on the opened handle; the open is non-blocking where the platform spells the flag, so a FIFO/device swapped in after the first check refuses `LuaError::Load` ("not a regular file") instead of hanging the load, and invalid UTF-8 refuses rather than lossy-decoding. Pinned by `open_script_file_refuses_fifo_swapped_in_after_metadata_check`, `load_file_refuses_fifo_without_blocking`. The string doors (`load_str`/`load_str_in_env`) enforce the same 1 MiB cap on the source before compiling, refusing `LuaError::Load` ("script exceeds maximum script size (1048576 bytes)"); a source exactly at the cap loads. Compilation is one uninterruptible parse the instruction hook cannot budget, so the bound is judged before the VM sees a byte. Pinned by `load_str_refuses_oversized_script_before_executing_it`, `load_str_in_env_refuses_oversized_script_before_executing_it`, `load_str_accepts_script_exactly_at_the_size_cap`.
 
+- Load doors skip what stock Lua's file loader skips: one optional UTF-8 BOM, then one leading `#` (shebang) line, at both string doors (`load_str`/`load_str_in_env`, `strip_chunk_prefix` in `crates/kasirmu-lua/src/lib.rs:1994`) and therefore the file/directory doors that route through them — a script saved by a BOM-writing editor or carrying a shebang loads instead of refusing at the first byte. Exactly one BOM and only a first `#` line are skipped: a second BOM, a BOM after code, or a later `#` line stays a syntax error. The shebang's newline is kept so error line numbers name the script's own lines; a shebang with no trailing newline is an empty chunk; the 1 MiB cap is judged on the source as read, prefix included. Pinned by `load_doors_skip_bom_and_shebang_like_the_lua_file_loader`.
 - `load_dir` is aggregate-bounded as a set, mirroring the plugin loader's caps: at most **1,024 scanned directory entries** (non-`.lua` entries count), **128 script files**, and **64 MiB total script bytes** (judged on metadata before any file loads). Past any cap the whole load refuses `LuaError::Load` before anything executes — never truncating the excess behind an `Ok(())`; exactly-at-cap loads. The whole call also shares **one load budget** (100,000-instruction cap and 2 s deadline) across every file, scan included — per-file guards nest inside it rather than resetting it, so 128 files cannot cost 128 budgets of startup work. Pinned by `load_dir_refuses_past_entry_cap_and_loads_nothing`, `load_dir_refuses_past_file_cap_and_loads_nothing`, `load_dir_refuses_past_total_bytes_cap_and_loads_nothing`, `load_dir_caps_mirror_plugin_loader_set_bounds`, `load_dir_shares_one_load_budget_across_files`.
 - Native memory limit enforced at **10 MiB** via `lua.set_memory_limit`.
 - Plugin-raised error messages retained in `LuaError::Script` cap at **4,096 bytes** at every load and hook door: a longer message is cut on a char boundary and marked `... [truncated]`, so one buggy or hostile plugin cannot make every load or checkout allocate, log, and surface a multi-MiB string (the VM cap alone allowed up to 10 MiB). Exactly 4,096 bytes passes untruncated; the refusal itself is unchanged. Pinned by `huge_plugin_error_strings_are_bounded_at_load_and_hook_doors`.
@@ -105,17 +106,17 @@ below is the 2026-12-09 one.
 
 **Repaired (1 minor).** The Sandboxing list named eleven globals set to nil; the sandbox sets
 **thirteen** (fifteen since `print`/`warn` were added). The two missing ones are `rawequal` and `rawlen`, both in the removal array at
-`crates/kasirmu-lua/src/lib.rs:1083` and `:1084`, between `rawset` and `collectgarbage`. A reader
+`crates/kasirmu-lua/src/lib.rs:1111` and `:1112`, between `rawset` and `collectgarbage`. A reader
 auditing this sandbox from the page would have concluded that the raw-comparison and raw-length
 builtins were reachable from a merchant's script.
 
 **Re-verified, unchanged:** the `mlua` dependency is still 0.9 with `lua54` + `vendored` + `send`
 (`mlua` at `Cargo.toml:180`, consumed at `crates/kasirmu-lua/Cargo.toml:20`); the memory cap is still
-`MEMORY_LIMIT: usize = 10 * 1024 * 1024` at `crates/kasirmu-lua/src/lib.rs:897`, applied via
-`lua.set_memory_limit` at `crates/kasirmu-lua/src/lib.rs:1062`; the instruction cap is still
+`MEMORY_LIMIT: usize = 10 * 1024 * 1024` at `crates/kasirmu-lua/src/lib.rs:925`, applied via
+`lua.set_memory_limit` at `crates/kasirmu-lua/src/lib.rs:1090`; the instruction cap is still
 `INSTRUCTION_LIMIT: u64 = 100_000` at `crates/kasirmu-lua/src/lib.rs:197`, applied through
 `lua.set_hook` at `crates/kasirmu-lua/src/lib.rs:287`; the three hook names are still
-`LEGACY_HOOK_NAMES` at `crates/kasirmu-lua/src/lib.rs:1430`, and the signature table still matches the
+`LEGACY_HOOK_NAMES` at `crates/kasirmu-lua/src/lib.rs:1460`, and the signature table still matches the
 `apply_discount` row of the hook table at `crates/kasirmu-lua/src/lib.rs:166`; the seven example
 scripts are still
 directly under `scripts/examples/` (`buy_x_get_y.lua`, `discount_bulk.lua`, `happy_hour.lua`,

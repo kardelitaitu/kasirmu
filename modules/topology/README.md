@@ -66,6 +66,8 @@ templates, runtime plan, ledger and recovery journal live in, reached
 through the `kasirmu_core::Settings` facade plus one prefix-scoped
 template key listing (grant-marked in `src/persistence.rs`).
 
+Template listing is scoped to the owning branch by exact key prefix, rechecked on the raw key bytes before any TEXT decode: the SQL `LIKE` prefilter over-matches (`%`/`_` in a branch id are wildcards and `LIKE` is ASCII case-insensitive), so another branch's unreadable template key never fails this branch's list, while this branch's own unreadable or non-TEXT key still refuses instead of silently shortening the list. Pinned by `template_list_ignores_an_unreadable_key_from_another_branch` and `template_list_refuses_an_unreadable_key_instead_of_dropping_it`.
+
 `TrustedKeyRegistry` Debug output is redacted: key ids print (sorted, for rotation diagnosis) with every value as `<redacted>`, including through `TopologyReplicationConfig`, so HMAC key material never reaches a log line. Pinned by `trusted_key_registry_debug_never_prints_key_material`. Empty registered key material verifies as untrusted (`verify_remote_topology_revision` refuses it as `UntrustedKeyId`, rotation-to-empty included), pinned by `empty_trusted_key_material_never_verifies`. A present-but-inexact `key_id` likewise refuses as `MissingKeyId` at the verify door and in apply before the duplicate shortcut — empty, whitespace- or invisible-only, padded, or control-bearing spellings are not identities (`""` is the absent sentinel every revision-row reader maps to `None`), so a registry secret stored under such a spelling cannot authenticate a revision or be stored as its provenance, and a divergent replay citing the padded twin of the stored key cannot skip as an idempotent duplicate; the value is never echoed, and an absent `key_id` keeps its existing meaning. Pinned by `empty_key_id_refuses_at_apply_and_verify_doors` and `inexact_key_id_refuses_at_verify_apply_and_duplicate_doors`.
 
 ## Layout
@@ -89,3 +91,5 @@ template key listing (grant-marked in `src/persistence.rs`).
 Registered with the kernel during application setup in
 `platform/startup/src/lib.rs::init_module_system`. The lifecycle hooks
 only log; the domain bodies are called directly by the bridge doors.
+
+The pin/unpin pruning warning is a biconditional with what the next retention sweep actually drops: while duplicate revision rows exist at other revisions of the branch (which make the sweep refuse that branch whole and deflate nothing), unpinning warns of no pruning, however far past the budget the row sits. Pinned by the duplicate-row pin-warning tests in `topology_revision_tests.rs`.

@@ -319,24 +319,90 @@ fn missing_dependency_names_exact_dep_and_load_recovers_after_registration() {
 
 #[test]
 fn lifecycle_replay_refuses_double_start_and_restarts_after_stop() {
-    // Replay discipline: a second start_all must refuse rather than
-    // re-run on_start, a stray load_all while started must neither
-    // fail nor demote the module, and a stopped module must restart
-    // through a fresh load/start cycle. Registration order is
-    // giftcards-first to pin that dependency order, not registration
-    // order, drives the lifecycle.
+    // Replay discipline under the kernel's retry semantics: a retried
+    // start_all after a FULL start is refused (only a retry after a
+    // partial start resumes), and the property that matters is that
+    // no lifecycle hook re-runs on
+    // replay -- once issuance/redemption handlers register in on_load
+    // or on_start, a replay that re-ran them could double-register a
+    // redemption handler and debit a card twice for one sale. A stray
+    // load_all while started must neither re-run on_load nor demote
+    // the module, stop must be replayable without re-running on_stop,
+    // and a stopped module must restart through a fresh load/start
+    // cycle with each hook running exactly once more. Registration
+    // order is giftcards-first to pin that dependency order, not
+    // registration order, drives the lifecycle.
+    //
+    // The recording sales dependency is the observable: giftcards'
+    // own hooks are log-only stubs with no counter to read, and a
+    // status check alone cannot distinguish a skipped replay from a
+    // re-run that landed back on Started.
+    #[derive(Debug, Default)]
+    struct HookCounts {
+        loads: std::sync::atomic::AtomicUsize,
+        starts: std::sync::atomic::AtomicUsize,
+        stops: std::sync::atomic::AtomicUsize,
+    }
+
+    #[derive(Debug)]
+    struct RecordingSales(std::sync::Arc<HookCounts>);
+
+    impl Module for RecordingSales {
+        fn id(&self) -> ModuleId {
+            "sales"
+        }
+
+        fn on_load(&mut self) -> ModuleResult {
+            self.0
+                .loads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn on_start(&mut self) -> ModuleResult {
+            self.0
+                .starts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn on_stop(&mut self) -> ModuleResult {
+            self.0
+                .stops
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    fn counts(hooks: &HookCounts) -> (usize, usize, usize) {
+        use std::sync::atomic::Ordering::SeqCst;
+        (
+            hooks.loads.load(SeqCst),
+            hooks.starts.load(SeqCst),
+            hooks.stops.load(SeqCst),
+        )
+    }
+
+    let hooks = std::sync::Arc::new(HookCounts::default());
     let mut kernel = Kernel::new();
     kernel
         .register(Box::new(GiftCardsModule::new()))
         .expect("register giftcards first");
     kernel
-        .register(Box::new(StubModule("sales")))
+        .register(Box::new(RecordingSales(std::sync::Arc::clone(&hooks))))
         .expect("register sales stub");
 
     kernel.load_all().expect("first load_all");
     kernel.load_all().expect("replayed load_all is idempotent");
+    assert_eq!(
+        counts(&hooks),
+        (1, 0, 0),
+        "replayed load_all must not re-run on_load"
+    );
+
     kernel.start_all().expect("first start_all");
     assert!(kernel.is_started());
+    assert_eq!(counts(&hooks), (1, 1, 0));
 
     kernel
         .load_all()
@@ -346,19 +412,70 @@ fn lifecycle_replay_refuses_double_start_and_restarts_after_stop() {
         kernel.all_statuses().get("giftcards"),
         Some(&platform_kernel::ModuleStatus::Started)
     );
+    assert_eq!(
+        counts(&hooks),
+        (1, 1, 0),
+        "stray load_all while started must not re-run on_load"
+    );
 
-    match kernel.start_all() {
-        Err(platform_kernel::KernelError::Internal(_)) => {}
-        other => panic!("expected Internal refusal on double start, got {other:?}"),
-    }
+    // Replay: the retried start_all after a full start is refused,
+    // without re-running any on_start.
+    let err = kernel
+        .start_all()
+        .expect_err("replayed start_all after a full start is refused");
+    assert!(
+        matches!(
+            err,
+            platform_kernel::KernelError::Internal(ref msg)
+                if msg == "kernel is already started; stop_all before starting again"
+        ),
+        "unexpected replay refusal: {err:?}"
+    );
+    let err = kernel
+        .start_all()
+        .expect_err("second replayed start_all is refused the same way");
+    assert!(
+        matches!(
+            err,
+            platform_kernel::KernelError::Internal(ref msg)
+                if msg == "kernel is already started; stop_all before starting again"
+        ),
+        "unexpected replay refusal: {err:?}"
+    );
+    assert!(kernel.is_started());
+    assert_eq!(
+        kernel.all_statuses().get("giftcards"),
+        Some(&platform_kernel::ModuleStatus::Started)
+    );
+    assert_eq!(
+        counts(&hooks),
+        (1, 1, 0),
+        "replayed start_all must not re-run on_start"
+    );
 
     kernel.stop_all().expect("first stop_all");
     assert!(!kernel.is_started());
     kernel.stop_all().expect("replayed stop_all is tolerated");
+    assert_eq!(
+        counts(&hooks),
+        (1, 1, 1),
+        "replayed stop_all must not re-run on_stop"
+    );
 
     kernel.start_all().expect("restart after stop");
     assert!(kernel.is_started());
+    assert_eq!(
+        kernel.all_statuses().get("giftcards"),
+        Some(&platform_kernel::ModuleStatus::Started)
+    );
+    assert_eq!(
+        counts(&hooks),
+        (2, 2, 1),
+        "restart after stop must re-run on_load and on_start exactly once"
+    );
+
     kernel.stop_all().expect("stop after restart");
+    assert_eq!(counts(&hooks), (2, 2, 2));
 }
 
 #[test]
@@ -2709,28 +2826,26 @@ fn unchallenged_denomination_still_refuses_at_redeem_and_top_up_doors() {
 }
 
 #[test]
-fn issue_door_admits_control_and_invisible_bearing_card_numbers() {
-    // Hazard pin, not a contract: the issue door judges the card
-    // number by `trim().is_empty()` alone, so a bearer credential
-    // made only of invisible or control characters mints stored
-    // value, and a visible number carrying an invisible or control
-    // character mints a second, visually identical card beside the
-    // plain spelling (core stores the trimmed spelling verbatim
-    // and the UNIQUE constraint is exact, so the two spellings are
-    // distinct rows). Since PIN removal the number is the sole
-    // bearer credential: an invisible-only number is effectively a
-    // blank credential anyone can present, an interior newline or
-    // tab makes the number practically untypeable at redemption
-    // (lookup is exact and untrimmed), and an ESC-bearing number
-    // carries terminal/printer escape material into every surface
-    // that echoes it. The barcode twin refuses control characters
-    // outright, and foundation already has the identity
-    // classifiers for exactly this shape
-    // (`classify_identity_allowing_whitespace`, `is_blank_identity`);
-    // the durable fix runs the trimmed card number through them in
-    // `validate_issue_input`, refusing `Validation` on
-    // `card_number`, and the Ok assertions below flip deliberately
-    // when it lands.
+fn issue_door_refuses_control_and_invisible_bearing_card_numbers() {
+    // Flipped hazard pin: the issue door judged the card number by
+    // `trim().is_empty()` alone, so a bearer credential made only
+    // of invisible or control characters minted stored value, and a
+    // visible number carrying an invisible or control character
+    // minted a second, visually identical card beside the plain
+    // spelling (core stores the trimmed spelling verbatim and the
+    // UNIQUE constraint is exact, so the two spellings are distinct
+    // rows). Since PIN removal the number is the sole bearer
+    // credential: an invisible-only number is effectively a blank
+    // credential anyone can present, an interior newline or tab
+    // makes the number practically untypeable at redemption (lookup
+    // is exact and untrimmed), and an ESC-bearing number carries
+    // terminal/printer escape material into every surface that
+    // echoes it. The door now runs the trimmed number through
+    // foundation's identity classifiers and refuses invisible
+    // format characters anywhere in the spelling -- the classifiers
+    // alone would still admit the `GC\u{200b}-1` twin, because a
+    // visible character makes it a real identity for exact-match
+    // lookup doors; a mint door may be stricter than a lookup door.
     let base = IssueGiftCardInput {
         card_number: "GC-1".into(),
         initial_amount_minor: 5_000,
@@ -2755,30 +2870,26 @@ fn issue_door_admits_control_and_invisible_bearing_card_numbers() {
         "GC\n-1",
         "GC\t-1",
         // Edge control: `trim()` strips whitespace, not ESC, so
-        // core stores this spelling with the ESC attached.
+        // core would store this spelling with the ESC attached.
         "\u{1b}GC-1",
+        // Invisible-bearing twins of a plain number: different
+        // strings an operator cannot tell apart from `GC-1` on
+        // screen or paper, so they must not mint beside it.
+        "GC\u{200b}-1",
+        "GC\u{feff}-1",
     ] {
         assert_eq!(
-            with(&|i| i.card_number = card_number.into()).unwrap(),
-            "IDR",
-            "hazard: card number {card_number:?} issues stored value"
+            refusal_field(with(&|i| i.card_number = card_number.into())),
+            "card_number",
+            "card number {card_number:?} must refuse at issue"
         );
     }
-
-    // The invisible-bearing twin of a plain number is a different
-    // string, so both spellings issue as distinct cards that an
-    // operator cannot tell apart on screen or paper.
     assert_ne!("GC\u{200b}-1", "GC-1");
-    assert_eq!(
-        with(&|i| i.card_number = "GC\u{200b}-1".into()).unwrap(),
-        "IDR",
-        "hazard: invisible-bearing twin of GC-1 issues beside it"
-    );
 
-    // Controls: the door is not blanket Ok -- a whitespace-only
-    // number still refuses on `card_number`, and the plain and
-    // edge-padded spellings issue (core trims edge padding before
-    // storing, so padding alone mints no twin).
+    // Controls: a whitespace-only number still refuses on
+    // `card_number`, and the plain and edge-padded spellings issue
+    // (core trims edge padding before storing, so padding alone
+    // mints no twin).
     assert_eq!(
         refusal_field(with(&|i| i.card_number = "  ".into())),
         "card_number",
@@ -2791,9 +2902,9 @@ fn issue_door_admits_control_and_invisible_bearing_card_numbers() {
         "edge-padded number issues; core trims it before storing"
     );
 
-    // Door order: no card-number refusal hides later in the order
-    // either -- with a control-bearing number, the neighbouring
-    // doors still report their own faults first and last.
+    // Door order: the amount doors still report before the card
+    // number, and the card-number refusal now reports before the
+    // currency and created_by doors behind it.
     assert_eq!(
         refusal_field(with(&|i| {
             i.card_number = "GC\u{1b}-1".into();
@@ -2807,19 +2918,18 @@ fn issue_door_admits_control_and_invisible_bearing_card_numbers() {
             i.card_number = "GC\u{1b}-1".into();
             i.currency = "ID".into();
         })),
-        "currency",
-        "currency is reported after the control-bearing number passes"
+        "card_number",
+        "control-bearing number is reported before currency"
     );
     assert_eq!(
         refusal_field(with(&|i| {
             i.card_number = "GC\u{1b}-1".into();
             i.created_by = "  ".into();
         })),
-        "created_by",
-        "created_by is reported after the control-bearing number passes"
+        "card_number",
+        "control-bearing number is reported before created_by"
     );
 }
-
 #[test]
 fn unfreeze_reactivates_expired_card_the_top_up_door_refuses_to_reactivate() {
     // Hazard pin, not a contract: a frozen card has two reactivation
@@ -3031,4 +3141,71 @@ fn duplicate_same_card_splits_in_one_settlement_debit_once_but_tender_twice() {
         debited, tender_recorded,
         "two cards conserve: every recorded tender was debited"
     );
+}
+
+#[test]
+fn issue_door_admits_invisible_or_control_only_created_by() {
+    // Hazard pin, not a contract: the issue door judges `created_by`
+    // by `trim().is_empty()` alone, so an issuer identity made only
+    // of invisible or control characters -- or carrying them, or
+    // edge-padded -- mints stored value. `created_by` is
+    // caller-supplied (the bridge issue command does not stamp the
+    // session user over it) and core stores it verbatim, so the
+    // audit trail for minted value can name an issuer nobody can
+    // read, a padded spelling no exact staff-id lookup matches, or
+    // an invisible-bearing twin of a real staff id. The card-number
+    // door beside it refuses exactly these shapes since the
+    // control/invisible card-number fix; the issuer door was not
+    // tightened with it. The durable fix judges `created_by` with
+    // the same identity classifiers (blank-identity plus
+    // control/invisible refusal, exact spelling) in the foundation
+    // validator, and stamps the session user at the bridge; when
+    // it lands, the Ok assertions below flip deliberately.
+    let base = IssueGiftCardInput {
+        card_number: "GC-1".into(),
+        initial_amount_minor: 5_000,
+        currency: "IDR".into(),
+        issued_to: None,
+        created_by: "staff-1".into(),
+        expiry_date: None,
+    };
+    let with_created_by = |created_by: &str| {
+        let mut input = base.clone();
+        input.created_by = created_by.into();
+        models::validate_issue_input(&input)
+    };
+
+    for created_by in [
+        // Invisible-only and control-only: an issuer nobody can
+        // read, which `trim()` cannot see as blank.
+        "\u{200b}",
+        "\u{feff}",
+        "\u{1b}",
+        "\u{1b}[31m",
+        // Invisible/control-bearing twins of a real staff id.
+        "staff\u{200b}-1",
+        "staff\n-1",
+        // Edge-padded: stored verbatim, so it names no staff id
+        // an exact lookup would find.
+        " staff-1 ",
+    ] {
+        assert_eq!(
+            with_created_by(created_by).unwrap(),
+            "IDR",
+            "hazard: created_by {created_by:?} mints stored value"
+        );
+    }
+    assert_ne!("staff\u{200b}-1", "staff-1");
+
+    // Controls: a whitespace-only issuer still refuses on
+    // `created_by`, and the plain spelling issues, so the
+    // admissions above are the identity shape, not a blanket Ok.
+    for blank in ["", "  "] {
+        assert_eq!(
+            refusal_field(with_created_by(blank)),
+            "created_by",
+            "blank created_by {blank:?} refuses"
+        );
+    }
+    assert_eq!(with_created_by("staff-1").unwrap(), "IDR");
 }

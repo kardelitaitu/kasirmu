@@ -2225,3 +2225,175 @@ fn validate_sql_sees_through_byte_order_marks_like_the_engine() {
         "BOM-obfuscated readfile must refuse at the door: {err:?}"
     );
 }
+
+// ── Statement width: the column budget is the plugin's, not the host's ──
+
+/// `PluginDb::new` takes a host-owned connection and already refuses
+/// to inherit a host-raised value-length limit, but statement width
+/// had no plugin budget of its own: it was bounded only by whatever
+/// column maximum the engine build and host configuration happened
+/// to carry, and tripping it surfaced as an internal engine error
+/// where every other budget here (rows, result bytes, value length,
+/// VM operations) refuses as permission-denied with the remedy. The
+/// width axis matters because `query` materialises a name, an
+/// escaped-length entry and a one-entry map per column before the
+/// result-byte charge can fire. The budget is therefore the
+/// plugin's own — 2000 columns, the stock engine maximum, so no
+/// statement a default connection accepts changes — only ever
+/// lowered from the host's setting, and refused as
+/// permission-denied at the query and DDL doors alike.
+#[test]
+fn statement_column_count_is_capped_whatever_the_host_configured() {
+    // The budget is the stock engine maximum itself: raising it in
+    // code must be a deliberate, reviewed change, not drift — the
+    // engine hard maximum would otherwise mask the raise on this
+    // build while a wider build silently widened the budget.
+    assert_eq!(MAX_STATEMENT_COLUMNS, 2000);
+    let conn = Connection::open_in_memory().unwrap();
+    // The host raised the column limit far past the plugin budget
+    // before handing the connection over.
+    conn.set_limit(Limit::SQLITE_LIMIT_COLUMN, 100_000).unwrap();
+    let db = PluginDb::new(conn, "test");
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER PRIMARY KEY)")
+        .unwrap();
+    db.exec("INSERT INTO plugin_4_test_items VALUES (1)")
+        .unwrap();
+
+    // One column past the budget refuses at the query door...
+    let over = format!(
+        "SELECT {} FROM plugin_4_test_items",
+        vec!["id"; 2001].join(", ")
+    );
+    let err = db.query(&over).unwrap_err();
+    assert!(
+        matches!(err, PluginError::PermissionDenied(_)),
+        "over-wide query must be a permission error, got: {err:?}"
+    );
+    // ...and at the DDL door, storing no table.
+    let wide_ddl = format!(
+        "CREATE TABLE plugin_4_test_wide ({})",
+        (0..2001)
+            .map(|i| format!("c{i} INTEGER"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let err = db.execute(&wide_ddl).unwrap_err();
+    assert!(
+        matches!(err, PluginError::PermissionDenied(_)),
+        "over-wide CREATE TABLE must be a permission error, got: {err:?}"
+    );
+    {
+        let conn = db.conn.lock().unwrap();
+        let created: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'plugin_4_test_wide'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(created, 0, "the refused CREATE TABLE stored no table");
+    }
+
+    // Exactly at the budget still answers (duplicate keys collapse
+    // into the one JSON entry, as they always have).
+    let at_cap = format!(
+        "SELECT {} FROM plugin_4_test_items",
+        ["id"; 2000].join(", ")
+    );
+    assert_eq!(db.query(&at_cap).unwrap(), r#"[{"id":1}]"#);
+
+    // A host limit tighter than the plugin budget is kept, not
+    // raised back to it: the cap only ever lowers.
+    let conn = Connection::open_in_memory().unwrap();
+    conn.set_limit(Limit::SQLITE_LIMIT_COLUMN, 10).unwrap();
+    let db = PluginDb::new(conn, "test");
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER PRIMARY KEY)")
+        .unwrap();
+    let eleven = format!("SELECT {} FROM plugin_4_test_items", ["id"; 11].join(", "));
+    let err = db.query(&eleven).unwrap_err();
+    assert!(
+        matches!(err, PluginError::PermissionDenied(_)),
+        "host-tightened column limit must still refuse, got: {err:?}"
+    );
+    let ten = format!("SELECT {} FROM plugin_4_test_items", ["id"; 10].join(", "));
+    assert_eq!(db.query(&ten).unwrap(), "[]");
+}
+
+/// `exec` and `query` are single-statement doors, while
+/// `execute` is the batch door (`execute_batch`). The engine
+/// refuses a second statement at the single-statement doors
+/// before anything runs, but the refusal reached the plugin as
+/// `Internal` -- a host failure -- when it is an author error
+/// with a remedy (split the call), the same class the budget
+/// refusals in `statement_error` already classify as
+/// `PermissionDenied`. A trailing semicolon, a semicolon inside
+/// a string literal, and one inside a comment are one statement
+/// and stay legal; the batch twin still runs both statements.
+#[test]
+fn single_statement_doors_refuse_a_second_statement_whole() {
+    let db = make_db("test");
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER, note TEXT)")
+        .unwrap();
+
+    let err = db
+        .exec(
+            "INSERT INTO plugin_4_test_items VALUES (1, 'a'); \
+             INSERT INTO plugin_4_test_items VALUES (2, 'b')",
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::PermissionDenied(_)),
+        "multi-statement exec must be a permission error, got: {err:?}"
+    );
+    assert_eq!(
+        db.query("SELECT id FROM plugin_4_test_items").unwrap(),
+        "[]",
+        "the refused exec must not have run its first statement either"
+    );
+
+    let err = db
+        .query(
+            "SELECT id FROM plugin_4_test_items; \
+             INSERT INTO plugin_4_test_items VALUES (3, 'c')",
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::PermissionDenied(_)),
+        "multi-statement query must be a permission error, got: {err:?}"
+    );
+    assert_eq!(
+        db.query("SELECT id FROM plugin_4_test_items").unwrap(),
+        "[]",
+        "the refused query must not have run either statement"
+    );
+
+    // One statement in its legal spellings still runs: trailing
+    // semicolon, semicolon inside a literal, semicolon in a comment.
+    assert_eq!(
+        db.exec("INSERT INTO plugin_4_test_items VALUES (4, 'a;b');")
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        db.exec("INSERT INTO plugin_4_test_items VALUES (5, 'x') /* ; */")
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        db.query("SELECT note FROM plugin_4_test_items WHERE note = 'a;b';")
+            .unwrap(),
+        r#"[{"note":"a;b"}]"#
+    );
+
+    // The batch twin is unchanged: both statements run.
+    db.execute(
+        "INSERT INTO plugin_4_test_items VALUES (6, 'd'); \
+         INSERT INTO plugin_4_test_items VALUES (7, 'e')",
+    )
+    .unwrap();
+    assert_eq!(
+        db.query("SELECT COUNT(*) AS n FROM plugin_4_test_items")
+            .unwrap(),
+        r#"[{"n":4}]"#
+    );
+}

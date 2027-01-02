@@ -30,6 +30,13 @@
 //! * A NEWER candidate is refused: its schema carries columns and tables this
 //!   build cannot read, which is the boot-brick path. It must never be written
 //!   over the live database.
+//! * A candidate whose 100-byte SQLite header carries field values the
+//!   format does not define (page size, file-format read/write versions,
+//!   payload fractions, text encoding) is `CandidateVerdict::Corrupt`,
+//!   even when SQLite itself tolerates the value: `integrity_check`
+//!   answers `ok` for a text encoding of 8, but no SQLite writer
+//!   produces one, and promoting the file would hand the boot path a
+//!   header other SQLite readers may refuse or read differently.
 //! * A candidate with no applied migrations (or no `schema_migrations` table
 //!   at all) is the oldest possible state and therefore
 //!   `CandidateVerdict::OlderButAcceptable` — the forward runner brings it up
@@ -95,6 +102,71 @@ fn refuse_oversize_candidate(path: &Path) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Refuse a candidate whose SQLite header fields are outside the
+/// values the file format defines.
+///
+/// SQLite tolerates some illegal header values instead of refusing
+/// the file — a text-encoding field of 8 (defined values are 1..=3,
+/// with 0 tolerated) opens read-only, answers `ok` to
+/// `integrity_check`, and reads its tables as UTF-8. Judging by
+/// integrity alone therefore promoted a header no SQLite writer
+/// produces. The fields checked are exactly the ones the format
+/// fixes to a small legal set: page size (1 means 65536, otherwise a
+/// power of two in 512..=32768), file-format write/read versions
+/// (1 legacy, 2 WAL), the three payload fractions (fixed at
+/// 64/32/32), and text encoding (0..=3).
+///
+/// Only a complete header is judged here. A shorter file, or one
+/// without the SQLite magic, defers to the SQLite gate below, which
+/// already refuses it as a single file — and a candidate whose
+/// newest commits live in a `-wal` sidecar can legitimately carry
+/// its page 1 there rather than in a short main file.
+fn refuse_illegal_sqlite_header(path: &Path) -> Result<(), String> {
+    use std::io::Read;
+
+    let mut header = [0u8; 100];
+    let mut file =
+        std::fs::File::open(path).map_err(|e| format!("cannot read '{}': {e}", path.display()))?;
+    let mut filled = 0;
+    while filled < header.len() {
+        match file.read(&mut header[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) => return Err(format!("cannot read '{}': {e}", path.display())),
+        }
+    }
+    if filled < header.len() || &header[..16] != b"SQLite format 3\0" {
+        return Ok(());
+    }
+    let page_size_field = u16::from_be_bytes([header[16], header[17]]);
+    let page_size_legal = page_size_field == 1
+        || (512..=32768).contains(&page_size_field) && page_size_field.is_power_of_two();
+    let encoding = u32::from_be_bytes([header[56], header[57], header[58], header[59]]);
+    let illegal = if !page_size_legal {
+        Some(format!("page size field {page_size_field}"))
+    } else if !matches!(header[18], 1 | 2) {
+        Some(format!("file-format write version {}", header[18]))
+    } else if !matches!(header[19], 1 | 2) {
+        Some(format!("file-format read version {}", header[19]))
+    } else if header[21] != 64 || header[22] != 32 || header[23] != 32 {
+        Some(format!(
+            "payload fractions {}/{}/{}",
+            header[21], header[22], header[23]
+        ))
+    } else if encoding > 3 {
+        Some(format!("text encoding {encoding}"))
+    } else {
+        None
+    };
+    match illegal {
+        Some(field) => Err(format!(
+            "'{}' carries an illegal SQLite header ({field}) — no SQLite writer produces it, refusing to promote it",
+            path.display()
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Bound what inspecting an untrusted candidate can allocate: no string,
@@ -587,6 +659,7 @@ fn audit_candidate_schema(conn: &Connection, policy: &CandidatePolicy<'_>) -> Re
 #[doc(hidden)]
 pub fn verify_file(path: &Path) -> Result<(), PlatformError> {
     refuse_oversize_candidate(path).map_err(PlatformError::Internal)?;
+    refuse_illegal_sqlite_header(path).map_err(PlatformError::Internal)?;
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| PlatformError::Internal(format!("cannot open '{}': {e}", path.display())))?;
     bound_candidate_connection(&conn);
@@ -645,6 +718,9 @@ fn validate_candidate_inner(path: &Path, policy: &CandidatePolicy<'_>) -> Candid
         );
     }
     if let Err(reason) = refuse_oversize_candidate(path) {
+        return report(CandidateVerdict::Corrupt, reason, None);
+    }
+    if let Err(reason) = refuse_illegal_sqlite_header(path) {
         return report(CandidateVerdict::Corrupt, reason, None);
     }
 

@@ -828,3 +828,47 @@ proptest! {
         );
     }
 }
+
+#[test]
+fn issue_gift_card_input_refuses_malformed_amount_and_optionals() {
+    // Issuance mints stored value, so the payload door must refuse a
+    // malformed amount rather than plausible-default it (the sync
+    // pull-arm class): a missing/null/float/string/bool/over-range
+    // `initial_amount_minor` is an error, never 0 or a rounded value,
+    // and a duplicated amount key refuses instead of last-wins
+    // minting the larger card. The same for the optionals: a
+    // present-but-wrong-typed `expiry_date` must not read as absent
+    // (that would mint a never-expiring card), nor `issued_to` as
+    // unattributed. Missing or explicit-null optionals stay absent.
+    let valid = r#"{"card_number":"GC-1","initial_amount_minor":100,
+                    "currency":"IDR","created_by":"staff-1"}"#;
+    let input: IssueGiftCardInput = serde_json::from_str(valid).unwrap();
+    assert_eq!(input.initial_amount_minor, 100);
+    assert!(input.issued_to.is_none());
+    assert!(input.expiry_date.is_none());
+
+    for malformed in [
+        // Amount: missing, null, fractional, integral float, string,
+        // bool, and one past i64::MAX.
+        r#"{"card_number":"GC-1","currency":"IDR","created_by":"staff-1"}"#,
+        r#"{"card_number":"GC-1","initial_amount_minor":null,"currency":"IDR","created_by":"staff-1"}"#,
+        r#"{"card_number":"GC-1","initial_amount_minor":100.5,"currency":"IDR","created_by":"staff-1"}"#,
+        r#"{"card_number":"GC-1","initial_amount_minor":100.0,"currency":"IDR","created_by":"staff-1"}"#,
+        r#"{"card_number":"GC-1","initial_amount_minor":"100","currency":"IDR","created_by":"staff-1"}"#,
+        r#"{"card_number":"GC-1","initial_amount_minor":true,"currency":"IDR","created_by":"staff-1"}"#,
+        r#"{"card_number":"GC-1","initial_amount_minor":9223372036854775808,"currency":"IDR","created_by":"staff-1"}"#,
+        // Duplicated amount key: refuse, never last-wins.
+        r#"{"card_number":"GC-1","initial_amount_minor":100,"initial_amount_minor":999999,"currency":"IDR","created_by":"staff-1"}"#,
+        // Optionals present but wrong-typed: refuse, never absent.
+        r#"{"card_number":"GC-1","initial_amount_minor":100,"currency":"IDR","created_by":"staff-1","expiry_date":20260101}"#,
+        r#"{"card_number":"GC-1","initial_amount_minor":100,"currency":"IDR","created_by":"staff-1","issued_to":123}"#,
+        // Required identity fields missing.
+        r#"{"initial_amount_minor":100,"currency":"IDR","created_by":"staff-1"}"#,
+        r#"{"card_number":"GC-1","initial_amount_minor":100,"currency":"IDR"}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<IssueGiftCardInput>(malformed).is_err(),
+            "malformed issuance payload must refuse: {malformed}"
+        );
+    }
+}

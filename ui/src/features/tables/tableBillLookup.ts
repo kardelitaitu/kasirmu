@@ -17,3 +17,16 @@ export function tableBillLabel(tableName: string, customerName?: string): string
 export function tableCustomerName(tableName: string, customerName?: string): string {
   return customerName || (tableName ? `Table ${bareTableNumber(tableName)}` : '');
 }
+
+export function appendJoinedTableTag(customerName: string, sourceTableName: string): string {
+  const tag = `[+T${bareTableNumber(sourceTableName)}]`;
+  return customerName.includes(tag) ? customerName : `${customerName} ${tag}`.trim();
+}
+
+export function mergedTableCustomerName(tableName: string, customerName: string | undefined, sourceTableName: string): string {
+  return appendJoinedTableTag(tableCustomerName(tableName, customerName), sourceTableName);
+}
+
+export function reservationBillLabel(tableName: string, guestName: string, time: string, partySize: number): string {
+  return `${tableName} · Res: ${guestName}${time ? ` (${time})` : ''}${partySize ? ` [${partySize}p]` : ''}`;
+}

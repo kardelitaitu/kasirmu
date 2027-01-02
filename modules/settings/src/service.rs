@@ -28,8 +28,9 @@ impl SettingsService {
     /// asks platform-core's predicate through kasirmu-core), and the
     /// write door also refuses manager-owned, device-identity,
     /// peer-named hazard, token-revocation-record, audit-owned
-    /// security-state, and feature-flag keys, and asks
-    /// the canonical typed-value/bounds and table-capacity gates.
+    /// security-state, sync-clock-counter, and feature-flag keys,
+    /// and asks the canonical typed-value/bounds and table-capacity
+    /// gates.
     /// Still absent:
     /// no `settings:edit` permission check, no ingest policy, and no
     /// `terminal_id`, so writes stay invisible to the DB-08 delta ledger.

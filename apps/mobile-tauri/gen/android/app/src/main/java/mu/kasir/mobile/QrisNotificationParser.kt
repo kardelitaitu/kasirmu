@@ -28,6 +28,11 @@ data class ParsedQrisPayment(
  * ported to the other, never relaxed here to match a weaker twin.
  */
 object QrisNotificationParser {
+    // A run of Unicode whitespace / invisible format characters, the
+    // separator spelling shared by the suffix-refusal patterns below
+    // (KT-W1042: one named const, not the literal repeated per regex).
+    private const val SPACE_FORMAT_RUN = "[\\s\\p{Z}\\p{Cf}]*"
+
     // Candidate number tokens labelled Rp/IDR, prefix or suffix form.
     // A sign attached to the figure (`-Rp 50.000`, `Rp -50.000`,
     // `-50.000 Rp`, unicode minus included) marks money leaving, not
@@ -78,7 +83,7 @@ object QrisNotificationParser {
     // in extractAmount, like a signed or fractional figure, unless
     // it is a labelled balance/fee figure set aside there.
     private val MULTIPLIER_SUFFIX_REGEX = Regex(
-        "^[\\s\\p{Z}\\p{Cf}]*" +
+        "^" + SPACE_FORMAT_RUN +
             "(?:[-\\u2010-\\u2015\\u2212][\\s\\p{Z}\\p{Cf}]*)?" +
             "(?:rb|rbu|ribu|rebu|jt|juta|miliar|milyar|mio|triliun|trilyun|k|m|t)(?:-?an)?(?:-?nya)?\\b",
         RegexOption.IGNORE_CASE
@@ -98,7 +103,7 @@ object QrisNotificationParser {
     private val SPACE_GROUPED_SUFFIX_REGEX = Regex(
         "^(?:[\\s\\p{Z}]\\d{3}(?!\\d)" +
             "|[\\s\\p{Z}]*\\p{Cf}" +
-            "[\\s\\p{Z}\\p{Cf}]*" +
+            SPACE_FORMAT_RUN +
             "(?:\\d|[.,]\\d))"
     )
     // Separator-grouped thousands or an exponent directly after a
@@ -150,13 +155,50 @@ object QrisNotificationParser {
     // bounds already refuses as two distinct figures.
     private val RANGE_SUFFIX_REGEX = Regex(
         "^[\\s\\p{Z}\\p{Cf}]*[-\\u2010-\\u2015\\u2212~/]" +
-            "[\\s\\p{Z}\\p{Cf}]*" +
+            SPACE_FORMAT_RUN +
             "(?:\\d{1,3}(?:[.,]\\d{3})+(?!\\d)|\\d{5,}(?!\\d))"
     )
     private val RANGE_PREFIX_REGEX = Regex(
         "(?:\\d{1,3}(?:[.,]\\d{3})+|\\d{5,})" +
             "[\\s\\p{Z}\\p{Cf}]*[-\\u2010-\\u2015\\u2212~/]" +
             "[\\s\\p{Z}\\p{Cf}]*$"
+    )
+    // Arithmetic-expression amount directly after a figure
+    // (`Rp 40.000+10.000` item plus fee, `Rp 25.000x2` quantity,
+    // spaced and multiplication-sign spellings included): only
+    // one term or factor carries the currency token, so the
+    // digit capture is that term alone -- a plausible sale
+    // amount a breakdown or quantity text could auto-confirm at
+    // a figure nobody paid as the total. Two equal Rp terms
+    // (`Rp 25.000 + Rp 25.000`) agreed with each other instead
+    // of summing, so a plus before a second currency figure
+    // refuses too. Such a figure poisons the extraction in
+    // extractAmount like a range bound, unless it is a labelled
+    // balance/fee figure set aside there. A plus term must be a
+    // grouped figure, a plain three-to-nine-digit figure, or a
+    // currency figure, so `+2 poin` and a sender phone
+    // (`+62812...`, longer than any plain term) are not
+    // arithmetic; a quantity factor is one to three digits, so
+    // an x before an ordinary word is punctuation. The prefix
+    // form is the same expression in suffix spelling
+    // (`10.000+40.000 Rp`, captured as the second term) or with
+    // the quantity first (`2x Rp 25.000`, `2 x 25.000 Rp`).
+    private val EXPRESSION_SUFFIX_REGEX = Regex(
+        "^[\\s\\p{Z}\\p{Cf}]*(?:" +
+            "\\+[\\s\\p{Z}\\p{Cf}]*(?:" +
+            "(?:rp\\.?|idr)[\\s\\p{Z}\\u0085]*\\d" +
+            "|\\d{1,3}(?:[.,]\\d{3})+(?!\\d)" +
+            "|\\d{3,9}(?!\\d))" +
+            "|[xX\\u00D7\\u2715][\\s\\p{Z}\\p{Cf}]*\\d{1,3}(?!\\d))",
+        RegexOption.IGNORE_CASE
+    )
+    private val EXPRESSION_PREFIX_REGEX = Regex(
+        "(?:(?:\\d{1,3}(?:[.,]\\d{3})+|\\d{3,9})" +
+            "[\\s\\p{Z}\\p{Cf}]*\\+" +
+            "|\\d{1,3}[\\s\\p{Z}\\p{Cf}]*[xX\\u00D7\\u2715])" +
+            SPACE_FORMAT_RUN +
+            "(?:(?:rp\\.?|idr)[\\s\\p{Z}\\u0085]*)?$",
+        RegexOption.IGNORE_CASE
     )
     // Invisible format characters that can hide inside a figure:
     // every Unicode format character (category Cf -- soft hyphen,
@@ -364,6 +406,27 @@ object QrisNotificationParser {
     // back to manual confirmation.
     private val TOP_UP_REGEX = Regex(
         """\b(?:top[\s\p{Z}-]?up|isi[\s\p{Z}]+saldo)\b"""
+    )
+
+    // Payment-request phrasing ("permintaan pembayaran/dana/uang/
+    // transfer", "meminta pembayaran/.../Rp", "payment request"):
+    // e-wallet and bank apps push requests to pay with the same
+    // qris/pembayaran keywords and a round Rp figure as a settled
+    // payment, but the request is still unpaid -- no money has
+    // moved, so reading it as money arriving could auto-confirm a
+    // pending sale of that amount. The verb/noun must name the
+    // money directly, so a settled text where someone merely
+    // asks for something else ("meminta struk, pembayaran QRIS
+    // Rp 50.000 diterima") still parses. A pattern, not
+    // REJECT_KEYWORDS entries, for the same parity reason as
+    // TOP_UP_REGEX; porting this pattern to the Rust twin is
+    // owed, as with the direction window above. Refusing is
+    // fail-safe -- a settled payment whose text also mentions a
+    // request falls back to manual confirmation.
+    private val PAYMENT_REQUEST_REGEX = Regex(
+        """\b(?:permintaan\s+(?:pembayaran|dana|uang|transfer)""" +
+            """|meminta\s+(?:pembayaran|dana|uang|transfer|rp\.?|idr)""" +
+            """|payment\s+request|request(?:ed|s)?\s+payment)\b"""
     )
 
     // Outgoing direction without an anda/kamu subject: the reject
@@ -588,6 +651,9 @@ object QrisNotificationParser {
         }
         if (hasRejectKeyword) return null
         if (refusalTexts.any { TOP_UP_REGEX.containsMatchIn(it) }) return null
+        if (refusalTexts.any { PAYMENT_REQUEST_REGEX.containsMatchIn(it) }) {
+            return null
+        }
         if (refusalTexts.any { OUTGOING_DIRECTION_REGEX.containsMatchIn(it) }) {
             return null
         }
@@ -717,8 +783,9 @@ object QrisNotificationParser {
      * balance/fee figure set aside above; a spaced dash
      * (`- Rp 50.000`) is punctuation, not a sign. An abbreviated
      * (`Rp50rb`), space-grouped (`Rp 50 000`), separator-grouped
-     * (`Rp 50-000`), exponent (`Rp 5e4`) or range
-     * (`Rp 50.000-75.000`) figure likewise
+     * (`Rp 50-000`), exponent (`Rp 5e4`), range
+     * (`Rp 50.000-75.000`) or arithmetic-expression
+     * (`Rp 40.000+10.000`, `Rp 25.000x2`) figure likewise
      * refuses: the captured digits alone are not the amount. A
      * malformed or fractional
      * (non-zero sen) payment figure also refuses: whole-rupiah minor
@@ -762,7 +829,8 @@ object QrisNotificationParser {
     /**
      * The whole-rupiah value of one payment candidate, or null when the
      * figure poisons the extraction: signed (money leaving), abbreviated,
-     * space/separator-grouped, one bound of a range, malformed or
+     * space/separator-grouped, one bound of a range, one term/factor
+     * of an arithmetic expression, malformed or
      * fractional -- the captured
      * digits alone are not the amount, and guessing another figure
      * would risk confirming the wrong sale.
@@ -775,6 +843,9 @@ object QrisNotificationParser {
             SEPARATOR_GROUPED_SUFFIX_REGEX.find(rest)?.range?.first == 0 ||
             RANGE_SUFFIX_REGEX.find(rest)?.range?.first == 0 ||
             RANGE_PREFIX_REGEX.containsMatchIn(
+                text.substring(0, candidate.span.first)) ||
+            EXPRESSION_SUFFIX_REGEX.find(rest)?.range?.first == 0 ||
+            EXPRESSION_PREFIX_REGEX.containsMatchIn(
                 text.substring(0, candidate.span.first)) ||
             hasSpaceGroupedPrefix(text, candidate.span)
         ) {

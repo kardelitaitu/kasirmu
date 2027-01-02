@@ -42,7 +42,7 @@ export function TableDetailActions({ table, hasActiveBill, pending, printingBill
       <TableStatusAction status={table.status} pending={pending} onActivate={onActivateStatus} />
       {table.status === 'available' && <ReserveTableAction onOpen={onReserve} />}
       {table.status === 'cleaning' && <MarkTableCleanedAction pending={pending} onMarkCleaned={onMarkCleaned} />}
-      <QuickSeatSelector pending={pending} onSeat={onQuickSeat} />
+      {table.status === 'available' && <QuickSeatSelector pending={pending} onSeat={onQuickSeat} />}
       {hasActiveBill && printBillEnabled !== false && <PrintTableBillAction printing={printingBill} onPrint={onPrintBill} />}
       {hasActiveBill && tableTransferEnabled !== false && <TableTransferActions onMove={onMoveTable} onMerge={onMergeTable} />}
       <TableEditDeleteActions canDelete={!hasActiveBill && table.status !== 'occupied'} onEdit={onEditTable} onDelete={onDeleteTable} />

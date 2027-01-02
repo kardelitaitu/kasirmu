@@ -100,7 +100,14 @@ pub async fn list_sections_scoped(
 /// publish verbatim: the status receivers judge only the stamp and
 /// the pair above and core writes only those fields, so
 /// withholding them would lose a transition every peer would have
-/// applied.
+/// applied. So is `occurred_at`, with the required-stamp outcome
+/// like the KDS frames: it has no absent spelling and peers store
+/// it as the row `updated_at` under a freshness rule that orders
+/// stamps as text, so a blank, padded, garbled, pre-floor, or
+/// far-future stamp publishes nothing (far-future would wedge
+/// the peer floor plan against every later legitimate
+/// transition) and a believable one publishes canonical, not an
+/// offset spelling that sorts on the wrong side.
 fn table_status_event(table: &Table, occurred_at: String) -> Option<kasirmu_lan::TableSyncEvent> {
     let mut table = table.clone();
     table.id = foundation::identity::trimmed_identity_strict_control(Some(table.id))?;
@@ -118,6 +125,7 @@ fn table_status_event(table: &Table, occurred_at: String) -> Option<kasirmu_lan:
     {
         return None;
     }
+    let occurred_at = foundation::timestamp::bounded_stamp(&occurred_at).ok()?;
     Some(kasirmu_lan::TableSyncEvent::StatusChanged(
         kasirmu_lan::TableStatusChanged { table, occurred_at },
     ))
@@ -132,7 +140,7 @@ async fn publish_table_sync(state: &AppState, table: &Table) {
     let occurred_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let Some(event) = table_status_event(table, occurred_at) else {
         tracing::warn!(
-            "table.sync not published: carried identity, status/sale pair, or geometry names no peer row or sale"
+            "table.sync not published: carried identity, status/sale pair, geometry, or occurred_at names no peer row or sale"
         );
         return;
     };

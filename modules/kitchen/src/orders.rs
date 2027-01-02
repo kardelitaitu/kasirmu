@@ -97,14 +97,40 @@ pub fn update_status(
 ///
 /// Returns [`KitchenError::Validation`] when a target instance id is
 /// blank or padded — it names no display, so the ticket would be
-/// created unreachable and the paid sale would never fire — and
-/// propagates [`KitchenError::Core`] from the fan-out write.
+/// created unreachable and the paid sale would never fire — or when
+/// `store_id` is blank, padded, control-bearing or invisible-only:
+/// it is stamped verbatim onto the ticket, where the daily counter,
+/// the ticket-prefix lookup and the tablet store filter (ADR #8)
+/// all match it exactly, so an inexact spelling misfiles the paid
+/// ticket under a store no consumer names — and propagates
+/// [`KitchenError::Core`] from the fan-out write.
 pub fn create_from_sale(
     conn: &Connection,
     sale_id: &str,
     store_id: &str,
     runtime_targets: Option<&[String]>,
 ) -> Result<Vec<KdsOrder>, KitchenError> {
+    // The store stamp is validated before the routing-disabled
+    // early return below: a caller naming no store has a broken
+    // scope whether or not this sale would have fired, and
+    // refusing leaves the sale unconsumed for a corrected retry.
+    // `validate_identity` refuses blank/padded/control spellings;
+    // the invisible-only supplement covers format characters it
+    // cannot see (a zero-width store id stamps a ticket every
+    // exact-match consumer reads as a different, unnamed store).
+    if foundation::identity::is_blank_identity(store_id) {
+        return Err(KitchenError::Validation {
+            field: "store_id",
+            message: "store_id must not be empty or contain whitespace/control characters"
+                .to_owned(),
+        });
+    }
+    foundation::identity::validate_identity("store_id", store_id).map_err(|e| {
+        KitchenError::Validation {
+            field: e.field,
+            message: e.message,
+        }
+    })?;
     if let Some(targets) = runtime_targets {
         for target in targets {
             foundation::identity::validate_identity("target_instance_id", target).map_err(|e| {

@@ -1126,3 +1126,39 @@ fn table_status_with_non_finite_geometry_publishes_nothing() {
     assert_eq!(published.name, "");
     assert_eq!(published.status, "occupied");
 }
+
+/// The status builder judges `occurred_at` itself, like the KDS
+/// builders: it is a required stamp with no absent spelling, and
+/// peers store it as the row `updated_at` under a freshness rule
+/// that orders stamps as text (core clamps only a parseable
+/// near-future stamp), so a blank, padded, garbled, pre-floor, or
+/// far-future stamp must publish nothing rather than a frame
+/// discarded as stale there -- or, far-future, one that wedges
+/// the peer floor plan against every later legitimate transition
+/// -- while the local transition answers Ok. A believable stamp
+/// publishes in the canonical spelling, not an offset spelling
+/// that sorts on the wrong side. The producer minting
+/// `Utc::now` first does not excuse the seam.
+#[test]
+fn table_status_occurred_at_is_judged_in_the_builder() {
+    match table_status_event(&sync_table(), "2027-01-02T13:46:00+07:00".to_string()) {
+        Some(kasirmu_lan::TableSyncEvent::StatusChanged(changed)) => {
+            assert_eq!(changed.occurred_at, "2027-01-02T06:46:00.000Z")
+        }
+        other => panic!("table status with a believable stamp still publishes: {other:?}"),
+    }
+    for occurred_at in [
+        "",
+        "   ",
+        "not-a-timestamp",
+        " 2027-01-02T06:46:00Z ",
+        "2027-01-02T06:46:00Z\u{7}",
+        "1970-01-01T00:00:00Z",
+        "2999-01-01T00:00:00Z",
+    ] {
+        assert!(
+            table_status_event(&sync_table(), occurred_at.to_string()).is_none(),
+            "table status occurred_at {occurred_at:?} must publish no frame"
+        );
+    }
+}

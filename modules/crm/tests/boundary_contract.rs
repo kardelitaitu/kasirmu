@@ -46,21 +46,26 @@ fn manifest_id_matches_module_trait_id() {
         CrmModule::new().id(),
         "manifest id must equal Module::id()"
     );
-    assert!(
-        manifest.permissions.iter().any(|p| p == "crm:view"),
-        "manifest must declare crm:view"
+    // Exact sets, not presence (the terminal boundary twin pins the
+    // same way): the repository derives its namespace grants from
+    // this manifest, and every foreign `read:<module>` capability
+    // becomes a real foreign-table read grant
+    // (`Grants::from_capabilities`), so an added capability would
+    // silently widen the customer repository past its own namespace
+    // while a presence-only check stayed green. An added permission
+    // likewise widens the declared RBAC surface unnoticed. CRM owns
+    // `customers` and declares no foreign read, so the grant set
+    // this manifest yields must stay empty.
+    assert_eq!(
+        manifest.permissions,
+        vec!["crm:view".to_string(), "crm:edit".to_string()],
+        "manifest must declare exactly the crm view/edit permissions"
     );
-    assert!(
-        manifest.permissions.iter().any(|p| p == "crm:edit"),
-        "manifest must declare crm:edit"
-    );
-    assert!(
-        manifest.capabilities.iter().any(|c| c == "read:crm"),
-        "manifest must declare read:crm"
-    );
-    assert!(
-        manifest.capabilities.iter().any(|c| c == "write:crm"),
-        "manifest must declare write:crm"
+    assert_eq!(
+        manifest.capabilities,
+        vec!["read:crm".to_string(), "write:crm".to_string()],
+        "manifest must declare exactly its own read/write capabilities, \
+         no foreign read grant"
     );
     assert!(
         manifest.dependencies.is_empty(),

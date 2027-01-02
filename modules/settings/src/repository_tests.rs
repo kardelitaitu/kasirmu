@@ -2718,3 +2718,49 @@ fn set_refuses_feature_flag_rows_but_get_still_reads_them() {
         Some("ordinary")
     );
 }
+
+/// The persisted sync vector clock (`sync.clock.counter`, platform-sync's
+/// `CLOCK_KEY`) is application-owned machinery state: the daemon seeds its
+/// push stamping from it, and a rewound counter makes the server classify
+/// every push as stale while a garbage value degrades the terminal to
+/// unstamped pushes. No canonical predicate the mirror asks names it, so
+/// the unpermissioned write door must refuse it like the revocation and
+/// audit-owned rows; reads stay open, a counter is not a credential.
+#[test]
+fn set_refuses_sync_clock_counter_but_get_still_reads_it() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+        rusqlite::params!["sync.clock.counter", "41"],
+    )
+    .unwrap();
+
+    for spelling in ["sync.clock.counter", "SYNC.CLOCK.COUNTER"] {
+        for value in ["0", "garbage", "18446744073709551615"] {
+            let err = repo
+                .set(spelling, value)
+                .expect_err("the sync clock counter must refuse on the mirror write door");
+            assert!(
+                matches!(err, SettingsError::Validation { field: "key", .. }),
+                "expected key-field validation refusal for {spelling}={value}, got {err:?}"
+            );
+        }
+    }
+
+    assert_eq!(
+        repo.get("sync.clock.counter").unwrap().as_deref(),
+        Some("41"),
+        "the seeded counter survives every refused overwrite"
+    );
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 1, "no variant row may land through the mirror");
+
+    repo.set("sync.clock.counter_note", "ordinary").unwrap();
+    assert_eq!(
+        repo.get("sync.clock.counter_note").unwrap().as_deref(),
+        Some("ordinary")
+    );
+}

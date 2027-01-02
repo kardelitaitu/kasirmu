@@ -1631,3 +1631,173 @@ fn map_dto_refuses_control_bearing_brand_rack_location_and_unit() {
     assert_eq!(dto.unit.as_deref(), Some("kg"));
     assert_eq!(dto.notes.as_deref(), Some("line one\nline two"));
 }
+
+/// Cross-identity twin of the duplicate id/SKU/barcode refusal
+/// above: uniqueness within each identity kind does not stop one
+/// product's barcode from equalling a DIFFERENT product's SKU.
+/// The code-entry doors then resolve that one code to different
+/// products depending on how it arrives -- the scanner door
+/// matches barcode only, while typed code entry matches
+/// `sku == code || barcode == code` first-in-list -- so the same
+/// code can ring up either product's price and deduct either
+/// product's stock. No producer door cross-checks the two
+/// identity kinds (create/update rely on the per-kind unique
+/// indexes), so a restored/imported or caller-constructed catalog
+/// can carry the collision. The batch mapper must refuse it in
+/// either list order; a product whose barcode equals its OWN SKU
+/// (the internal-label convention) resolves to itself at every
+/// door and stays legitimate.
+#[test]
+fn map_products_to_dtos_refuses_barcode_that_is_another_products_sku() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+    let latte = store.get_product("LATTE").unwrap().unwrap();
+    assert_eq!(
+        latte.product.barcode.as_ref().unwrap().as_str(),
+        "4901234567890"
+    );
+
+    // A second product whose SKU is the latte's barcode, at a
+    // different price: one code, two sellable identities.
+    let mut impostor = latte.clone();
+    impostor.product.id = "p-impostor".to_string();
+    impostor.product.sku = foundation::Sku::new("4901234567890");
+    impostor.product.barcode = None;
+    impostor.product.price.minor_units = 999;
+
+    for products in [
+        vec![latte.clone(), impostor.clone()],
+        vec![impostor, latte.clone()],
+    ] {
+        let err = map_products_to_dtos(&store, products)
+            .expect_err("a barcode that is another product's SKU must refuse, not reach the wire");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "barcode"),
+            "the refusal must be a typed Validation naming barcode, got: {err:?}"
+        );
+    }
+
+    // Own barcode == own SKU stays legitimate.
+    let mut own_label = latte.clone();
+    own_label.product.barcode = Some(foundation::Barcode::new("LATTE").unwrap());
+    let dtos = map_products_to_dtos(&store, vec![own_label])
+        .expect("a product whose barcode equals its own SKU must still map");
+    assert_eq!(dtos.len(), 1);
+    assert_eq!(dtos[0].barcode.as_deref(), Some("LATTE"));
+}
+
+/// The duplicate-identity refusal must not echo the duplicated
+/// identity: the batch guard runs before the per-product guards,
+/// so a duplicated control-bearing id (ESC/newline from a
+/// restored/imported row or caller-constructed list) reached the
+/// error verbatim -- and from there logs and the wire, where it
+/// forges log lines and terminal output -- while every other
+/// refusal in this mapper deliberately withholds the
+/// caller-controlled value. A duplicated overlong SKU/barcode
+/// likewise echoed unbounded. Refuse by field name only.
+#[test]
+fn map_products_to_dtos_duplicate_identity_refusal_does_not_echo_the_identity() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+    let latte = store.get_product("LATTE").unwrap().unwrap();
+
+    let message_of = |err: CoreError| match err {
+        CoreError::Validation { field, message } => (field, message),
+        other => panic!("expected a typed Validation refusal, got: {other:?}"),
+    };
+
+    // Duplicated control-bearing id.
+    let forged_id = "p1\u{1b}[31mFORGED\nsecond line".to_string();
+    let mut first = latte.clone();
+    first.product.id = forged_id;
+    first.product.barcode = None;
+    let mut twin = first.clone();
+    twin.product.sku = foundation::Sku::new("LATTE-ALT");
+    let (field, message) = message_of(
+        map_products_to_dtos(&store, vec![first, twin])
+            .expect_err("two products sharing one id must refuse"),
+    );
+    assert_eq!(field, "id");
+    assert!(
+        !message.contains('\u{1b}') && !message.contains('\n') && !message.contains("FORGED"),
+        "the refusal must not echo the control-bearing id, got: {message:?}"
+    );
+
+    // Duplicated overlong SKU.
+    let long_sku = "S".repeat(500);
+    let mut first = latte.clone();
+    first.product.sku = foundation::Sku::new(long_sku.clone());
+    first.product.barcode = None;
+    let mut twin = first.clone();
+    twin.product.id = "p1-alt".to_string();
+    let (field, message) = message_of(
+        map_products_to_dtos(&store, vec![first, twin])
+            .expect_err("two products sharing one SKU must refuse"),
+    );
+    assert_eq!(field, "sku");
+    assert!(
+        !message.contains(&"S".repeat(64)),
+        "the refusal must not echo the overlong SKU, got {} chars",
+        message.chars().count()
+    );
+
+    // Duplicated overlong barcode.
+    let long_barcode = "9".repeat(500);
+    let mut first = latte.clone();
+    first.product.barcode = Some(foundation::Barcode::new(long_barcode).unwrap());
+    let mut twin = first.clone();
+    twin.product.id = "p1-alt".to_string();
+    twin.product.sku = foundation::Sku::new("LATTE-ALT");
+    let (field, message) = message_of(
+        map_products_to_dtos(&store, vec![first, twin])
+            .expect_err("two products sharing one barcode must refuse"),
+    );
+    assert_eq!(field, "barcode");
+    assert!(
+        !message.contains(&"9".repeat(64)),
+        "the refusal must not echo the overlong barcode, got {} chars",
+        message.chars().count()
+    );
+}
+
+/// A catalog larger than SQLite's bound-variable limit
+/// (`SQLITE_MAX_VARIABLE_NUMBER`, 32,766 on the bundled 3.4x) must
+/// still map: the batch tax read builds one `?N` placeholder per
+/// SKU, so an unchunked read fails the WHOLE catalog load with
+/// "too many SQL variables" once the catalog crosses the limit --
+/// the POS grid goes empty for exactly the large catalogs the
+/// batch read exists to serve. Tax assignments at both ends of
+/// the list must still resolve to their own SKUs.
+#[test]
+fn map_products_to_dtos_maps_a_catalog_beyond_the_sqlite_variable_limit() {
+    let conn = fresh();
+    seed(&conn);
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         INSERT INTO tax_rates (id, name, rate_bps) VALUES ('r-vat', 'VAT', 1100);
+         INSERT INTO product_taxes (product_sku, tax_rate_id) VALUES
+            ('SKU-00000', 'r-vat'), ('SKU-32766', 'r-vat');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let mut base = store.get_product("LATTE").unwrap().unwrap();
+    base.product.barcode = None;
+    let products: Vec<_> = (0..=32_766)
+        .map(|i| {
+            let mut pwd = base.clone();
+            pwd.product.id = format!("p-{i}");
+            pwd.product.sku = foundation::Sku::new(format!("SKU-{i:05}"));
+            pwd
+        })
+        .collect();
+
+    let dtos = map_products_to_dtos(&store, products)
+        .expect("a catalog beyond the SQLite variable limit must still map");
+    assert_eq!(dtos.len(), 32_767);
+    assert_eq!(dtos[0].tax_rate_ids, vec!["r-vat".to_string()]);
+    assert_eq!(dtos[32_766].sku, "SKU-32766");
+    assert_eq!(dtos[32_766].tax_rate_ids, vec!["r-vat".to_string()]);
+    assert!(dtos[1].tax_rate_ids.is_empty());
+}
