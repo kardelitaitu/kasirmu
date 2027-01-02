@@ -357,8 +357,9 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           width,
           height,
         });
-        setTables((prev) => replaceTableById(prev, updated));
-        setTablePool((prev) => replaceTableById(prev, updated));
+        const nextCollections = replaceTableInCollections(tables, tablePool, updated);
+        setTables(nextCollections.tables);
+        setTablePool(nextCollections.tablePool);
         setSelected((curr) => (curr && curr.id === updated.id ? updated : curr));
       } else {
         const count = tables.length;
@@ -396,7 +397,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       savePendingRef.current = false;
       setTableModalSaving(false);
     }
-  }, [tableModal, sessionToken, tables, sections, l10n, addToast, setSections]);
+  }, [tableModal, sessionToken, tables, tablePool, sections, l10n, addToast, setSections]);
 
   const handleDeleteTable = useCallback(async (tableId: string) => {
     if (!sessionToken) {
@@ -445,8 +446,9 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         // exact TBL-02 stale-data class). Patching is also cheaper — the
         // mutation never changes `section`, so the table stays in the right
         // filtered list.
-        setTables((prev) => replaceTableById(prev, updated));
-        setTablePool((prev) => replaceTableById(prev, updated));
+        const nextCollections = replaceTableInCollections(tables, tablePool, updated);
+        setTables(nextCollections.tables);
+        setTablePool(nextCollections.tablePool);
       } catch (err) {
         setActionError(l10nErrorMessage(err, l10n, 'app-error-generic'));
       } finally {
@@ -454,7 +456,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         setPendingId(null);
       }
     },
-    [sessionToken, l10n],
+    [sessionToken, l10n, tables, tablePool],
   );
 
   // ⚠️ THE FLOOR PLAN HONOURS THE SECTION FILTER HERE, and until round 244 it did not.
@@ -901,8 +903,9 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         });
 
         const updated = await updateTableStatusScoped(sessionToken, table.id, 'reserved');
-        setTables((prev) => replaceTableById(prev, updated));
-        setTablePool((prev) => replaceTableById(prev, updated));
+        const nextCollections = replaceTableInCollections(tables, tablePool, updated);
+        setTables(nextCollections.tables);
+        setTablePool(nextCollections.tablePool);
         setSelected((curr) => (curr && curr.id === updated.id ? updated : curr));
 
         addToast({
@@ -940,7 +943,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         setReservingTable(false);
       }
     },
-    [reserveModal, sessionToken, l10n, addToast, loadTables, storeCurrency],
+    [reserveModal, sessionToken, tables, tablePool, l10n, addToast, loadTables, storeCurrency],
   );
 
   const handleSeatReservedGuests = useCallback(
