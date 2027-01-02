@@ -2628,6 +2628,135 @@ fn scope_policy_must_not_narrow_sole_effective_owner() {
 }
 
 #[test]
+fn scope_policy_must_not_narrow_owner_recovery_when_no_effective_owner() {
+    // Twin-arm gap in the scope door: the demote/deactivate guard
+    // preserves owner-spelled accounts when ZERO effective Owners
+    // remain (narrowed, unreadable or trashed Owner preset, or the
+    // sole Owner inactive) because they are the recovery path once
+    // the preset is re-seeded/restored or the account reactivated.
+    // The narrowing guard only refused the one-to-zero transition,
+    // so in that same window an org-global Admin could re-scope the
+    // org-wide owner-spelled account to one branch; when the preset
+    // revived, the account held `*` inside one branch and nobody
+    // was an effective org-global Owner. Narrowing must refuse
+    // whenever it would strip org-wide scope from an owner-spelled
+    // account while no effective Owner remains.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-admin', 'admin', 'hash', 'Admin', 'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-owner-scoped', 'scopedowner', 'hash', 'Scoped Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id)
+         VALUES ('user-owner-scoped', 'role-owner', 'scoped', 'list', 'list', 'organization', NULL);
+         INSERT INTO assignment_branches (assignment_user_id, branch_id) VALUES
+            ('user-owner-scoped', 'b1'), ('user-owner-scoped', 'b2');
+         INSERT INTO assignment_workspaces (assignment_user_id, workspace_key) VALUES ('user-owner-scoped', 'retail-pos');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let branch_scoped = AssignmentSpec {
+        scope_mode: ScopeMode::Scoped,
+        branches_all: false,
+        branches: vec!["b1".to_string()],
+        workspaces_all: true,
+        workspaces: vec![],
+        scope_type: ScopeType::Organization,
+        scope_id: None,
+    };
+
+    for update in [
+        "UPDATE roles SET permissions = '[\"staff:manage_roles\"]' WHERE id = 'role-owner'",
+        "UPDATE roles SET permissions = '[\"*\",42]' WHERE id = 'role-owner'",
+        "UPDATE roles SET permissions = '[\"*\"]', deleted_at = '2026-08-01T00:00:00.000Z' WHERE id = 'role-owner'",
+    ] {
+        conn.execute(update, []).unwrap();
+        let err = enforce_staff_scope_policy(
+            &store,
+            "user-admin",
+            Some("user-owner"),
+            Some(&branch_scoped),
+        )
+        .expect_err("no effective Owner: narrowing the recovery account must refuse");
+        assert!(
+            matches!(&err, StaffPolicyError::PermissionDenied(msg)
+                if msg == "cannot narrow the last active Owner below org-global scope"),
+            "{update}: got {err:?}"
+        );
+        // Controls in the same window: an org-wide re-save keeps the
+        // recovery path, narrowing a non-Owner is ordinary work, and
+        // narrowing an already-scoped owner-spelled account strips
+        // no org-wide scope it does not hold.
+        enforce_staff_scope_policy(
+            &store,
+            "user-admin",
+            Some("user-owner"),
+            Some(&AssignmentSpec::org_wide()),
+        )
+        .expect("org-wide re-save preserves the recovery account");
+        enforce_staff_scope_policy(
+            &store,
+            "user-admin",
+            Some("user-cashier"),
+            Some(&branch_scoped),
+        )
+        .expect("narrowing a non-Owner stays allowed with no effective Owner");
+        enforce_staff_scope_policy(
+            &store,
+            "user-admin",
+            Some("user-owner-scoped"),
+            Some(&branch_scoped),
+        )
+        .expect("already-scoped owner-spelled account holds no org-wide scope to strip");
+        conn.execute_batch(
+            "UPDATE roles SET permissions = '[\"*\"]', deleted_at = NULL WHERE id = 'role-owner';",
+        )
+        .unwrap();
+    }
+
+    // The sole Owner inactive is the same zero-effective window:
+    // narrowing now leaves a scoped account to reactivate later.
+    conn.execute("UPDATE users SET is_active = 0 WHERE id = 'user-owner'", [])
+        .unwrap();
+    let err = enforce_staff_scope_policy(
+        &store,
+        "user-admin",
+        Some("user-owner"),
+        Some(&branch_scoped),
+    )
+    .expect_err("inactive sole Owner: narrowing the recovery account must refuse");
+    assert!(
+        matches!(&err, StaffPolicyError::PermissionDenied(msg)
+            if msg == "cannot narrow the last active Owner below org-global scope"),
+        "got {err:?}"
+    );
+
+    // Both spellings count, as on the demote guard: an account
+    // authorization resolves as Owner through its assignment row is
+    // the recovery account even when `users.role_id` says Lite.
+    conn.execute_batch(
+        "UPDATE users SET is_active = 1 WHERE id = 'user-owner';
+         UPDATE roles SET permissions = '[\"staff:manage_roles\"]' WHERE id = 'role-owner';
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-owner-assign', 'assignowner', 'hash', 'Assign Owner', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id)
+         VALUES ('user-owner-assign', 'role-owner', 'global', 'all', 'all', 'organization', NULL);",
+    )
+    .unwrap();
+    let err = enforce_staff_scope_policy(
+        &store,
+        "user-admin",
+        Some("user-owner-assign"),
+        Some(&branch_scoped),
+    )
+    .expect_err("assignment-spelled Owner recovery account must refuse narrowing");
+    assert!(
+        matches!(&err, StaffPolicyError::PermissionDenied(msg)
+            if msg == "cannot narrow the last active Owner below org-global scope"),
+        "got {err:?}"
+    );
+}
+
+#[test]
 fn staff_dto_renders_the_effective_assignment_role_not_the_users_spelling() {
     // Authorization resolves the assignment row first
     // (`effective_role_id`), and every guard judges that spelling:

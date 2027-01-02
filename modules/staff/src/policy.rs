@@ -896,8 +896,13 @@ fn effective_active_owner_ids(store: &Store<'_>) -> Result<Vec<String>, StaffPol
 /// org-wide exactly when `Assignment::is_org_wide` would say so
 /// of the row it writes: `global` mode over the organization.
 /// Narrowing one of two effective Owners, a non-Owner, or an
-/// already non-effective owner-spelled account (whose spelling —
-/// the recovery path — a re-scope preserves) stays allowed.
+/// already-scoped owner-spelled account stays allowed. With ZERO
+/// effective Owners (narrowed, unreadable or trashed Owner preset,
+/// or the sole Owner inactive) an org-wide owner-spelled account is
+/// the recovery path the demote guard already preserves, so
+/// stripping its org-wide scope refuses too: once the preset is
+/// re-seeded/restored or the account reactivated it would hold `*`
+/// inside one branch, with nobody org-global.
 fn refuse_narrowing_sole_effective_owner(
     store: &Store<'_>,
     target_user_id: Option<&str>,
@@ -914,6 +919,26 @@ fn refuse_narrowing_sole_effective_owner(
         return Err(StaffPolicyError::PermissionDenied(
             "cannot narrow the last active Owner below org-global scope".into(),
         ));
+    }
+    if effective_owners.is_empty()
+        && let Some(target) = store.get_user(target_id)?
+    {
+        // Zero-effective arm, the demote guard's twin: both role
+        // spellings count, and only an account currently org-wide
+        // (org-wide row, or the absent legacy row) has recovery
+        // scope to strip — an already-scoped owner-spelled account
+        // holds none, so its scope stays editable.
+        let assignment = store.assignment_for_user(target_id)?;
+        let owner_spelled = target.role_id == kasirmu_core::builtin_roles::OWNER
+            || assignment
+                .as_ref()
+                .is_some_and(|a| a.role_id == kasirmu_core::builtin_roles::OWNER);
+        let currently_org_wide = assignment.as_ref().is_none_or(|a| a.is_org_wide());
+        if owner_spelled && currently_org_wide {
+            return Err(StaffPolicyError::PermissionDenied(
+                "cannot narrow the last active Owner below org-global scope".into(),
+            ));
+        }
     }
     Ok(())
 }
@@ -1108,7 +1133,9 @@ pub fn staff_within_reach(
 /// - **narrowing the sole effective Owner** → REFUSED on both arms:
 ///   a requested scope that is not org-wide (`global` over the
 ///   organization) may not take the effective Owner count from one
-///   to zero, the scope-door twin of the last-owner demote guard.
+///   to zero, nor strip org-wide scope from the owner-spelled
+///   recovery account while the count is already zero — the
+///   scope-door twin of the last-owner demote guard.
 /// - **`requested` absent on a create** (`target_user_id` also absent) → refused
 ///   for a restricted caller: the row `create_user_in_tx` writes when no spec is
 ///   supplied is the schema default `global`/all/all, wider than every
