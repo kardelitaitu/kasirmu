@@ -90,7 +90,14 @@ MAX_BODY_C = 700
 TRIM_RE = re.compile(
     r"(?:\.|::)trim(?:_start|_end|_matches|_ascii|_ascii_start|_ascii_end)?"
     r"\s*(?:\(|[,\)])")
-BLANK_RE = re.compile(r'\.is_empty\s*\(\)|==\s*""|!=\s*""')
+# Empty-literal comparisons are matched against the stripped source,
+# so strip_comments_and_strings preserves empty string literals (see
+# there); every non-empty literal is blanked, which is what keeps a
+# `== ""` spelled inside a string or comment from counting.
+BLANK_RE = re.compile(
+    r"\.is_empty\s*\(\)"
+    r"|(?:==|!=)\s*(?:b|r#*)?\"\"#*"
+    r"|(?:b|r#*)?\"\"#*\s*(?:==|!=)")
 CTRL_RE = re.compile(
     r"is_control|is_ascii_control|is_whitespace|is_ascii_whitespace"
     r"|is_ascii_graphic")
@@ -179,14 +186,20 @@ def strip_comments_and_strings(src: str) -> str:
         if m and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
             close = '"' + (m.group(1) or "")
             j = src.find(close, m.end())
-            j = n if j < 0 else j + len(close)
-            blank(i, j)
-            i = j
+            end = n if j < 0 else j + len(close)
+            # Preserve an empty literal (r"" / r#""#): BLANK_RE grades
+            # `== ""` blank checks against this stripped source, and
+            # blanking the literal made that alternative dead -- a
+            # helper spelling blank as `t == ""` passed unseen.
+            if j != m.end():
+                blank(i, end)
+            i = end
             continue
         if src[i] == '"' or (
                 src[i] == "b" and i + 1 < n and src[i + 1] == '"'
                 and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_"))):
-            j = i + 1 if src[i] == '"' else i + 2
+            q = i if src[i] == '"' else i + 1
+            j = q + 1
             while j < n:
                 if src[j] == "\\":
                     j += 2
@@ -195,7 +208,10 @@ def strip_comments_and_strings(src: str) -> str:
                     j += 1
                     break
                 j += 1
-            blank(i, j)
+            # Preserve an empty literal ("" / b"") for BLANK_RE, as
+            # with raw strings above; non-empty literals are blanked.
+            if j != q + 2:
+                blank(i, j)
             i = j
             continue
         if src[i] == "'":
@@ -486,6 +502,36 @@ def self_test() -> int:
     check("blank-only non-identity fn not graded",
           len(scan("fn first_present(v: Option<String>) -> Option<String> {"
                    " v.filter(|d| !d.is_empty()) }")) == 0)
+    # Blank spelled as an empty-literal comparison is graded like
+    # is_empty() in every tier. Regression: strip blanked the empty
+    # literal with every other string, so BLANK_RE's == "" alternative
+    # could never match and a `t == ""` helper passed unseen.
+    check("empty-literal blank duplicate caught",
+          len(scan("fn trimmed_tenant_id(v: &str) -> Option<&str> {"
+                   " let t = v.trim(); if t == \"\" { None }"
+                   " else { Some(t) } }")) == 1)
+    check("reversed empty-literal blank caught",
+          len(scan("fn check_tenant_id(v: &str) -> bool {"
+                   " \"\" != v.trim() }")) == 1)
+    check("renamed generic empty-literal helper caught",
+          len(scan("fn clean(v: Option<String>) -> Option<String> {"
+                   " v.map(|s| s.trim().to_string())"
+                   ".filter(|s| s != \"\") }")) == 1)
+    check("blank-only empty-literal helper caught",
+          len(scan("fn blank_tenant_id(v: &str) -> bool {"
+                   " v == \"\" }")) == 1)
+    check("byte empty-literal blank caught",
+          len(scan("fn blank_tenant_id(v: &[u8]) -> bool {"
+                   " v == b\"\" }")) == 1)
+    check("raw empty-literal blank caught",
+          len(scan('fn blank_tenant_id(v: &str) -> bool {'
+                   ' v == r#""# }')) == 1)
+    check("empty literal as value not graded",
+          len(scan("fn tenant_id_label(v: &str) -> &str {"
+                   " if v == \"x\" { \"\" } else { v } }")) == 0)
+    check("empty-literal comparison inside string ignored",
+          len(scan("fn describe_tenant_id(v: &str) -> &str {"
+                   " let _s = \"t == \\\"\\\"\"; v }")) == 0)
     # Owner and tests are exempt.
     check("owner module exempt",
           len(scan("fn trimmed_identity(v: &str) -> Option<&str> {"
