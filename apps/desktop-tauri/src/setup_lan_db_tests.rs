@@ -980,6 +980,83 @@ fn a_refused_kds_recall_is_not_rebroadcast_to_peers() {
 }
 
 #[test]
+fn a_mixed_tenant_crdt_batch_is_not_rebroadcast_to_peers() {
+    // One batch belongs to one store: the receive arm judges EVERY
+    // item, so a batch mixing two stamped tenants is refused whole
+    // for every open store, stamped or not -- it cannot belong to a
+    // single store, and applying it inserts the whole batch into
+    // that store's outbox, carrying the other tenant's mutations on
+    // to the cloud. But the frame was still re-broadcast raw to
+    // every other peer BEFORE that verdict -- the lease/claim/
+    // status/recall arms defer for exactly this reason -- so this
+    // terminal forwarded a batch it had just judged unapplyable to
+    // peers whose older first-item judgement would apply it whole.
+    // A batch no peer may legitimately apply must not be forwarded;
+    // a single-tenant batch keeps the immediate re-broadcast (a peer
+    // holding that tenant still needs it), and a blank unstamped
+    // item beside this store's tenant keeps the legacy apply.
+    let probe = UplinkProbe::new();
+    let conn = probe.manager.open_store("store-pos").expect("open a store");
+    {
+        let db = conn.lock().expect("lock the store");
+        kasirmu_core::Settings::set(&db, "license.tenant_id", "tenant-local").expect("stamp");
+    }
+    let item = |id: &str, tenant: &str| foundation::sync_wire::OfflineQueueItem {
+        id: id.to_string(),
+        action: "complete_sale".to_string(),
+        payload: "{}".to_string(),
+        status: foundation::sync_wire::OfflineQueueStatus::Pending,
+        retry_count: 0,
+        last_error: None,
+        tenant_id: tenant.to_string(),
+        created_at: now(),
+        synced_at: None,
+        priority: foundation::sync_wire::SyncPriority::Normal,
+        origin_terminal_id: None,
+        sale_id: None,
+        v: 1,
+    };
+    let wire = |batch: Vec<foundation::sync_wire::OfflineQueueItem>| {
+        serde_json::to_string(&CrdtSyncEvent::DeltaBroadcast(CrdtDeltaBroadcast {
+            batch,
+            origin_terminal_id: "term-remote".to_string(),
+            occurred_at: now(),
+        }))
+        .expect("wire form")
+    };
+
+    probe.run(&wire(vec![
+        item("item-mixed-local", "tenant-local"),
+        item("item-mixed-foreign", "tenant-elsewhere"),
+    ]));
+    assert_eq!(
+        probe.broadcast_count(),
+        0,
+        "a mixed-tenant batch must not be forwarded to peers"
+    );
+    assert!(probe.emit_names().is_empty());
+
+    probe.run(&wire(vec![item("item-foreign", "tenant-elsewhere")]));
+    assert_eq!(
+        probe.broadcast_count(),
+        1,
+        "a single-tenant foreign batch keeps the relay to its holder"
+    );
+    assert!(probe.emit_names().is_empty());
+
+    probe.run(&wire(vec![
+        item("item-blank", ""),
+        item("item-local", "tenant-local"),
+    ]));
+    assert_eq!(probe.broadcast_count(), 2);
+    assert_eq!(
+        probe.emit_names(),
+        vec!["sync:crdt-delta-received".to_string()],
+        "a blank unstamped item beside the local tenant still applies"
+    );
+}
+
+#[test]
 fn a_status_change_for_an_unknown_table_announces_nothing() {
     use kasirmu_lan::TableStatusChanged;
 
