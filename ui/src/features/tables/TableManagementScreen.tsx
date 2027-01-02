@@ -15,6 +15,7 @@ import { TableDetailSummary } from './TableDetailSummary';
 import { TabConflictWarning } from './TabConflictWarning';
 import { ReleaseConfirmation } from './ReleaseConfirmation';
 import { DeleteTableConfirmation } from './DeleteTableConfirmation';
+import { QuickSeatSelector } from './QuickSeatSelector';
 import { useSectionListState } from './useSectionListState';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -2385,28 +2386,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
                       </Localized>
                     </Button>
                   )}
-                  {selected.status === 'available' && (
-                    <div className="tables-quick-seat-row" data-testid="tables-quick-seat-row">
-                      <span className="tables-quick-seat-label">
-                        <Localized id="tables-quick-seat-walkin"><span>Quick Seat:</span></Localized>
-                      </span>
-                      <div className="tables-quick-seat-chips">
-                        {[1, 2, 3, 4, 5, 6].map((size) => (
-                          <Button
-                            key={size}
-                            variant="ghost"
-                            size="sm"
-                            className="tables-quick-seat-chip"
-                            data-testid={`tables-quick-seat-${size}`}
-                            state={pendingId === selected.id ? 'processing' : 'ready'}
-                            onClick={() => void handleQuickSeatWalkin(selected, size)}
-                          >
-                            {size}p
-                          </Button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
+                    <QuickSeatSelector pending={pendingId === selected.id} onSeat={(size) => void handleQuickSeatWalkin(selected, size)} />
+
                   {activeBill && printBillEnabled !== false && (
                     <Button
                       variant="ghost"
