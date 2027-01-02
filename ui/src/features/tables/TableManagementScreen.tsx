@@ -14,7 +14,7 @@ import { TableDetailSummary } from './TableDetailSummary';
 import { TabConflictWarning } from './TabConflictWarning';
 import { DeleteTableConfirmation } from './DeleteTableConfirmation';
 import { TableActionError } from './TableActionError';
-import { TableArrangeInspector } from './TableArrangeInspector';
+import { SelectedTableArrangeInspector } from './SelectedTableArrangeInspector';
 import { TableLoadError } from './TableLoadError';
 import { FloorplanTableCard } from './FloorplanTableCard';
 import { TableDetailActions } from './TableDetailActions';
@@ -2016,11 +2016,14 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           />;
         })}
 
-        {arrangeMode && arrangeSelectedTableId && (() => {
-          const arrangeTable = tables.find((t) => t.id === arrangeSelectedTableId);
-          if (!arrangeTable) return null;
-          return <TableArrangeInspector table={arrangeTable} l10n={l10n} onShapeChange={(shape) => void handleUpdateArrangeShape(shape)} onSizeAdjust={(deltaW, deltaH) => void handleAdjustArrangeSize(deltaW, deltaH)} />;
-        })()}
+        <SelectedTableArrangeInspector
+          enabled={arrangeMode}
+          selectedTableId={arrangeSelectedTableId}
+          tables={tables}
+          l10n={l10n}
+          onShapeChange={(shape) => void handleUpdateArrangeShape(shape)}
+          onSizeAdjust={(deltaWidth, deltaHeight) => void handleAdjustArrangeSize(deltaWidth, deltaHeight)}
+        />
       </div>
 
       {selected && (() => {
