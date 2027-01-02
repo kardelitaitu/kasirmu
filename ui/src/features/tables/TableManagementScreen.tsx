@@ -19,7 +19,7 @@ import { aggregateTables } from './tableAggregation';
 import { tablesForSection } from './tableVisibility';
 import { activeTables } from './tablePoolSelection';
 import { findTableById } from './tableLookup';
-import { findTableBill, findTableReservation, tableBillLabel, tableCustomerName } from './tableBillLookup';
+import { findTableBill, tableBillLabel, tableCustomerName } from './tableBillLookup';
 import {
   appendTable,
   removeTableById,
@@ -53,6 +53,7 @@ import {
   sizeForTableShape,
 } from './tableGeometry';
 import { useTableFeatureSettings } from './useTableFeatureSettings';
+import { useTableBillLookup } from './useTableBillLookup';
 import { createReservationModalState, normalizeReservationModalState, type TableModalState, type TableReservationModalState } from './tableModalState';
 import { useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -87,7 +88,6 @@ import './TableManagementScreen.css';
 export type { TableModalState, TableReservationModalState } from './tableModalState';
 
 export type { ReservationDetails } from './tableReservationDetails';
-import type { ReservationDetails } from './tableReservationDetails';
 
 export interface TableManagementScreenProps {
   /** Optional callback when a table is selected for assigning to the active cart / order. */
@@ -218,19 +218,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const detailRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
 
-  // Match table with active open bill/tab
-  const getTableBill = useCallback(
-    (tableName: string): HeldCartRow | undefined => {
-      return findTableBill(openBills, tableName);
-    },
-    [openBills],
-  );
-
-  // Match table with active reservation details
-  const getTableReservation = useCallback(
-    (tableName: string): ReservationDetails | null => findTableReservation(openBills, tableName),
-    [openBills],
-  );
+  const { getTableBill, getTableReservation } = useTableBillLookup(openBills);
 
   const selectedReservation = useSelectedReservationDetails(
     selected,
