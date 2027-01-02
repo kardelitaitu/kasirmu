@@ -314,6 +314,24 @@ impl Settings {
         Self::set(conn, key, &value.to_string())
     }
 
+    /// Read a closed-set string setting, refusing malformed stored values.
+    fn get_choice(
+        conn: &Connection,
+        key: &'static str,
+        default: &'static str,
+        allowed: &[&str],
+    ) -> Result<String, PlatformError> {
+        let value = Self::get(conn, key)?.unwrap_or_else(|| default.into());
+        if allowed.contains(&value.as_str()) {
+            Ok(value)
+        } else {
+            Err(PlatformError::Validation {
+                field: key,
+                message: format!("must be one of {}; got {value:?}", allowed.join(", ")),
+            })
+        }
+    }
+
     /// Store a closed-set string setting after validating the requested value.
     /// Validation runs before any write, preserving the previous value on error.
     fn set_choice(
@@ -946,7 +964,7 @@ impl Settings {
 
     /// Get the currency display format: `"symbol"` or `"code"`.
     pub fn get_currency_format(conn: &Connection) -> Result<String, PlatformError> {
-        Ok(Self::get(conn, keys::CURRENCY_FORMAT)?.unwrap_or_else(|| "symbol".into()))
+        Self::get_choice(conn, keys::CURRENCY_FORMAT, "symbol", &["symbol", "code"])
     }
 
     /// Set the currency display format.
@@ -956,7 +974,12 @@ impl Settings {
 
     /// Get the currency symbol position: `"prefix"` or `"suffix"`.
     pub fn get_currency_symbol_position(conn: &Connection) -> Result<String, PlatformError> {
-        Ok(Self::get(conn, keys::CURRENCY_SYMBOL_POSITION)?.unwrap_or_else(|| "prefix".into()))
+        Self::get_choice(
+            conn,
+            keys::CURRENCY_SYMBOL_POSITION,
+            "prefix",
+            &["prefix", "suffix"],
+        )
     }
 
     /// Set the currency symbol position.
@@ -971,7 +994,12 @@ impl Settings {
 
     /// Get the decimal separator: `"dot"` or `"comma"`.
     pub fn get_currency_decimal_separator(conn: &Connection) -> Result<String, PlatformError> {
-        Ok(Self::get(conn, keys::CURRENCY_DECIMAL_SEPARATOR)?.unwrap_or_else(|| "dot".into()))
+        Self::get_choice(
+            conn,
+            keys::CURRENCY_DECIMAL_SEPARATOR,
+            "dot",
+            &["dot", "comma", "none"],
+        )
     }
 
     /// Set the decimal separator.
@@ -989,7 +1017,12 @@ impl Settings {
 
     /// Get the thousands separator: `"comma"`, `"dot"`, `"space"`, or `"none"`.
     pub fn get_currency_thousands_separator(conn: &Connection) -> Result<String, PlatformError> {
-        Ok(Self::get(conn, keys::CURRENCY_THOUSANDS_SEPARATOR)?.unwrap_or_else(|| "comma".into()))
+        Self::get_choice(
+            conn,
+            keys::CURRENCY_THOUSANDS_SEPARATOR,
+            "comma",
+            &["comma", "dot", "space", "none"],
+        )
     }
 
     /// Set the thousands separator.

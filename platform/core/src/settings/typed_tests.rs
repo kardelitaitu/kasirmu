@@ -1031,6 +1031,35 @@ fn pc2_typed_stored_weak_lan_passphrase_still_reads_back() {
 }
 
 #[test]
+fn typed_currency_choice_readers_refuse_malformed_persisted_values() {
+    let cases: [(&str, fn(&Connection) -> Result<String, PlatformError>); 4] = [
+        (keys::CURRENCY_FORMAT, Settings::get_currency_format),
+        (
+            keys::CURRENCY_SYMBOL_POSITION,
+            Settings::get_currency_symbol_position,
+        ),
+        (
+            keys::CURRENCY_DECIMAL_SEPARATOR,
+            Settings::get_currency_decimal_separator,
+        ),
+        (
+            keys::CURRENCY_THOUSANDS_SEPARATOR,
+            Settings::get_currency_thousands_separator,
+        ),
+    ];
+
+    for (key, get) in cases {
+        let conn = fresh();
+        seed(&conn, key, "bogus");
+        let result = get(&conn);
+        assert!(
+            matches!(result, Err(PlatformError::Validation { field, .. }) if field == key),
+            "{key}: malformed persisted choice must be refused, got {result:?}"
+        );
+    }
+}
+
+#[test]
 fn blank_secret_getters_read_absent_padded_preserved() {
     // Twin of the blank-credential doors (bridge sync, SMTP, local API
     // secret): a whitespace-only stored secret is no credential. The
