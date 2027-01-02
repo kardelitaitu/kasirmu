@@ -2241,3 +2241,79 @@ fn numeric_affinity_id_never_resolves_or_plants_a_balance() {
         .unwrap();
     assert_eq!(count, 2, "no numeric variant may plant a row");
 }
+
+/// Creating over a live row must not plant a duplicate identity when
+/// the rebuilt/restored table lost its primary key: the erased-id
+/// check passes a live row, so the insert used to succeed and plant a
+/// second balance-bearing row under one id — after which the read
+/// door refuses the identity as ambiguous, so the caller was told
+/// the create succeeded for a customer no door can then resolve, and
+/// whichever balance a first-row reader picks may be the impostor's.
+/// The primary key is the usual reporter of a live duplicate, so the
+/// refusal keeps that storage-conflict classification; a fresh id on
+/// the same rebuilt schema still plants.
+#[test]
+fn create_over_live_row_never_plants_duplicate_identity() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE customers;
+         CREATE TABLE customers (
+             id TEXT, name TEXT NOT NULL,
+             email TEXT, phone TEXT,
+             loyalty_points INTEGER NOT NULL DEFAULT 0,
+             total_spent_minor INTEGER NOT NULL DEFAULT 0,
+             currency TEXT NOT NULL DEFAULT 'USD',
+             notes TEXT NOT NULL DEFAULT '',
+             created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+             erased_at TEXT
+         );
+         INSERT INTO customers
+             (id, name, loyalty_points, total_spent_minor, currency,
+              created_at, updated_at, erased_at)
+         VALUES
+             ('cust-live', 'Sari', 900, 12345, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL),
+             ('cust-dup', 'Bima', 500, 777, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL),
+             ('cust-dup', 'Bima', 0, 0, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL);",
+    )
+    .unwrap();
+    let repo = CrmRepository::new(&conn);
+
+    for (id, expected_rows) in [("cust-live", 1), ("cust-dup", 2)] {
+        let mut impostor = make_customer(id, "Impostor");
+        impostor.loyalty_points = 999_999;
+        impostor.total_spent_minor = 999_999;
+        let tx = conn.unchecked_transaction().unwrap();
+        let err = repo.create_customer_tx(&tx, &impostor).unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                CrmError::Namespace(kasirmu_core::db::namespaced::NamespaceError::Db(message))
+                    if message.contains("UNIQUE")
+            ),
+            "{id}: a live duplicate must refuse as a storage conflict, got {err:?}"
+        );
+        drop(tx);
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM customers WHERE id = ?1",
+                rusqlite::params![id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, expected_rows, "{id}: refused create plants no row");
+    }
+    let original = repo.get_customer("cust-live").unwrap().unwrap();
+    assert_eq!(original.name, "Sari");
+    assert_eq!(original.loyalty_points, 900);
+    assert_eq!(original.total_spent_minor, 12345);
+
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &make_customer("cust-new", "Dewi"))
+        .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(repo.get_customer("cust-new").unwrap().unwrap().name, "Dewi");
+}
