@@ -301,7 +301,7 @@ fn typed_credit_reminder_setter_refuses_negative_and_keeps_prior_value() {
     assert_eq!(Settings::get_credit_reminder_interval(&conn).unwrap(), 0);
 }
 
-// ── Booleans: only the exact string "1" is true ─────────────────────
+// ── Booleans: exact wire tokens, malformed persisted values refuse ───
 
 const BOOLS: [(&str, BoolGetter, BoolSetter, bool); 8] = [
     (
@@ -365,24 +365,8 @@ fn pc2_typed_booleans_only_exact_one_is_true() {
         );
         seed(&conn, key, "1");
         assert!(get(&conn).unwrap(), "{key}: exact \"1\" is true");
-        // No truthy parsing, no trimming: every other stored value is
-        // false, including the ones a hand-edited row plausibly holds.
-        // `pg_sync.require_tls` is the exception: garbage there errors
-        // (pinned separately below), so only "0" joins this loop for it.
-        let others: &[&str] = if key == keys::PG_SYNC_REQUIRE_TLS {
-            &["0"]
-        } else {
-            &[
-                "0", "true", "TRUE", "yes", " 1", "1 ", "01", "", "2", "garbage",
-            ]
-        };
-        for other in others {
-            seed(&conn, key, other);
-            assert!(
-                !get(&conn).unwrap(),
-                "{key}: stored {other:?} must read as false"
-            );
-        }
+        seed(&conn, key, "0");
+        assert!(!get(&conn).unwrap(), "{key}: exact \"0\" is false");
     }
 }
 
@@ -427,12 +411,16 @@ fn pc2_typed_pg_sync_require_tls_garbage_refuses() {
             "stored {garbage:?} must refuse, not drop the TLS requirement"
         );
     }
-    // The receipt tax line is the mirror asymmetry: absent means ON,
-    // but a garbage row turns it OFF.
-    let conn = fresh();
-    assert!(Settings::get_receipt_show_tax(&conn).unwrap());
-    seed(&conn, keys::RECEIPT_SHOW_TAX, "garbage");
-    assert!(!Settings::get_receipt_show_tax(&conn).unwrap());
+    // Every closed boolean rejects persisted values outside its two wire tokens.
+    // In particular, malformed receipt tax data must not silently suppress tax.
+    for (key, get, _set, _) in BOOLS {
+        let conn = fresh();
+        seed(&conn, key, "garbage");
+        assert!(
+            get(&conn).is_err(),
+            "{key}: malformed stored boolean must refuse, not silently become false"
+        );
+    }
 }
 
 // ── Redis TTL: parse failure is an error, classified by value ───────

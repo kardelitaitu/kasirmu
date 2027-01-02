@@ -205,10 +205,7 @@ impl Settings {
 
     /// Whether to show the currency symbol prefix on receipt amounts.
     pub fn get_receipt_show_currency(conn: &Connection) -> Result<bool, PlatformError> {
-        Ok(Self::get(conn, keys::RECEIPT_SHOW_CURRENCY)?
-            .as_deref()
-            .unwrap_or("0")
-            == "1")
+        Self::get_bool(conn, keys::RECEIPT_SHOW_CURRENCY, false)
     }
 
     /// Set whether to show the currency symbol prefix.
@@ -245,10 +242,7 @@ impl Settings {
 
     /// Whether to show the tax line on receipts.
     pub fn get_receipt_show_tax(conn: &Connection) -> Result<bool, PlatformError> {
-        Ok(Self::get(conn, keys::RECEIPT_SHOW_TAX)?
-            .as_deref()
-            .unwrap_or("1")
-            == "1")
+        Self::get_bool(conn, keys::RECEIPT_SHOW_TAX, true)
     }
 
     /// Set whether to show the tax line.
@@ -288,10 +282,7 @@ impl Settings {
 
     /// Whether to show the table number on cart and receipts.
     pub fn get_receipt_show_table_number(conn: &Connection) -> Result<bool, PlatformError> {
-        Ok(Self::get(conn, keys::RECEIPT_SHOW_TABLE_NUMBER)?
-            .as_deref()
-            .unwrap_or("0")
-            == "1")
+        Self::get_bool(conn, keys::RECEIPT_SHOW_TABLE_NUMBER, false)
     }
 
     /// Set whether to show the table number.
@@ -322,6 +313,24 @@ impl Settings {
             });
         }
         Self::set(conn, key, &value.to_string())
+    }
+
+    /// Read a stored boolean token, preserving the absent-row default.
+    /// Any present value other than `"0"` or `"1"` is refused.
+    fn get_bool(
+        conn: &Connection,
+        key: &'static str,
+        default: bool,
+    ) -> Result<bool, PlatformError> {
+        match Self::get(conn, key)?.as_deref() {
+            None => Ok(default),
+            Some("0") => Ok(false),
+            Some("1") => Ok(true),
+            Some(value) => Err(PlatformError::Validation {
+                field: key,
+                message: format!("must be \"0\" or \"1\"; got {value:?}"),
+            }),
+        }
     }
 
     /// Read a closed-set string setting, refusing malformed stored values.
@@ -530,7 +539,7 @@ impl Settings {
 
     /// Check if credit payment is enabled.
     pub fn is_credit_enabled(conn: &Connection) -> Result<bool, PlatformError> {
-        Ok(Self::get(conn, keys::CREDIT_ENABLED)?.as_deref() == Some("1"))
+        Self::get_bool(conn, keys::CREDIT_ENABLED, false)
     }
 
     /// Enable or disable credit payment.
@@ -684,7 +693,7 @@ impl Settings {
 
     /// Check if sync is enabled.
     pub fn is_sync_enabled(conn: &Connection) -> Result<bool, PlatformError> {
-        Ok(Self::get(conn, keys::SYNC_ENABLED)?.as_deref() == Some("1"))
+        Self::get_bool(conn, keys::SYNC_ENABLED, false)
     }
 
     /// Enable or disable sync.
@@ -696,7 +705,7 @@ impl Settings {
 
     /// Check if PostgreSQL sync is enabled.
     pub fn is_pg_sync_enabled(conn: &Connection) -> Result<bool, PlatformError> {
-        Ok(Self::get(conn, keys::PG_SYNC_ENABLED)?.as_deref() == Some("1"))
+        Self::get_bool(conn, keys::PG_SYNC_ENABLED, false)
     }
 
     /// Enable or disable PostgreSQL sync.
@@ -783,13 +792,7 @@ impl Settings {
     /// refuse the PG cycle (the daemon propagates this error) instead
     /// of silently dropping TLS.
     pub fn get_pg_sync_require_tls(conn: &Connection) -> Result<bool, PlatformError> {
-        match Self::get(conn, keys::PG_SYNC_REQUIRE_TLS)?.as_deref() {
-            None | Some("0") => Ok(false),
-            Some("1") => Ok(true),
-            Some(other) => Err(PlatformError::Internal(format!(
-                "invalid pg_sync.require_tls value {other:?}: expected \"1\" or \"0\""
-            ))),
-        }
+        Self::get_bool(conn, keys::PG_SYNC_REQUIRE_TLS, false)
     }
 
     /// Set whether PG sync must connect over TLS.
@@ -903,7 +906,7 @@ impl Settings {
 
     /// Check if exchange rate auto-sync is enabled.
     pub fn is_rate_sync_enabled(conn: &Connection) -> Result<bool, PlatformError> {
-        Ok(Self::get(conn, keys::RATE_SYNC_ENABLED)?.as_deref() == Some("1"))
+        Self::get_bool(conn, keys::RATE_SYNC_ENABLED, false)
     }
 
     /// Enable or disable exchange rate auto-sync.
