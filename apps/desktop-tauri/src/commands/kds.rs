@@ -175,8 +175,13 @@ fn kds_status_event(
 /// ingest does. So does every other shape peer ingest refuses
 /// whole -- no lines (a failed line read reached here as an empty
 /// vec), impossible quantities, one line id or position carried
-/// twice, a negative position, a non-positive display number, or
-/// an unbelievable line stamp -- because publishing such a frame
+/// twice, a negative position, a non-positive display number, an
+/// unbelievable line stamp, a whitespace-only/padded/ASCII-
+/// lowercase `ticket_prefix` (stamped trimmed/ASCII-uppercased,
+/// blank as the empty sentinel), or a blank `table_number`
+/// (copied from the bound tables row, or `None` for takeaway;
+/// padded names publish verbatim, as table doors store them
+/// untrimmed) -- because publishing such a frame
 /// reported success here while the ticket never landed there.
 /// Believable line stamps publish in the canonical spelling peer
 /// ingest stores, like the trimmed identities above.
@@ -186,7 +191,15 @@ fn kds_placed_event(
     mut items: Vec<kasirmu_core::KdsLineItem>,
     occurred_at: String,
 ) -> Option<KdsSyncEvent> {
-    if items.is_empty() || order.display_number.is_some_and(|n| n < 1) {
+    if items.is_empty()
+        || order.display_number.is_some_and(|n| n < 1)
+        || order.ticket_prefix.trim() != order.ticket_prefix
+        || order.ticket_prefix.to_ascii_uppercase() != order.ticket_prefix
+        || order
+            .table_number
+            .as_deref()
+            .is_some_and(|table| table.trim().is_empty())
+    {
         return None;
     }
     let kds_order_id = carried_identity(&order.id)?;

@@ -1624,6 +1624,48 @@ fn implausible_placed_shape_publishes_no_frame() {
     );
 }
 
+/// Peer ingest refuses a placed ticket whole for a whitespace-only,
+/// padded, or ASCII-lowercase `ticket_prefix` (producer stamps it
+/// trimmed/ASCII-uppercased, blank as the empty sentinel) or a blank
+/// `table_number` (copied from the bound tables row, or `None` for
+/// takeaway), so the publisher must not emit such a frame and report
+/// success while the ticket never lands. Producer-mintable shapes
+/// still publish verbatim: empty/internal-space/non-ASCII-lowercase
+/// prefixes, and absent or padded table names (table doors store
+/// names untrimmed).
+#[test]
+fn unbelievable_placed_prefix_or_table_publishes_no_frame() {
+    let at = "2027-01-01T01:16:00Z".to_string();
+    for prefix in ["   ", " KDS-A", "KDS-A ", "kds-a", "Kds-A"] {
+        let mut order = carried_order("pending");
+        order.ticket_prefix = prefix.into();
+        assert!(
+            kds_placed_event(&order, Some(vec![]), vec![carried_line()], at.clone()).is_none(),
+            "ticket_prefix {prefix:?} must publish no placed frame"
+        );
+    }
+    for table in ["", "   "] {
+        let mut order = carried_order("pending");
+        order.table_number = Some(table.into());
+        assert!(
+            kds_placed_event(&order, Some(vec![]), vec![carried_line()], at.clone()).is_none(),
+            "table_number {table:?} must publish no placed frame"
+        );
+    }
+    for prefix in ["", "KDS-A", "KDS A", "KDS-\u{e9}"] {
+        let mut order = carried_order("pending");
+        order.ticket_prefix = prefix.into();
+        order.table_number = Some(" T5 ".into());
+        match kds_placed_event(&order, Some(vec![]), vec![carried_line()], at.clone()) {
+            Some(KdsSyncEvent::OrderPlaced(e)) => {
+                assert_eq!(e.ticket_prefix, prefix);
+                assert_eq!(e.table_number.as_deref(), Some(" T5 "));
+            }
+            other => panic!("producer-mintable prefix {prefix:?} still publishes: {other:?}"),
+        }
+    }
+}
+
 /// Empty `stations` is the broadcast spelling peers honour, so a
 /// FAILED station read must never reach a frame as `vec![]`: that
 /// widened a routed ticket to every station. Dropping the
