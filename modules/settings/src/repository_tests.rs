@@ -2655,3 +2655,66 @@ fn set_refuses_audit_owned_security_state_but_get_still_reads_it() {
         Some("ordinary")
     );
 }
+
+/// Feature-flag rows (`feature.<kebab-name>` = "1") must refuse on
+/// the mirror write door: the dedicated feature doors gate toggles
+/// behind `settings:edit`, run disable safety guards (orphaned KDS
+/// tickets, unreconciled shifts), cascade dependencies on enable,
+/// and drive kernel module lifecycle — none of which this
+/// unpermissioned mirror does. No canonical predicate the mirror
+/// asks names the family (not credentials, not manager-owned, not
+/// device identity, not peer hazards), so one write here could
+/// disable tax-engine/card-payment/inventory mid-shift or enable
+/// a feature without its dependencies, and the stored registry is
+/// loaded verbatim at startup with no dependency validation.
+/// Folded prefix, seeded rows survive, reads stay open (flags are
+/// not credentials), and merely similar ordinary keys write.
+#[test]
+fn set_refuses_feature_flag_rows_but_get_still_reads_them() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    let seeded = [
+        ("feature.tax-engine", "1"),
+        ("feature.card-payment", "1"),
+        ("feature.table-management", "1"),
+    ];
+    for (key, value) in seeded {
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+            rusqlite::params![key, value],
+        )
+        .unwrap();
+    }
+
+    for (key, _) in seeded {
+        for spelling in [key.to_owned(), key.to_ascii_uppercase()] {
+            for value in ["0", "1"] {
+                let err = repo
+                    .set(&spelling, value)
+                    .expect_err("feature-flag rows must refuse on the mirror write door");
+                assert!(
+                    matches!(err, SettingsError::Validation { field: "key", .. }),
+                    "expected key-field validation refusal for {spelling}, got {err:?}"
+                );
+            }
+        }
+    }
+
+    for (key, value) in seeded {
+        assert_eq!(
+            repo.get(key).unwrap().as_deref(),
+            Some(value),
+            "the seeded {key} row survives every refused overwrite"
+        );
+    }
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 3, "no variant row may land through the mirror");
+
+    repo.set("features.tax-engine", "ordinary").unwrap();
+    assert_eq!(
+        repo.get("features.tax-engine").unwrap().as_deref(),
+        Some("ordinary")
+    );
+}
