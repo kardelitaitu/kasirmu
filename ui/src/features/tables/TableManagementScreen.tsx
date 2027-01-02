@@ -8,6 +8,7 @@ import { FloorplanState } from './FloorplanState';
 import { TableScreenHeader } from './TableScreenHeader';
 import { SectionManager } from './SectionManager';
 import { TableEditorModal } from './TableEditorModal';
+import { MoveTableModal } from './MoveTableModal';
 import { useSectionListState } from './useSectionListState';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -2618,109 +2619,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         <TableEditorModal tableModal={tableModal} sections={sections} tableModalSaving={tableModalSaving} tableModalError={tableModalError} l10n={l10n} onClose={() => setTableModal(null)} onSubmit={handleSaveTableModal} onChange={setTableModal} />
       )}
 
-      {moveTableModal && (
-        <div
-          className="tables-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="tables-move-modal-title"
-        >
-          <div className="tables-modal-dialog">
-            <div className="tables-modal-header">
-              <h2 id="tables-move-modal-title">
-                <Localized id="tables-move-table-title" vars={{ from: moveTableModal.name }}>
-                  <span>Move Table {moveTableModal.name}</span>
-                </Localized>
-              </h2>
-              <button
-                type="button"
-                className="tables-modal-close-btn"
-                onClick={() => setMoveTableModal(null)}
-                aria-label={requiredLocalized(l10n, 'close')}
-              >
-                ✕
-              </button>
-            </div>
-            <div className="tables-modal-form">
-              {(() => {
-                const availableTables = activeTableList.filter(
-                  (t) => t.id !== moveTableModal.id && t.status === 'available',
-                );
-                if (availableTables.length === 0) {
-                  return (
-                    <>
-                      <p className="tables-empty-desc">
-                        <Localized id="tables-move-table-no-available">
-                          <span>No available tables to move to.</span>
-                        </Localized>
-                      </p>
-                      <div className="tables-modal-footer">
-                        <Button
-                          variant="ghost"
-                          type="button"
-                          onClick={() => setMoveTableModal(null)}
-                        >
-                          <Localized id="close">
-                            <span>Close</span>
-                          </Localized>
-                        </Button>
-                      </div>
-                    </>
-                  );
-                }
-                return (
-                  <>
-                    <div className="tables-modal-field">
-                      <label htmlFor="tables-move-dest-select">
-                        <Localized id="tables-move-table-select-prompt">
-                          <span>Select an available destination table:</span>
-                        </Localized>
-                        <select
-                          id="tables-move-dest-select"
-                          value={selectedDestTableId}
-                          onChange={(e) => setSelectedDestTableId(e.target.value)}
-                        >
-                          {availableTables.map((t) => (
-                            <option key={t.id} value={t.id}>
-                              {t.name} ({t.capacity} seats{t.section ? ` · ${t.section}` : ''})
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    </div>
-                    <div className="tables-modal-footer">
-                      <Button
-                        variant="primary"
-                        type="button"
-                        state={movingTable ? 'processing' : 'ready'}
-                        disabled={!selectedDestTableId || movingTable}
-                        onClick={() => void handleConfirmMoveTable()}
-                        data-testid="tables-move-confirm-btn"
-                      >
-                        <Localized
-                          id="tables-move-table-confirm"
-                          vars={{ to: activeTableList.find((t) => t.id === selectedDestTableId)?.name ?? '' }}
-                        >
-                          <span>Move</span>
-                        </Localized>
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        type="button"
-                        onClick={() => setMoveTableModal(null)}
-                      >
-                        <Localized id="cancel">
-                          <span>Cancel</span>
-                        </Localized>
-                      </Button>
-                    </div>
-                  </>
-                );
-              })()}
-            </div>
-          </div>
-        </div>
-      )}
+      {moveTableModal && <MoveTableModal source={moveTableModal} tables={activeTableList} selectedId={selectedDestTableId} moving={movingTable} l10n={l10n} onSelect={setSelectedDestTableId} onConfirm={() => void handleConfirmMoveTable()} onClose={() => setMoveTableModal(null)} />}
+
 
       {mergeTableModal && (
         <div
