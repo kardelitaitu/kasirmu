@@ -137,7 +137,7 @@ pub(crate) async fn webhook_daemon_tick<S: Sender + 'static>(
 /// skipped. Detached like every shell daemon — there is no
 /// clean-shutdown hook to join it on; a send interrupted by
 /// process exit is reclaimed by its lease on next boot.
-/// Ports of the two loopback servers while they are RUNNING.
+/// Ports of the loopback and LAN servers while they are RUNNING.
 ///
 /// They join the configured own-ports refusal set: a handle bound to a
 /// port the persisted setting does not name (port 0 or a restart race
@@ -145,14 +145,20 @@ pub(crate) async fn webhook_daemon_tick<S: Sender + 'static>(
 /// refused as a self-loop. Split from the spawn so the projection can
 /// be driven without a real listener.
 async fn webhook_running_ports(state: &AppState) -> Vec<u16> {
-    let mut ports = Vec::new();
-    if let Some(handle) = state.local_api.lock().await.as_ref() {
-        ports.push(handle.port);
-    }
-    if let Some(handle) = state.local_api_lan.lock().await.as_ref() {
-        ports.push(handle.port);
-    }
-    ports
+    let loopback = state.local_api.lock().await.as_ref().map(|h| h.port);
+    let lan = state.local_api_lan.lock().await.as_ref().map(|h| h.port);
+    running_own_ports(loopback, lan)
+}
+
+/// Project the two running handles' bound ports into the refusal
+/// set, loopback first. The surfaces toggle independently
+/// (ADR-88 D2), so a LAN-only till still contributes its LAN port;
+/// split from the handle reads because a `LanApiHandle` cannot be
+/// fabricated in a test (private fields, real bind + identity),
+/// which left the LAN arm unpinned. Duplicates are kept here and
+/// deduped by [`merge_own_ports`] where the set is assembled.
+fn running_own_ports(loopback: Option<u16>, lan: Option<u16>) -> Vec<u16> {
+    [loopback, lan].into_iter().flatten().collect()
 }
 
 fn spawn_webhook_daemon<R: tauri::Runtime>(app: &tauri::App<R>) {

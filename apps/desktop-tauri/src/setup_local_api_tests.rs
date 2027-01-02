@@ -403,6 +403,29 @@ async fn a_running_loopback_server_contributes_its_bound_port() {
     );
 }
 
+#[test]
+fn a_running_lan_server_contributes_its_bound_port() {
+    // ADR-88 D2: the surfaces toggle independently, so a LAN-only
+    // till (loopback off) must still refuse webhooks aimed at its
+    // own LAN listener. Dropping the LAN arm would let a
+    // private-class endpoint deliver into the register itself;
+    // no earlier test held a LAN handle, so that arm was unpinned.
+    assert_eq!(running_own_ports(None, Some(3101)), vec![3101]);
+    assert_eq!(running_own_ports(Some(3099), None), vec![3099]);
+    assert_eq!(
+        running_own_ports(Some(3099), Some(3101)),
+        vec![3099, 3101],
+        "both running surfaces contribute, loopback first"
+    );
+    assert!(running_own_ports(None, None).is_empty());
+    // Both handles can share a port number on different bind
+    // addresses; the assembled refusal set carries it once.
+    assert_eq!(
+        merge_own_ports(running_own_ports(Some(3100), Some(3100))),
+        vec![3100]
+    );
+}
+
 // ── Boot intents and the auto-start surfaces ──
 
 fn state_with(settings: &[(&str, &str)]) -> AppState {
