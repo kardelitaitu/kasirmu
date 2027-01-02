@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { requiredLocalized } from '@/components';
 import { Button } from '@/components/Button';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Localized, useLocalization } from '@fluent/react';
-import { getReservationDetails } from './tableReservationDetails';
+import { getReservationDetails, mergeReservationDetailsFromCartData } from './tableReservationDetails';
 import { parseHeldCartRecord } from './parseHeldCartRecord';
 import { getTableStatusLabel } from './resolveTableStatusLabel';
 import { getJoinedTableLabel } from './tableJoinedLabel';
@@ -1603,22 +1603,6 @@ function DetailBillActions(props: DetailBillActionsProps) {
   );
 }
 
-/** Reservation details from the held cart's record, falling back field by
- *  field to what the bill label already named. */
-// skipcq: JS-0067 -- ES module scope, not the global scope
-function mergeReservationDetails(
-  data: { customerName?: string; phone?: string; partySize?: number; reservationTime?: string; notes?: string },
-  initial: ReservationDetails | null,
-): ReservationDetails {
-  return {
-    guestName: data.customerName || initial?.guestName || 'Guest',
-    phone: data.phone || initial?.phone,
-    partySize: typeof data.partySize === 'number' ? data.partySize : initial?.partySize,
-    time: data.reservationTime || initial?.time,
-    notes: data.notes || initial?.notes,
-  };
-}
-
 interface TableStatusTagProps {
   t: Table;
   bill: HeldCartRow | undefined;
@@ -2574,11 +2558,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       resPromise
         .then((full) => {
           if (cancelled || !full || !full.cart_data) return;
-          try {
-            setSelectedReservation(mergeReservationDetails(JSON.parse(full.cart_data), initial));
-          } catch {
-            // keep initial
-          }
+          setSelectedReservation(mergeReservationDetailsFromCartData(full.cart_data, initial));
         })
         .catch(() => {
           // keep initial
@@ -2928,18 +2908,24 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const visibleTables = visibleTablesOf(tables, section);
   const showEmpty = !loading && !error && visibleTables.length === 0;
   const activeTableList = tablePool.length > 0 ? tablePool : tables;
-  const allTotal = activeTableList.length;
-  const allOccupied = activeTableList.filter((t) => t.status === 'occupied').length;
-
+  const { allTotal, allOccupied, sectionCounts } = useMemo(() => {
+    let occupied = 0;
+    const countsBySection = new Map<string, { total: number; occupied: number }>();
+    for (const table of activeTableList) {
+      const key = table.section || 'Main';
+      const counts = countsBySection.get(key) ?? { total: 0, occupied: 0 };
+      counts.total += 1;
+      if (table.status === 'occupied') {
+        occupied += 1;
+        counts.occupied += 1;
+      }
+      countsBySection.set(key, counts);
+    }
+    return { allTotal: activeTableList.length, allOccupied: occupied, sectionCounts: countsBySection };
+  }, [activeTableList]);
   const getSectionCounts = useCallback(
-    (secName: string) => {
-      const inSection = activeTableList.filter((t) => (t.section || 'Main') === secName);
-      return {
-        total: inSection.length,
-        occupied: inSection.filter((t) => t.status === 'occupied').length,
-      };
-    },
-    [activeTableList],
+    (secName: string) => sectionCounts.get(secName) ?? { total: 0, occupied: 0 },
+    [sectionCounts],
   );
 
   const handlePrintBillForTable = useCallback(async (t: Table) => {
