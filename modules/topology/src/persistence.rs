@@ -43,9 +43,39 @@ pub fn topology_runtime_setting_key(topology_key: &str) -> Result<String, Topolo
 pub use foundation::topology_envelope::compile_topology_runtime_plan;
 
 /// Resolve the settings key for one branch topology; pure body in
-/// `foundation::topology_envelope`.
+/// `foundation::topology_envelope`, plus the reserved-segment refusal
+/// below.
 pub fn topology_setting_key(branch_id: Option<&str>) -> Result<String, TopologyError> {
-    foundation::topology_envelope::topology_setting_key(branch_id).map_err(Into::into)
+    let key = foundation::topology_envelope::topology_setting_key(branch_id)
+        .map_err(TopologyError::from)?;
+    refuse_recovery_journal_key(&key)?;
+    Ok(key)
+}
+
+/// Refuse the Apply recovery journal's settings key as a diagram key.
+///
+/// The journal lives at `oz-pos/topology/apply-recovery`, exactly the
+/// key a branch named `apply-recovery` derives, so the two logical
+/// records would share one settings row: persisting the journal
+/// overwrites that branch's diagram, and a save carrying a request
+/// ledger clears the recovery key inside its transaction, deleting
+/// the envelope it just wrote and leaving the revision row to wedge
+/// the next save's re-minted revision 1. No deployment can be using
+/// the reserved segment successfully today, so refusing it converts
+/// silent corruption into an explicit caller-named refusal. The
+/// comparison is on the derived key, not the branch spelling, so the
+/// guard follows the constants if either key ever moves. The diagram
+/// write doors (`save_topology_json_at_key_with_registries`,
+/// `restore_topology_setting`) run the same check on their direct
+/// `setting_key`, which a caller could otherwise hand the journal
+/// key without deriving it here.
+fn refuse_recovery_journal_key(setting_key: &str) -> Result<(), TopologyError> {
+    if setting_key == TOPOLOGY_APPLY_RECOVERY_KEY {
+        return Err(TopologyError::Invalid(
+            "topology branch id is reserved for the Apply recovery journal".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Validate a merchant-supplied template name and return its stored form;
@@ -257,6 +287,7 @@ pub fn save_topology_json_at_key_with_registries(
     ownership_registries: &[&Connection],
     revision_ctx: Option<&TopologyRevisionContext<'_>>,
 ) -> Result<u64, TopologyError> {
+    refuse_recovery_journal_key(setting_key)?;
     validate_semantic_ownership_in(ownership_registries, &nodes, &wires)?;
     // The legacy typed structs validate geometry and known serialized node
     // kinds. `branch-location` is a semantic alias, so normalize only the
@@ -401,6 +432,7 @@ pub fn restore_topology_setting(
     setting_key: &str,
     previous: Option<&str>,
 ) -> Result<(), TopologyError> {
+    refuse_recovery_journal_key(setting_key)?;
     let runtime_key = topology_runtime_setting_key(setting_key)?;
     let tx = conn.unchecked_transaction()?;
     match previous {
