@@ -42,7 +42,7 @@ import { SelectedTableArrangeInspector } from './SelectedTableArrangeInspector';
 import { TableLoadError } from './TableLoadError';
 import { FloorplanTableCard } from './FloorplanTableCard';
 import { TableDetailActions } from './TableDetailActions';
-import { combinedGuestCount, heldCartLines, parseHeldCartRecord, seatedCartRecord, walkInCartRecord } from './parseHeldCartRecord';
+import { combinedGuestCount, heldCartLines, parseHeldCartRecord, reservationSeatMetadata, seatedCartRecord, walkInCartRecord } from './parseHeldCartRecord';
 import { reservationCartData } from './tableReservationDetails';
 import { useSectionListState } from './useSectionListState';
 import { useSelectedReservationDetails } from './useSelectedReservationDetails';
@@ -993,15 +993,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
             return;
           }
           const resLines: unknown[] = heldCartLines(data);
-          let resPartySize: number | undefined;
-          let resGuestCount: string | undefined;
-          let resNotes: string | undefined;
-          let resPhone: string | undefined;
-          if (typeof data['partySize'] === 'number') resPartySize = data['partySize'];
-          if (typeof data['guestCount'] === 'string') resGuestCount = data['guestCount'];
-          else if (resPartySize) resGuestCount = String(resPartySize);
-          if (typeof data['notes'] === 'string') resNotes = data['notes'];
-          if (typeof data['phone'] === 'string') resPhone = data['phone'];
+          const { guestCount: resGuestCount, partySize: resPartySize, notes: resNotes, phone: resPhone } = reservationSeatMetadata(data);
           const customerName = reservationBill.customer_name || '';
           const seatedPayload = seatedCartRecord(resLines, customerName, table.name, {
             guestCount: resGuestCount,

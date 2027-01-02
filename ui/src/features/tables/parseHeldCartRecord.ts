@@ -22,6 +22,23 @@ export interface SeatedCartRecord {
   phone?: string;
 }
 
+export interface ReservationSeatMetadata {
+  guestCount?: string | undefined;
+  partySize?: number | undefined;
+  notes?: string | undefined;
+  phone?: string | undefined;
+}
+
+export function reservationSeatMetadata(record: HeldCartRecord): ReservationSeatMetadata {
+  const partySize = typeof record['partySize'] === 'number' ? record['partySize'] : undefined;
+  return {
+    partySize,
+    guestCount: typeof record['guestCount'] === 'string' ? record['guestCount'] : partySize ? String(partySize) : undefined,
+    notes: typeof record['notes'] === 'string' ? record['notes'] : undefined,
+    phone: typeof record['phone'] === 'string' ? record['phone'] : undefined,
+  };
+}
+
 export function walkInCartRecord(tableNumber: string, partySize: number): {
   lines: never[];
   customerName: string;
