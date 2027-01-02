@@ -2317,3 +2317,69 @@ fn create_over_live_row_never_plants_duplicate_identity() {
     tx.commit().unwrap();
     assert_eq!(repo.get_customer("cust-new").unwrap().unwrap().name, "Dewi");
 }
+
+/// The multiplicity verdict must not depend on scan order beyond the
+/// first two matching rows: `get_customer` read at most two rows, so
+/// two erased rows scanned ahead of a live third read absent — while
+/// the same live-plus-erased identity in any other order refuses, and
+/// the create door refuses the id as erased. A caller distinguishing
+/// absent (plantable) from erased (retired permanently) was told the
+/// wrong one by row order alone. Any erased row beside a live one
+/// retires the identity however many tombstones precede it; erased
+/// rows alone still read absent, and a single live row on the same
+/// rebuilt schema still resolves.
+#[test]
+fn get_customer_refuses_live_row_behind_two_erased_twins() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE customers;
+         CREATE TABLE customers (
+             id TEXT, name TEXT NOT NULL,
+             email TEXT, phone TEXT,
+             loyalty_points INTEGER NOT NULL DEFAULT 0,
+             total_spent_minor INTEGER NOT NULL DEFAULT 0,
+             currency TEXT NOT NULL DEFAULT 'USD',
+             notes TEXT NOT NULL DEFAULT '',
+             created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+             erased_at TEXT
+         );
+         INSERT INTO customers
+             (id, name, loyalty_points, total_spent_minor, currency,
+              created_at, updated_at, erased_at)
+         VALUES
+             ('cust-two-erased-first', 'Erased customer', 0, 0, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z',
+              '2025-06-01T00:00:00.000Z'),
+             ('cust-two-erased-first', 'Erased customer', 0, 0, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z',
+              '2025-06-02T00:00:00.000Z'),
+             ('cust-two-erased-first', 'Sari', 900, 12345, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL),
+             ('cust-erased-only', 'Erased customer', 0, 0, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z',
+              '2025-06-01T00:00:00.000Z'),
+             ('cust-erased-only', 'Erased customer', 0, 0, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z',
+              '2025-06-02T00:00:00.000Z'),
+             ('cust-erased-only', 'Erased customer', 0, 0, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z',
+              '2025-06-03T00:00:00.000Z'),
+             ('cust-single-live', 'Dewi', 700, 54321, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL);",
+    )
+    .unwrap();
+    let repo = CrmRepository::new(&conn);
+
+    let err = repo.get_customer("cust-two-erased-first").unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "id"),
+        "a live row behind two erased twins must refuse as erased, got {err:?}"
+    );
+    assert!(
+        repo.get_customer("cust-erased-only").unwrap().is_none(),
+        "erased rows alone still read absent"
+    );
+    let single = repo.get_customer("cust-single-live").unwrap().unwrap();
+    assert_eq!(single.loyalty_points, 700);
+}

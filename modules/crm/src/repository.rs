@@ -212,12 +212,13 @@ impl<'a> CrmRepository<'a> {
     /// row — balances included — for an id erasure retired
     /// permanently, whenever a rebuilt/restored table without the
     /// primary key held both rows. Any erased row beside a live one
-    /// retires the identity in either scan order; an erased row
-    /// alone still reads absent above. `LIMIT 2` still decides
-    /// every presentation: a single live row is returned only when
-    /// no second matching row exists at all, so no erased twin can
-    /// hide behind the limit, and two erased rows ahead of a live
-    /// third read absent rather than presenting its balance.
+    /// retires the identity in any scan order and however many
+    /// tombstones precede the live row; erased rows alone still
+    /// read absent above. The verdict counts every matching row in
+    /// the same statement that fetches the single live row it may
+    /// present, so no erased twin can hide behind a row limit and
+    /// the counts cannot drift from the fetched row between
+    /// statements.
     ///
     /// More than one live row carrying the id refuses as an ambiguous
     /// identity, the twin of the terminal lookup: the id column is
@@ -225,27 +226,24 @@ impl<'a> CrmRepository<'a> {
     /// rebuilt/restored outside the writers, and the rows can
     /// disagree on the loyalty points and lifetime spend — answering
     /// with whichever row scans first would present one customer's
-    /// balance as the other's. The query reads at most two rows,
-    /// which is all the ambiguity verdict needs.
+    /// balance as the other's.
     pub fn get_customer(&self, id: &str) -> Result<Option<Customer>, CrmError> {
+        // NULL is the only live spelling of `erased_at`: any
+        // non-NULL value (blank, BLOB, number) is a tombstone,
+        // judged exactly as the create door judges it, so the
+        // counts split on `IS NULL` and a tombstone's scrubbed
+        // fields are never decoded — they may not satisfy the
+        // live-row projections below, and they must not turn an
+        // erased-only read from absent into an error.
         let rows = self.ns.own().query_try(
-            "SELECT id, name, email, phone, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at, erased_at
-             FROM customers WHERE id = ?1 COLLATE BINARY LIMIT 2",
+            "SELECT id, name, email, phone, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at,
+                    (SELECT COUNT(*) FROM customers
+                      WHERE id = ?1 COLLATE BINARY AND erased_at IS NULL),
+                    (SELECT COUNT(*) FROM customers
+                      WHERE id = ?1 COLLATE BINARY AND erased_at IS NOT NULL)
+             FROM customers WHERE id = ?1 COLLATE BINARY AND erased_at IS NULL LIMIT 1",
             rusqlite::params![id],
-            |row| -> Result<Option<Customer>, CrmError> {
-                // NULL is the only live spelling of `erased_at`: any
-                // non-NULL value (blank, BLOB, number) is a tombstone,
-                // judged as a raw value exactly as the create door
-                // judges it. A tombstone's scrubbed fields are never
-                // decoded — they may not satisfy the live-row
-                // projections below, and they must not turn an
-                // erased-only read from absent into an error.
-                if !matches!(
-                    row.get::<_, rusqlite::types::Value>(10)?,
-                    rusqlite::types::Value::Null
-                ) {
-                    return Ok(None);
-                }
+            |row| -> Result<(Customer, i64, i64), CrmError> {
                 // A non-text stored contact (a BLOB in a TEXT column)
                 // is unparseable contact data, so it projects absent
                 // under the same contract as invalid text rather than
@@ -408,36 +406,40 @@ impl<'a> CrmRepository<'a> {
                 let total_spent_minor =
                     stored_balance(row, 5, "total_spent_minor", &customer_id)?;
                 let notes = stored_text(row, 7, "notes")?;
-                Ok(Some(Customer {
-                    id: customer_id,
-                    name,
-                    email,
-                    phone,
-                    loyalty_points,
-                    total_spent_minor,
-                    currency,
-                    notes,
-                    created_at,
-                    updated_at,
-                }))
+                Ok((
+                    Customer {
+                        id: customer_id,
+                        name,
+                        email,
+                        phone,
+                        loyalty_points,
+                        total_spent_minor,
+                        currency,
+                        notes,
+                        created_at,
+                        updated_at,
+                    },
+                    row.get(10)?,
+                    row.get(11)?,
+                ))
             },
         )?;
-        let erased_twin = rows.iter().any(Option::is_none);
-        let mut live = rows.into_iter().flatten();
-        let first = live.next();
-        if live.next().is_some() {
+        let Some((customer, live_rows, erased_rows)) = rows.into_iter().next() else {
+            return Ok(None);
+        };
+        if live_rows > 1 {
             return Err(CrmError::validation(
                 "id",
                 format!("customer id {id} matches more than one row; identity is ambiguous"),
             ));
         }
-        if erased_twin && first.is_some() {
+        if erased_rows > 0 {
             return Err(CrmError::validation(
                 "id",
                 format!("customer {id} has been erased and its id cannot be reused"),
             ));
         }
-        Ok(first)
+        Ok(Some(customer))
     }
 
     /// Insert a customer inside a transaction.
