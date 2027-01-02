@@ -297,9 +297,31 @@ impl<'a> SalesRepository<'a> {
         // `validate_sale_money` is the non-positive-qty rule plus
         // `validate_sale_charges` (sign, ceiling, discount range, tender
         // and base-conversion coherence), so this door refuses exactly
-        // what the kasirmu-core settlement doors refuse.
+        // what the kasirmu-core settlement doors refuse. It runs first,
+        // ahead of the payment-method stamp gate, exactly as before the
+        // helpers below were extracted.
         foundation::sales::validate_sale_money(sale)
             .map_err(|e| SalesError::validation(e.field, e.message))?;
+        Self::validate_payment_method_stamp(sale)?;
+        Self::validate_sale_header_shape(sale)?;
+        Self::validate_sale_lines(sale)?;
+        Self::validate_line_subtotal(sale)?;
+        Self::validate_tax_breakdowns(sale)?;
+        Self::validate_modifiers_blobs(sale)?;
+        Self::validate_line_tax_total(sale)?;
+        Self::validate_sale_total_bounds(sale)
+    }
+
+    /// A present `payment_method` must be the stamp every checkout
+    /// producer writes (trimmed and lowercased,
+    /// `PaymentKind::stamped_method`): the shift drawer buckets and
+    /// cash-refund subtraction match it verbatim (`tender = 'cash'`),
+    /// so a padded, cased, blank or control-bearing spelling stored
+    /// here files a completed sale under other tender and its cash
+    /// never enters the drawer expectation. `None` stays the legacy
+    /// no-method shape; canonical custom rails and the `split`
+    /// marker (whose legs live in `payments`) stay legitimate.
+    fn validate_payment_method_stamp(sale: &Sale) -> Result<(), SalesError> {
         if let Some(method) = &sale.payment_method
             && (method.is_empty()
                 || method.chars().any(char::is_control)
@@ -313,6 +335,14 @@ impl<'a> SalesRepository<'a> {
                 ),
             ));
         }
+        Ok(())
+    }
+
+    /// The header's own shape: `line_count` is the count readers
+    /// trust, and header money is re-denominated into
+    /// `sale.currency` on read, so foreign-currency header money
+    /// would read back converted at par.
+    fn validate_sale_header_shape(sale: &Sale) -> Result<(), SalesError> {
         if sale.line_count != i64::try_from(sale.lines.len()).unwrap_or(-1) {
             return Err(SalesError::validation(
                 "line_count",
@@ -334,105 +364,199 @@ impl<'a> SalesRepository<'a> {
                 ));
             }
         }
+        Ok(())
+    }
+
+    /// Per-line guards, in line order, tracking the ids, positions
+    /// and serials already seen so duplicates refuse at the second
+    /// occurrence exactly as the inline loop did.
+    fn validate_sale_lines(sale: &Sale) -> Result<(), SalesError> {
         let mut seen_line_ids: Vec<&str> = Vec::with_capacity(sale.lines.len());
         let mut seen_positions: Vec<i64> = Vec::with_capacity(sale.lines.len());
         let mut seen_serials: Vec<&str> = Vec::new();
         for line in &sale.lines {
-            if seen_line_ids.contains(&line.id.as_str()) {
+            Self::validate_sale_line(
+                sale,
+                line,
+                &mut seen_line_ids,
+                &mut seen_positions,
+                &mut seen_serials,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// One line's guards, in the original order: identity and
+    /// position, SKU spelling, serial spelling and uniqueness,
+    /// then quantity, divisibility, sale binding and currency.
+    fn validate_sale_line<'s>(
+        sale: &Sale,
+        line: &'s SaleLine,
+        seen_line_ids: &mut Vec<&'s str>,
+        seen_positions: &mut Vec<i64>,
+        seen_serials: &mut Vec<&'s str>,
+    ) -> Result<(), SalesError> {
+        Self::validate_line_id_and_position(line, seen_line_ids, seen_positions)?;
+        Self::validate_line_sku(line)?;
+        Self::validate_line_serial(line, seen_serials)?;
+        Self::validate_line_amounts(sale, line)
+    }
+
+    /// Duplicate line ids/positions and non-positive positions:
+    /// the UNIQUE constraints fire mid-insert, after the header and
+    /// earlier lines have landed, and a position below 1 is not the
+    /// 1-indexed ordinal every reader orders by.
+    fn validate_line_id_and_position<'s>(
+        line: &'s SaleLine,
+        seen_line_ids: &mut Vec<&'s str>,
+        seen_positions: &mut Vec<i64>,
+    ) -> Result<(), SalesError> {
+        if seen_line_ids.contains(&line.id.as_str()) {
+            return Err(SalesError::validation(
+                "id",
+                format!("duplicate sale line id {}", line.id),
+            ));
+        }
+        seen_line_ids.push(&line.id);
+        if line.line_position <= 0 {
+            return Err(SalesError::validation(
+                "line_position",
+                format!(
+                    "sale line position must be positive, got {}",
+                    line.line_position
+                ),
+            ));
+        }
+        if seen_positions.contains(&line.line_position) {
+            return Err(SalesError::validation(
+                "line_position",
+                format!("duplicate sale line position {}", line.line_position),
+            ));
+        }
+        seen_positions.push(line.line_position);
+        Ok(())
+    }
+
+    /// A line SKU must be the spelling the cart producer carries
+    /// (`Sku::try_new`: trimmed, non-empty, control-free): stock
+    /// deduction and the report snapshot joins match the stored SKU
+    /// verbatim against `products.sku`, so a blank, padded or
+    /// control-bearing SKU sells goods whose stock never decrements
+    /// and whose report row joins no product.
+    fn validate_line_sku(line: &SaleLine) -> Result<(), SalesError> {
+        if foundation::Sku::try_new(line.sku.clone()).is_none_or(|sku| sku.as_str() != line.sku) {
+            return Err(SalesError::validation(
+                "sku",
+                format!(
+                    "sale line sku {:?} is not the trimmed, non-empty, \
+                     control-free spelling the cart producer carries",
+                    line.sku
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// A present serial number is the SKU identity class with a
+    /// uniqueness clause: it names one physical unit, the checkout
+    /// UI sends it exactly as typed (blank-filtered, never trimmed)
+    /// and the bridge stamps it verbatim, so a padded spelling
+    /// evades exact-match duplicate and warranty lookups, and two
+    /// lines carrying one serial record that unit sold twice while
+    /// the second line's goods leave with no tracked identity.
+    fn validate_line_serial<'s>(
+        line: &'s SaleLine,
+        seen_serials: &mut Vec<&'s str>,
+    ) -> Result<(), SalesError> {
+        let Some(serial) = &line.serial_number else {
+            return Ok(());
+        };
+        if serial.trim() != serial.as_str()
+            || serial.is_empty()
+            || serial.chars().any(char::is_control)
+        {
+            return Err(SalesError::validation(
+                "serial_number",
+                format!(
+                    "sale line serial number {serial:?} is not the trimmed, \
+                     non-empty, control-free spelling a serial lookup matches"
+                ),
+            ));
+        }
+        if seen_serials.contains(&serial.as_str()) {
+            return Err(SalesError::validation(
+                "serial_number",
+                format!(
+                    "duplicate sale line serial number {serial}: \
+                     one serial names one physical unit"
+                ),
+            ));
+        }
+        seen_serials.push(serial);
+        Ok(())
+    }
+
+    /// Quantity, line-total divisibility, sale binding and line
+    /// currency, in that order. A line total must divide by its
+    /// quantity: the producer stores an effective (possibly
+    /// overridden) unit price times `qty`, and downstream reward
+    /// pricing and refund proration recover that unit price as
+    /// `line_total / qty`, so an indivisible total truncates the
+    /// derived price and strands a minor unit no field accounts
+    /// for. Equality with `unit_price * qty` is NOT required --
+    /// `unit_price` keeps the catalog price under an override while
+    /// the total carries the charged one. A line keyed to another
+    /// sale is invisible to `load_lines` under this header, and
+    /// line money is re-denominated into `sale.currency` on read.
+    fn validate_line_amounts(sale: &Sale, line: &SaleLine) -> Result<(), SalesError> {
+        if line.qty <= 0 {
+            return Err(SalesError::validation(
+                "qty",
+                format!("sale line quantity must be positive, got {}", line.qty),
+            ));
+        }
+        if line.line_total.minor_units % line.qty != 0 {
+            return Err(SalesError::validation(
+                "line_total",
+                format!(
+                    "line {} total {} does not divide by its quantity {}: \
+                     no per-unit price in minor units produces it",
+                    line.id, line.line_total.minor_units, line.qty
+                ),
+            ));
+        }
+        if line.sale_id != sale.id {
+            return Err(SalesError::validation(
+                "sale_id",
+                format!(
+                    "line {} is keyed to sale {} but inserted under {}",
+                    line.id, line.sale_id, sale.id
+                ),
+            ));
+        }
+        for money in [&line.unit_price, &line.line_total, &line.tax_amount] {
+            if money.currency != sale.currency {
                 return Err(SalesError::validation(
-                    "id",
-                    format!("duplicate sale line id {}", line.id),
-                ));
-            }
-            seen_line_ids.push(&line.id);
-            if line.line_position <= 0 {
-                return Err(SalesError::validation(
-                    "line_position",
+                    "currency",
                     format!(
-                        "sale line position must be positive, got {}",
-                        line.line_position
+                        "line {} money is in {} but the sale is in {}",
+                        line.id, money.currency, sale.currency
                     ),
                 ));
-            }
-            if seen_positions.contains(&line.line_position) {
-                return Err(SalesError::validation(
-                    "line_position",
-                    format!("duplicate sale line position {}", line.line_position),
-                ));
-            }
-            seen_positions.push(line.line_position);
-            if foundation::Sku::try_new(line.sku.clone()).is_none_or(|sku| sku.as_str() != line.sku)
-            {
-                return Err(SalesError::validation(
-                    "sku",
-                    format!(
-                        "sale line sku {:?} is not the trimmed, non-empty, \
-                         control-free spelling the cart producer carries",
-                        line.sku
-                    ),
-                ));
-            }
-            if let Some(serial) = &line.serial_number {
-                if serial.trim() != serial.as_str()
-                    || serial.is_empty()
-                    || serial.chars().any(char::is_control)
-                {
-                    return Err(SalesError::validation(
-                        "serial_number",
-                        format!(
-                            "sale line serial number {serial:?} is not the trimmed, \
-                             non-empty, control-free spelling a serial lookup matches"
-                        ),
-                    ));
-                }
-                if seen_serials.contains(&serial.as_str()) {
-                    return Err(SalesError::validation(
-                        "serial_number",
-                        format!(
-                            "duplicate sale line serial number {serial}: \
-                             one serial names one physical unit"
-                        ),
-                    ));
-                }
-                seen_serials.push(serial);
-            }
-            if line.qty <= 0 {
-                return Err(SalesError::validation(
-                    "qty",
-                    format!("sale line quantity must be positive, got {}", line.qty),
-                ));
-            }
-            if line.line_total.minor_units % line.qty != 0 {
-                return Err(SalesError::validation(
-                    "line_total",
-                    format!(
-                        "line {} total {} does not divide by its quantity {}: \
-                         no per-unit price in minor units produces it",
-                        line.id, line.line_total.minor_units, line.qty
-                    ),
-                ));
-            }
-            if line.sale_id != sale.id {
-                return Err(SalesError::validation(
-                    "sale_id",
-                    format!(
-                        "line {} is keyed to sale {} but inserted under {}",
-                        line.id, line.sale_id, sale.id
-                    ),
-                ));
-            }
-            for money in [&line.unit_price, &line.line_total, &line.tax_amount] {
-                if money.currency != sale.currency {
-                    return Err(SalesError::validation(
-                        "currency",
-                        format!(
-                            "line {} money is in {} but the sale is in {}",
-                            line.id, money.currency, sale.currency
-                        ),
-                    ));
-                }
             }
         }
+        Ok(())
+    }
+
+    /// Header money is the money twin: `subtotal` is the sum of
+    /// line totals by the fields' own contract, and
+    /// `Sale::from_cart_with_user` leaves it zero until a
+    /// settlement door stamps it, so an unstamped or hand-built
+    /// sale persisted here stored subtotal 0 against real lines --
+    /// the discount residual and refund proration then read a gross
+    /// figure that never existed. Checked sum, refused pre-write,
+    /// after the per-line guards so their field errors win.
+    fn validate_line_subtotal(sale: &Sale) -> Result<(), SalesError> {
         let line_subtotal = sale
             .lines
             .iter()
@@ -451,57 +575,88 @@ impl<'a> SalesRepository<'a> {
                 ),
             ));
         }
-        // Tax allocation: a present per-rate breakdown is the audit
-        // trail for the line tax, so its rows must allocate that tax
-        // exactly -- the producer stamps one non-negative `tax_minor`
-        // row per rate and sets `tax_amount` to their sum. Persisting
-        // a breakdown that sums elsewhere (or is malformed, or hides
-        // a negative compensating row) stores per-rate reporting
-        // that contradicts the header tax. `None` stays the legacy
-        // no-breakdown shape and is not judged here.
+        Ok(())
+    }
+
+    /// Tax allocation: a present per-rate breakdown is the audit
+    /// trail for the line tax, so its rows must allocate that tax
+    /// exactly -- the producer stamps one non-negative `tax_minor`
+    /// row per rate and sets `tax_amount` to their sum. Persisting
+    /// a breakdown that sums elsewhere (or is malformed, or hides
+    /// a negative compensating row) stores per-rate reporting
+    /// that contradicts the header tax. `None` stays the legacy
+    /// no-breakdown shape and is not judged here.
+    fn validate_tax_breakdowns(sale: &Sale) -> Result<(), SalesError> {
         for line in &sale.lines {
-            let Some(breakdown) = &line.tax_breakdown_json else {
-                continue;
-            };
-            let refuse = |reason: String| {
-                SalesError::validation(
-                    "tax_breakdown_json",
-                    format!("line {} tax breakdown {reason}", line.id),
-                )
-            };
-            let rows: Vec<serde_json::Value> = serde_json::from_str(breakdown)
-                .map_err(|e| refuse(format!("is not a JSON array: {e}")))?;
-            let mut allocated: i128 = 0;
-            for row in &rows {
-                let tax_minor = row
-                    .get("tax_minor")
-                    .and_then(serde_json::Value::as_i64)
-                    .ok_or_else(|| refuse("has a row without an integer tax_minor".into()))?;
-                if tax_minor < 0 {
-                    return Err(refuse(format!(
-                        "has a negative tax_minor row ({tax_minor})"
-                    )));
-                }
-                allocated += i128::from(tax_minor);
-            }
-            if allocated != i128::from(line.tax_amount.minor_units) {
+            Self::validate_line_tax_breakdown(line)?;
+        }
+        Ok(())
+    }
+
+    /// One line's tax breakdown allocation (see
+    /// [`Self::validate_tax_breakdowns`]).
+    fn validate_line_tax_breakdown(line: &SaleLine) -> Result<(), SalesError> {
+        let Some(breakdown) = &line.tax_breakdown_json else {
+            return Ok(());
+        };
+        let refuse = |reason: String| {
+            SalesError::validation(
+                "tax_breakdown_json",
+                format!("line {} tax breakdown {reason}", line.id),
+            )
+        };
+        let rows: Vec<serde_json::Value> = serde_json::from_str(breakdown)
+            .map_err(|e| refuse(format!("is not a JSON array: {e}")))?;
+        let allocated = Self::sum_tax_breakdown_rows(line, &rows)?;
+        if allocated != i128::from(line.tax_amount.minor_units) {
+            return Err(refuse(format!(
+                "allocates {allocated} but the line tax is {}",
+                line.tax_amount.minor_units
+            )));
+        }
+        Ok(())
+    }
+
+    /// Sum a breakdown's `tax_minor` rows, refusing a row without
+    /// an integer `tax_minor` or a negative compensating row.
+    fn sum_tax_breakdown_rows(
+        line: &SaleLine,
+        rows: &[serde_json::Value],
+    ) -> Result<i128, SalesError> {
+        let refuse = |reason: String| {
+            SalesError::validation(
+                "tax_breakdown_json",
+                format!("line {} tax breakdown {reason}", line.id),
+            )
+        };
+        let mut allocated: i128 = 0;
+        for row in rows {
+            let tax_minor = row
+                .get("tax_minor")
+                .and_then(serde_json::Value::as_i64)
+                .ok_or_else(|| refuse("has a row without an integer tax_minor".into()))?;
+            if tax_minor < 0 {
                 return Err(refuse(format!(
-                    "allocates {allocated} but the line tax is {}",
-                    line.tax_amount.minor_units
+                    "has a negative tax_minor row ({tax_minor})"
                 )));
             }
+            allocated += i128::from(tax_minor);
         }
-        // Modifier blob: a present, non-empty `modifiers_json` must
-        // decode as the modifier list the KDS fanout reads
-        // (`Vec<KdsModifier>`). That consumer refuses an unreadable
-        // blob outright -- a plain ticket would silently drop the
-        // customer's choices -- but it runs after the sale is
-        // persisted, so storing the blob verbatim here turns a
-        // completed, paid sale into a kitchen ticket that can never
-        // be created. The consumer's own decode is the standard, so
-        // the two cannot drift on what readable means; `None` and
-        // the empty string stay the legacy no-modifiers shapes the
-        // consumer also accepts.
+        Ok(allocated)
+    }
+
+    /// Modifier blob: a present, non-empty `modifiers_json` must
+    /// decode as the modifier list the KDS fanout reads
+    /// (`Vec<KdsModifier>`). That consumer refuses an unreadable
+    /// blob outright -- a plain ticket would silently drop the
+    /// customer's choices -- but it runs after the sale is
+    /// persisted, so storing the blob verbatim here turns a
+    /// completed, paid sale into a kitchen ticket that can never
+    /// be created. The consumer's own decode is the standard, so
+    /// the two cannot drift on what readable means; `None` and
+    /// the empty string stay the legacy no-modifiers shapes the
+    /// consumer also accepts.
+    fn validate_modifiers_blobs(sale: &Sale) -> Result<(), SalesError> {
         for line in &sale.lines {
             let Some(modifiers) = &line.modifiers_json else {
                 continue;
@@ -516,6 +671,12 @@ impl<'a> SalesRepository<'a> {
                 )
             })?;
         }
+        Ok(())
+    }
+
+    /// `tax_total` is the sum of line tax by the fields' own
+    /// contract, checked the same way as the subtotal.
+    fn validate_line_tax_total(sale: &Sale) -> Result<(), SalesError> {
         let line_tax = sale
             .lines
             .iter()
@@ -534,6 +695,26 @@ impl<'a> SalesRepository<'a> {
                 ),
             ));
         }
+        Ok(())
+    }
+
+    /// The total is bounded by the same identity the sync money block
+    /// re-derives (`total == subtotal + tax - discount + tip +
+    /// service`, discount non-negative): a total above subtotal +
+    /// tax + tip + service is a negative discount -- an overcharge
+    /// no field explains -- while at or below that sum stays
+    /// legitimate (zero discount with exclusive tax at the bound;
+    /// a discount residual and/or inclusive tax below it). The
+    /// stated `discount_percent` bounds the residual from below
+    /// the same way: it is the percentage APPLIED, complement-
+    /// applied to the subtotal by the cart producer before
+    /// exclusive tax and charges are added, so the residual
+    /// (`subtotal + tax + tip + service - total`, which inclusive
+    /// tax and any further fixed/promotion reduction only widen)
+    /// must cover at least that percentage of the subtotal -- a
+    /// sale claiming half off while charging the full subtotal
+    /// stores a discount the customer never received.
+    fn validate_sale_total_bounds(sale: &Sale) -> Result<(), SalesError> {
         // i128: each part is ceiling-bounded by validate_sale_charges,
         // but their sum need not fit the total's own i64 range, and a
         // sum past i64::MAX explains any total the ceiling admits.
