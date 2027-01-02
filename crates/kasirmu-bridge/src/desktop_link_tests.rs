@@ -347,37 +347,69 @@ fn field(request: &str, name: &str) -> String {
     }
 }
 
-/// Plays the browser: finds the loopback port in the consent URL and sends the callback.
+/// The stub licence server’s pending flows, keyed by state: the
+/// loopback port each attempt’s callback must land on. The real
+/// server keeps exactly this record (`desktopLinkPending.redirectURI`
+/// in apps/license-server/desktop_link_google.go) because the consent
+/// URL itself names only Google and the licence callback — the
+/// loopback target never travels to Google, so a fake browser cannot
+/// read it out of the consent URL. Keyed by the per-attempt state, so
+/// parallel tests cannot cross wires.
+static PENDING_LOOPBACK: std::sync::Mutex<std::collections::BTreeMap<String, u16>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// The start leg of a stub licence server, minting the consent URL
+/// exactly as the producer does (`oauthAuthorizeURL` in
+/// apps/license-server/web_oauth_google.go, called from
+/// desktop_link_google.go with this attempt’s state and the S256 of
+/// its verifier): Google’s endpoint, identity-only scope, explicit
+/// account choice, and a redirect back to the licence callback —
+/// never the loopback, which is recorded server-side instead. The
+/// client refuses any other shape before a browser opens, so a stub
+/// that echoes the loopback into the URL tests a flow production
+/// would refuse.
+fn producer_start_response(request: &str) -> (String, String) {
+    let state = field(request, "state");
+    let verifier = field(request, "code_verifier");
+    let redirect = field(request, "redirect_uri");
+    let port: u16 = redirect
+        .strip_prefix("http://127.0.0.1:")
+        .and_then(|rest| rest.parse().ok())
+        .unwrap_or_else(|| panic!("the start leg must name the loopback redirect: {redirect}"));
+    PENDING_LOOPBACK
+        .lock()
+        .expect("pending lock")
+        .insert(state.clone(), port);
+    let challenge = kasirmu_core::desktop_link::pkce_challenge(&verifier);
+    (
+        ok_status(),
+        format!(
+            "{{\"authorizeUrl\":\"https://accounts.google.com/o/oauth2/v2/auth?client_id=client-1&redirect_uri=https%3A%2F%2Flicense.example%2Fapi%2Fv1%2Fdesktop%2Flink%2Fgoogle%2Fcallback&response_type=code&scope=openid+email+profile&state={state}&code_challenge={challenge}&code_challenge_method=S256&prompt=select_account\"}}"
+        ),
+    )
+}
+
+/// Plays the browser plus Google plus the licence callback: reads the
+/// attempt’s state out of the consent URL, then lands the callback
+/// on the loopback the stub server recorded for that state, echoing
+/// the state as the real redirect does.
 fn fake_browser(url: &str, target: &str) {
-    // The real server percent-encodes the redirect_uri inside the consent URL; a stub may
-    // echo it raw. Accept both, so this helper is about the flow rather than one encoding.
-    let encoded = "127.0.0.1%3A";
-    let plain = "127.0.0.1:";
-    let at = if let Some(found) = url.find(encoded) {
-        found + encoded.len()
-    } else if let Some(found) = url.find(plain) {
-        found + plain.len()
-    } else {
-        panic!("the consent URL must carry our loopback redirect: {url}");
-    };
-    let port: u16 = url[at..]
-        .chars()
-        .take_while(|c| c.is_ascii_digit())
-        .collect::<String>()
-        .parse()
-        .expect("port");
-    // The real server echoes the flow state on the loopback redirect; the
-    // stub put it in the consent URL, so carry it onto the callback.
-    let target = match url.split("state=").nth(1) {
-        Some(rest) => {
-            let state: String = rest
-                .chars()
+    let state: String = url
+        .split("state=")
+        .nth(1)
+        .map(|rest| {
+            rest.chars()
                 .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                .collect();
-            format!("{target}&state={state}")
-        }
-        None => target.to_string(),
-    };
+                .collect()
+        })
+        .filter(|state: &String| !state.is_empty())
+        .unwrap_or_else(|| panic!("the consent URL must carry the attempt state: {url}"));
+    let port = PENDING_LOOPBACK
+        .lock()
+        .expect("pending lock")
+        .remove(&state)
+        .unwrap_or_else(|| panic!("no pending loopback recorded for this attempt: {url}"));
+    let target = format!("{target}&state={state}");
     std::thread::spawn(move || send(port, &target));
 }
 
@@ -391,15 +423,7 @@ async fn link_device_walks_bind_start_redirect_consume() {
         2,
         Box::new(|i, request| {
             if i == 0 {
-                // Echo the caller's own redirect_uri, exactly as the real server does.
-                let redirect = field(request, "redirect_uri");
-                let state = field(request, "state");
-                (
-                    ok_status(),
-                    format!(
-                        "{{\"authorizeUrl\":\"https://accounts.google.com/auth?redirect_uri={redirect}&state={state}\"}}"
-                    ),
-                )
+                producer_start_response(request)
             } else {
                 (
                     ok_status(),
@@ -456,19 +480,7 @@ async fn link_device_walks_bind_start_redirect_consume() {
 
 #[tokio::test]
 async fn link_device_reports_a_refused_flow_as_invalid() {
-    let (stub, server) = stub_server(
-        1,
-        Box::new(|_, request| {
-            let redirect = field(request, "redirect_uri");
-            let state = field(request, "state");
-            (
-                ok_status(),
-                format!(
-                    "{{\"authorizeUrl\":\"https://accounts.google.com/auth?redirect_uri={redirect}&state={state}\"}}"
-                ),
-            )
-        }),
-    );
+    let (stub, server) = stub_server(1, Box::new(|_, request| producer_start_response(request)));
 
     let outcome = link_device(
         &stub,
@@ -494,15 +506,7 @@ async fn link_device_reports_a_refused_flow_as_invalid() {
 
 #[tokio::test]
 async fn link_device_gives_up_when_the_browser_never_returns() {
-    let (stub, server) = stub_server(
-        1,
-        Box::new(|_, _| {
-            (
-                ok_status(),
-                r#"{"authorizeUrl":"https://accounts.google.com/auth"}"#.to_string(),
-            )
-        }),
-    );
+    let (stub, server) = stub_server(1, Box::new(|_, request| producer_start_response(request)));
 
     let started = Instant::now();
     let outcome = link_device(
@@ -528,15 +532,7 @@ async fn link_device_gives_up_when_the_browser_never_returns() {
 
 #[tokio::test]
 async fn link_device_propagates_an_opener_failure() {
-    let (stub, server) = stub_server(
-        1,
-        Box::new(|_, _| {
-            (
-                ok_status(),
-                r#"{"authorizeUrl":"https://accounts.google.com/auth"}"#.to_string(),
-            )
-        }),
-    );
+    let (stub, server) = stub_server(1, Box::new(|_, request| producer_start_response(request)));
 
     let outcome = link_device(
         &stub,
@@ -771,17 +767,10 @@ fn a_foreign_state_callback_does_not_end_the_wait() {
 
 // ── Slice 22d: desktop-link doors ───────────────────────────────────
 
-/// The start leg of a stub licence server: echo redirect + state, as the
-/// real server does, so `fake_browser` can complete the callback.
+/// The start leg of a stub licence server: the producer-shaped
+/// consent URL, so `fake_browser` can complete the callback.
 fn s22d_start_response(request: &str) -> (String, String) {
-    let redirect = field(request, "redirect_uri");
-    let state = field(request, "state");
-    (
-        ok_status(),
-        format!(
-            "{{\"authorizeUrl\":\"https://accounts.google.com/auth?redirect_uri={redirect}&state={state}\"}}"
-        ),
-    )
+    producer_start_response(request)
 }
 
 fn s22d_account_body() -> String {
