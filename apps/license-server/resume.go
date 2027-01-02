@@ -143,6 +143,17 @@ func resumeSubscription(app core.App, sub *core.Record, now time.Time) (payloadS
 		if !pausedUntil.IsZero() && pausedUntil.Before(now) {
 			end = pausedUntil
 		}
+		// Cap the credit at the longest pause the pause door can
+		// write (pause_months 1..3, pauseSubscription): the stored
+		// window is the only other bound, so a garbled, legacy, or
+		// imported row naming a year-long window -- or none at all,
+		// which removed the paused_until cap entirely -- credited
+		// that whole span of unpaid term and re-signed it. A
+		// legitimate window ends at or before this bound by
+		// construction, so no real pause loses credit.
+		if maxEnd := pausedAt.AddDate(0, 3, 0); end.After(maxEnd) {
+			end = maxEnd
+		}
 		if end.After(pausedAt) {
 			extension = end.Sub(pausedAt)
 		}
