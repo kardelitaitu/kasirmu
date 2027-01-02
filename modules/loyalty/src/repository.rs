@@ -158,6 +158,13 @@ impl<'a> LoyaltyRepository<'a> {
     /// by bypassing that foreign key (hard delete, FK-off
     /// restore), and the core credit/spend doors already refuse
     /// a missing customer rather than act on the balance.
+    /// Spendable points beside duplicate live holder rows refuse
+    /// likewise: `customers.id` is the primary key, so two live rows
+    /// carrying it (counting a type-variant twin of the same rendered
+    /// identity, as the erased check does) mean the table was
+    /// rebuilt/restored outside the writers, and the CRM door refuses
+    /// that state as an ambiguous identity — the points must not
+    /// project for a holder who is two people.
     /// Spendable points above `lifetime_points` refuse likewise:
     /// every writer keeps `points <= lifetime_points` (earn credits
     /// both equally, redeem debits only points behind a balance
@@ -278,6 +285,18 @@ impl<'a> LoyaltyRepository<'a> {
                     entity: "customer",
                     id: customer_id.to_owned(),
                 });
+            }
+            // Any erased row already refused above, so a count past
+            // one here is duplicate live holders: the identity is
+            // ambiguous, as the CRM door judges it, and the points
+            // must not project for either duplicate.
+            if holder_rows > 1 {
+                return Err(LoyaltyError::validation(
+                    "customer_id",
+                    format!(
+                        "customer id {customer_id} matches more than one holder row; identity is ambiguous"
+                    ),
+                ));
             }
         }
         Ok(Some(account))

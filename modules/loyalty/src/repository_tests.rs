@@ -2810,3 +2810,69 @@ fn spendable_points_above_lifetime_earned_refuse_as_unearned() {
     assert_eq!(zeroed.points, 0);
     assert_eq!(zeroed.lifetime_points, 0);
 }
+
+// -- Bug: spendable points beside duplicate live holders projected ----
+//
+// The holder check above counts matching holder rows but only refuses
+// an erased or a missing holder. Two live rows carrying the same
+// customer id -- the primary key lost in a rebuilt/restored customers
+// table, the same premise as the duplicate-account refusal -- still
+// projected the points as a live balance, although the CRM door
+// refuses that exact state as an ambiguous identity because the rows
+// can disagree on who the holder is. Points presented for an
+// ambiguous holder can be spent for whichever duplicate presents the
+// id. A type-variant twin (TEXT beside BLOB, same rendered identity)
+// is the same ambiguity the erased check already judges. Scoped to
+// the spendable balance like the erasure/orphan refusals: a zero
+// balance beside duplicate holders still projects its lifetime
+// accounting, and a single live holder is unaffected.
+#[test]
+fn spendable_points_beside_duplicate_live_holders_refuse_as_ambiguous() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE customers;
+         CREATE TABLE customers (id, name TEXT, erased_at TEXT);
+         INSERT INTO customers (id, name, erased_at) VALUES
+             ('cust-dup', 'First', NULL),
+             ('cust-dup', 'Second', NULL),
+             ('cust-dup-variant', 'Text', NULL),
+             (CAST('cust-dup-variant' AS BLOB), 'Blob', NULL),
+             ('cust-dup-zero', 'Zero First', NULL),
+             ('cust-dup-zero', 'Zero Second', NULL),
+             ('cust-single', 'Single', NULL);",
+    )
+    .unwrap();
+    seed_loyalty_account(&conn, "acct-dup", "cust-dup", 500, 2000);
+    seed_loyalty_account(&conn, "acct-dup-variant", "cust-dup-variant", 500, 2000);
+    seed_loyalty_account(&conn, "acct-dup-zero", "cust-dup-zero", 0, 2000);
+    seed_loyalty_account(&conn, "acct-single", "cust-single", 500, 2000);
+    let repo = LoyaltyRepository::new(&conn);
+
+    for customer_id in ["cust-dup", "cust-dup-variant"] {
+        let err = repo.get_account_by_customer(customer_id).unwrap_err();
+        assert!(
+            matches!(err, LoyaltyError::Validation { field, .. } if field == "customer_id"),
+            "spendable points beside duplicate live holders {customer_id} \
+             must refuse, got {err:?}"
+        );
+        // Replay refuses identically: a projection verdict, not a repair.
+        let err = repo.get_account_by_customer(customer_id).unwrap_err();
+        assert!(
+            matches!(err, LoyaltyError::Validation { field, .. } if field == "customer_id"),
+            "replayed lookup for {customer_id} must refuse again, got {err:?}"
+        );
+    }
+
+    let zeroed = repo
+        .get_account_by_customer("cust-dup-zero")
+        .unwrap()
+        .unwrap();
+    assert_eq!(zeroed.points, 0);
+    assert_eq!(zeroed.lifetime_points, 2000);
+    let single = repo
+        .get_account_by_customer("cust-single")
+        .unwrap()
+        .unwrap();
+    assert_eq!(single.points, 500);
+}
