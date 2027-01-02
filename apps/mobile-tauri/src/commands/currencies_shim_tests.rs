@@ -105,6 +105,10 @@ async fn get_default_currency_scoped_reads_the_store_default() {
 
 #[tokio::test]
 async fn list_currencies_scoped_requires_sales_process_or_settings_read() {
+    let info = currency_info("USD".into()).await.expect("currency lookup");
+    assert_eq!(info.code, "USD");
+    assert_eq!(info.exponent, 2);
+
     let (app, _dir) = currency_state();
 
     // Both legitimate caller shapes keep working: payment UI

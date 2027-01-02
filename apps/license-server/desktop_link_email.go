@@ -98,6 +98,13 @@ func handleDesktopLinkEmailConsume(app core.App) func(e *core.RequestEvent) erro
 		if !decodeStrictJSONBody(e.Request.Body, &req, "machine_id", "code") {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}
+		// Fold once, here: authenticateDevice judges the folded
+		// spelling, and the sync terminal registered below must be
+		// that same identity -- the raw claim would mint a second
+		// terminal (and device secret) for one machine under a
+		// case/padding variant, beyond the canonical terminal's
+		// rotation/revocation reach.
+		req.MachineID = foldedMachineID(req.MachineID)
 		tenant, ok := authenticateDevice(app, e, req.MachineID)
 		if !ok {
 			return nil

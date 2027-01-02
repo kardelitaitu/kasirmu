@@ -52,6 +52,7 @@ pub fn runtime_kds_target_instances(plan: &Value, source_instance_id: &str) -> V
             // the paid sale would never fire in the kitchen.
             if let Some(target) = route.get("target_instance_id").and_then(Value::as_str)
                 && foundation::identity::classify_identity(target).is_ok()
+                && !foundation::identity::is_blank_identity(target)
                 && !targets.iter().any(|existing| existing == target)
             {
                 targets.push(target.to_owned());
@@ -67,8 +68,8 @@ pub fn runtime_kds_target_instances(plan: &Value, source_instance_id: &str) -> V
 ///
 /// # Errors
 ///
-/// Returns [`KitchenError::Validation`] when `store_id` is blank or
-/// padded — it names no store, so the lookup would miss and report
+/// Returns [`KitchenError::Validation`] when `store_id` is blank,
+/// padded or invisible-only — it names no store, so the lookup would miss and report
 /// the legacy no-plan path, creating untargeted tickets visible to
 /// every instance instead of honouring the store's routing (or its
 /// deliberate routing-disabled plan) — [`KitchenError::Core`] on DB
@@ -78,6 +79,16 @@ pub fn resolve_runtime_kds_plan(
     conn: &rusqlite::Connection,
     store_id: &str,
 ) -> Result<Option<Value>, KitchenError> {
+    // Invisible-only supplement: a zero-width store id passes the
+    // identity gate, misses the settings lookup and would report
+    // the legacy no-plan path instead of refusing.
+    if foundation::identity::is_blank_identity(store_id) {
+        return Err(KitchenError::Validation {
+            field: "store_id",
+            message: "store_id must not be empty or contain whitespace/control characters"
+                .to_owned(),
+        });
+    }
     foundation::identity::validate_identity("store_id", store_id).map_err(|e| {
         KitchenError::Validation {
             field: e.field,
@@ -149,7 +160,9 @@ pub fn runtime_kds_hardware_targets(
         };
         // Same non-route rule as target selection: a blank hardware
         // id would build a chit job no printer can ever claim.
-        if foundation::identity::classify_identity(hardware).is_err() {
+        if foundation::identity::classify_identity(hardware).is_err()
+            || foundation::identity::is_blank_identity(hardware)
+        {
             continue;
         }
         let pair = (source.to_owned(), hardware.to_owned());

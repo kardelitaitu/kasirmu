@@ -169,3 +169,72 @@ fn unknown_device_doors_refuse_typed_and_deactivate_is_idempotent() {
         KdsConnectionStatus::Disconnected
     );
 }
+
+#[test]
+fn invisible_edged_registration_identities_refuse_instead_of_poisoning_routing() {
+    // Twin of the routing save door: name, scope and station ids are
+    // matched verbatim downstream (unique-name guard, list/resolve
+    // scope, station claims), but the core identity gate cannot see
+    // invisible format characters. An invisible-edged station
+    // registered successfully, claimed nothing, and then made every
+    // resolve for that station refuse (stored-inexact device gate)
+    // or broadcast; an invisible-edged name slipped a second
+    // visually identical display past the unique guard.
+    let conn = kasirmu_core::migrations::fresh_db();
+    kasirmu_core::migrations::seed_provisioned_baseline(&conn);
+    conn.execute(
+        "INSERT OR IGNORE INTO terminals (id, name, device_id, is_active, created_at, updated_at) VALUES (?1, ?2, ?3, 1, ?4, ?4)",
+        rusqlite::params!["pos-main", "POS", "dev-pos-main", "2026-08-09T12:00:00.000Z"],
+    )
+    .unwrap();
+    let input = |name: &str, scope: &str, stations: Vec<&str>| RegisterKdsDeviceInput {
+        name: name.into(),
+        restaurant_pos_id: scope.into(),
+        station_ids: stations.into_iter().map(Into::into).collect(),
+    };
+    for (case, field) in [
+        (
+            input("Grill display", "pos-main", vec!["\u{200b}grill"]),
+            "station_ids",
+        ),
+        (
+            input("Grill display", "pos-main", vec!["\u{200b}"]),
+            "station_ids",
+        ),
+        (
+            input("Grill display", "pos-main", vec!["grill\u{200b}"]),
+            "station_ids",
+        ),
+        (
+            input("\u{200b}Grill display", "pos-main", vec!["grill"]),
+            "name",
+        ),
+        (
+            input("Grill display", "\u{200b}pos-main", vec!["grill"]),
+            "restaurant_pos_id",
+        ),
+        (
+            input("Grill display", "\u{200b}", vec!["grill"]),
+            "restaurant_pos_id",
+        ),
+    ] {
+        let err = register(&conn, case).unwrap_err();
+        assert!(
+            matches!(&err, KitchenError::Validation { field: got, .. } if *got == field),
+            "expected Validation on {field}, got {err:?}"
+        );
+    }
+    assert!(
+        list_for_restaurant(&conn, "pos-main").unwrap().is_empty(),
+        "no refused registration may leave a stored device"
+    );
+    // Interior invisible characters are part of a spelling, and the
+    // exact registration still works afterwards.
+    let device = register(
+        &conn,
+        input("Gr\u{200b}ill display", "pos-main", vec!["grill"]),
+    )
+    .expect("interior invisible character stays legitimate");
+    assert_eq!(device.station_ids, vec!["grill"]);
+    assert_eq!(list_for_restaurant(&conn, "pos-main").unwrap().len(), 1);
+}

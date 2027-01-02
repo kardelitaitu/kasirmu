@@ -215,8 +215,21 @@ impl<E> DiscoveredTablesOutcome<E> {
 /// never landed at all. Mirroring core's bounds per row refuses
 /// only the bad row; core-accepted boundary values (capacity 0,
 /// geometry at 0/100, the 2% minimum size) stay legitimate.
+///
+/// The soft-delete flag is judged too: the desktop producer
+/// publishes only active tables (`list_tables` filters
+/// `active = 1`) and the snapshot apply is monotonic -- it never
+/// deletes -- so an `active = false` row has no legitimate
+/// producer. Core stores the flag verbatim, so a forged or
+/// garbled inactive row with a newer stamp soft-deleted a live
+/// (even occupied) table off the floor plan, an unknown inactive
+/// row squatted its id against a later unstamped create, and an
+/// inactive twin incriminated its clean copy under the duplicate
+/// verdict below. A deleted table simply stops riding the
+/// snapshot, as the producer already has it.
 pub(crate) fn discovered_table_may_apply(table: &kasirmu_core::Table) -> bool {
-    !table.name.trim().is_empty()
+    table.active
+        && !table.name.trim().is_empty()
         && table.capacity >= 0
         && kasirmu_core::TableStatus::from_str(&table.status).is_some()
         && (table.status == "occupied") == table.active_sale_id.is_some()
@@ -255,6 +268,19 @@ pub(crate) fn discovered_table_may_apply(table: &kasirmu_core::Table) -> bool {
 /// plan already holds; unambiguous rows still land. A copy
 /// already refused per row does not incriminate its clean twin:
 /// duplication is judged among applyable rows only.
+///
+/// Judged believable is not enough for the stamps: core stores a
+/// present `updated_at` verbatim as the row freshness, so an
+/// offset or whole-second spelling would land in a shape that
+/// sorts on the wrong side of the canonical UTC-millisecond
+/// spelling the freshness doors compare as text (07:00+07:00 is
+/// midnight UTC yet sorts after 06:00Z; `...:00Z` sorts above
+/// `...:00.500Z`), and a later legitimate edit or status
+/// transition could lose to this older row. The desktop producer
+/// canonicalises before publishing for exactly this reason; the
+/// receiver is the same wire from any peer, so believable stamps
+/// land canonical here too. Blank stays blank, the legacy
+/// spelling of absent.
 pub(crate) fn applyable_discovered_tables(
     tables: &[kasirmu_core::Table],
 ) -> Vec<kasirmu_core::Table> {
@@ -272,7 +298,17 @@ pub(crate) fn applyable_discovered_tables(
     applyable
         .into_iter()
         .filter(|table| !duplicated.contains(table.id.as_str()))
-        .cloned()
+        .map(|table| {
+            let mut table = table.clone();
+            for stamp in [&mut table.created_at, &mut table.updated_at] {
+                if let Some(canonical) =
+                    foundation::timestamp::canonical_optional_stamp(Some(stamp.as_str()))
+                {
+                    *stamp = canonical;
+                }
+            }
+            table
+        })
         .collect()
 }
 

@@ -26,6 +26,35 @@ fn normalize_currency_code(code: &str) -> String {
     code.trim().to_ascii_uppercase()
 }
 
+/// Exclusive ceiling on a usable `rate_millionths`: a real rate at or
+/// above 1e10 (1e16 millionths) is garbage magnitude, not an FX rate.
+///
+/// Rate-sync already refuses such magnitudes before they reach this
+/// repository (its scaled bound is the same 1e16), but the manual/API
+/// write doors checked only `> 0`, so they persisted up to
+/// `i64::MAX` millionths -- a ~9.2e12 rate, past the JS safe-integer
+/// range the IPC DTO crosses -- and every read door then offered it
+/// as the current conversion. The bound lives here so both write
+/// twins and the stored-row predicate share exactly one ceiling.
+const RATE_MILLIONTHS_CEILING: i64 = 10_000_000_000_000_000;
+
+/// Refuse a rate outside the usable magnitude range, naming the field.
+fn validate_rate_millionths(rate_millionths: i64) -> Result<(), CurrencyError> {
+    if rate_millionths <= 0 {
+        return Err(CurrencyError::validation(
+            "rate_millionths",
+            "rate must be strictly positive; zero and negative exchange rates are not valid",
+        ));
+    }
+    if rate_millionths >= RATE_MILLIONTHS_CEILING {
+        return Err(CurrencyError::validation(
+            "rate_millionths",
+            "rate magnitude is not a plausible exchange rate; rate_millionths must be below 10000000000000000",
+        ));
+    }
+    Ok(())
+}
+
 /// Canonical stored form of an effective date: zero-padded
 /// `YYYY-MM-DD`, or a validation refusal.
 ///
@@ -121,6 +150,7 @@ fn usable_stored_rate(alias: &str) -> String {
     format!(
         "typeof({alias}rate_millionths) = 'integer' \
          AND {alias}rate_millionths > 0 \
+         AND {alias}rate_millionths < {ceiling} \
          AND typeof({alias}id) = 'text' \
          AND typeof({alias}source) = 'text' \
          AND typeof({alias}created_at) = 'text' \
@@ -140,6 +170,7 @@ fn usable_stored_rate(alias: &str) -> String {
                      WHERE cf.code = {alias}from_currency AND {usable_from}) \
          AND EXISTS (SELECT 1 FROM currencies ct \
                      WHERE ct.code = {alias}to_currency AND {usable_to})",
+        ceiling = RATE_MILLIONTHS_CEILING,
         usable_from = usable_stored_currency("cf."),
         usable_to = usable_stored_currency("ct.")
     )
@@ -205,37 +236,6 @@ fn canonical_format_setting(
             format!("{field} must be one of {}; got {raw:?}", allowed.join("/")),
         ))
     }
-}
-
-/// Canonical form of a stored currency-format setting value.
-///
-/// The write side (`canonical_format_setting`) refuses values
-/// outside the vocabulary, but rows written before that refusal --
-/// or hand-edited since -- can hold a padded or upper-case
-/// spelling of a real value. The getters promise a closed
-/// vocabulary and downstream readers match it exactly, so
-/// returning the stored spelling reads as a different setting: a
-/// stored `"COMMA"` decimal separator matches neither `"dot"` nor
-/// `"comma"` and amounts render with the wrong separator, and a
-/// stored `"DOT"` thousands separator ungroups large amounts.
-/// The strict platform typed getters would refuse `" CODE "`
-/// before normalisation could run, so -- like the bridge
-/// thousands-separator DTO -- read the raw row, normalise, then
-/// validate against the vocabulary: a real value's spelling
-/// canonicalises, a genuinely bogus value still refuses naming
-/// the field instead of silently reading as the default, and an
-/// absent row keeps the setting's default.
-fn stored_format_setting(
-    conn: &Connection,
-    key: &'static str,
-    field: &'static str,
-    default: &'static str,
-    allowed: &[&str],
-) -> Result<String, CurrencyError> {
-    let Some(raw) = platform_core::settings::Settings::get(conn, key)? else {
-        return Ok(default.into());
-    };
-    canonical_format_setting(field, &raw, allowed)
 }
 
 /// Database access repository for currency and exchange-rate data.
@@ -536,12 +536,7 @@ impl<'a> CurrencyRepository<'a> {
         source: &str,
         effective_date: &str,
     ) -> Result<ExchangeRateRow, CurrencyError> {
-        if rate_millionths <= 0 {
-            return Err(CurrencyError::validation(
-                "rate_millionths",
-                "rate must be strictly positive; zero and negative exchange rates are not valid",
-            ));
-        }
+        validate_rate_millionths(rate_millionths)?;
         if from_currency.trim().is_empty() {
             return Err(CurrencyError::validation(
                 "from_currency",
@@ -663,12 +658,7 @@ impl<'a> CurrencyRepository<'a> {
         source: &str,
         effective_date: &str,
     ) -> Result<ExchangeRateRow, CurrencyError> {
-        if rate_millionths <= 0 {
-            return Err(CurrencyError::validation(
-                "rate_millionths",
-                "rate must be strictly positive; zero and negative exchange rates are not valid",
-            ));
-        }
+        validate_rate_millionths(rate_millionths)?;
         if from_currency.trim().is_empty() {
             return Err(CurrencyError::validation(
                 "from_currency",
@@ -820,13 +810,14 @@ impl<'a> CurrencyRepository<'a> {
 
     /// Get the currency display format: `"symbol"` or `"code"`.
     pub fn get_currency_format(&self) -> Result<String, CurrencyError> {
-        stored_format_setting(
+        // The platform typed getter refuses a stored value outside the
+        // vocabulary (including a legacy padded/upper-case spelling)
+        // naming the key, instead of handing exact-match readers a
+        // spelling they read as a different setting; re-saving through
+        // the setter below, which canonicalises, repairs the row.
+        Ok(platform_core::settings::Settings::get_currency_format(
             self.conn,
-            platform_core::settings::keys::CURRENCY_FORMAT,
-            "currency_format",
-            "symbol",
-            &["symbol", "code"],
-        )
+        )?)
     }
 
     /// Set the currency display format.
@@ -838,13 +829,7 @@ impl<'a> CurrencyRepository<'a> {
 
     /// Get the currency symbol position: `"prefix"` or `"suffix"`.
     pub fn get_currency_symbol_position(&self) -> Result<String, CurrencyError> {
-        stored_format_setting(
-            self.conn,
-            platform_core::settings::keys::CURRENCY_SYMBOL_POSITION,
-            "currency_symbol_position",
-            "prefix",
-            &["prefix", "suffix"],
-        )
+        Ok(platform_core::settings::Settings::get_currency_symbol_position(self.conn)?)
     }
 
     /// Set the currency symbol position.
@@ -856,13 +841,7 @@ impl<'a> CurrencyRepository<'a> {
 
     /// Get the decimal separator: `"dot"` or `"comma"`.
     pub fn get_currency_decimal_separator(&self) -> Result<String, CurrencyError> {
-        stored_format_setting(
-            self.conn,
-            platform_core::settings::keys::CURRENCY_DECIMAL_SEPARATOR,
-            "currency_decimal_separator",
-            "dot",
-            &["dot", "comma"],
-        )
+        Ok(platform_core::settings::Settings::get_currency_decimal_separator(self.conn)?)
     }
 
     /// Set the decimal separator.
@@ -874,13 +853,7 @@ impl<'a> CurrencyRepository<'a> {
 
     /// Get the thousands separator: `"comma"`, `"dot"`, `"space"`, or `"none"`.
     pub fn get_currency_thousands_separator(&self) -> Result<String, CurrencyError> {
-        stored_format_setting(
-            self.conn,
-            platform_core::settings::keys::CURRENCY_THOUSANDS_SEPARATOR,
-            "currency_thousands_separator",
-            "comma",
-            &["comma", "dot", "space", "none"],
-        )
+        Ok(platform_core::settings::Settings::get_currency_thousands_separator(self.conn)?)
     }
 
     /// Set the thousands separator.

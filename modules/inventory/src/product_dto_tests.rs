@@ -1801,3 +1801,51 @@ fn map_products_to_dtos_maps_a_catalog_beyond_the_sqlite_variable_limit() {
     assert_eq!(dtos[32_766].tax_rate_ids, vec!["r-vat".to_string()]);
     assert!(dtos[1].tax_rate_ids.is_empty());
 }
+
+/// Garbled product stamps laundered onto the wire, twin of the
+/// repository door: the DTO forwards `created_at` and
+/// `price_updated_at` verbatim, so a restored/imported row (or a
+/// caller-constructed input) carrying a non-timestamp reaches the
+/// POS as a sellable tile whose price-age maths parses NaN -- the
+/// stale-price warning silently never fires -- and a
+/// control-bearing spelling reaches display/log surfaces verbatim.
+/// Refuse by field name without echoing the value; an offset
+/// spelling of a real instant canonicalises to the
+/// UTC-millisecond form every writer stamps, and the legacy blank
+/// `price_updated_at` stays absent.
+#[test]
+fn product_dto_refuses_garbled_stamps_and_canonicalises_offsets() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+    let base = store.get_product("LATTE").unwrap().unwrap();
+
+    for (field, bad) in [
+        ("created_at", "not-a-timestamp"),
+        ("created_at", "2025-01-01 00:00:00"),
+        ("price_updated_at", "garbage\u{1b}p"),
+        ("price_updated_at", "2016-12-31T23:59:60Z"),
+        ("created_at", "9999-12-31T23:00:00-02:00"),
+    ] {
+        let mut pwd = base.clone();
+        match field {
+            "created_at" => pwd.product.created_at = bad.to_string(),
+            _ => pwd.product.price_updated_at = bad.to_string(),
+        }
+        let err = map_pwd_to_dto(&store, Some(pwd))
+            .expect_err("a garbled stamp must refuse at the DTO door");
+        assert!(
+            matches!(&err, CoreError::Validation { field: f, message } if *f == field && !message.contains(bad)),
+            "{field}={bad:?}: refusal must name {field} without echoing it, got: {err:?}"
+        );
+    }
+
+    let mut pwd = base;
+    pwd.product.created_at = "2025-01-01T07:00:00+07:00".to_string();
+    pwd.product.price_updated_at = String::new();
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("an offset stamp is a real instant");
+    assert_eq!(dto.created_at, "2025-01-01T00:00:00.000Z");
+    assert_eq!(dto.price_updated_at, "");
+}

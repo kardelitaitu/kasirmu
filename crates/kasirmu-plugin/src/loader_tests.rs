@@ -936,6 +936,49 @@ fn script_declared_via_symlink_alias_refuses_the_plugin() {
     );
 }
 
+/// The hard-link spelling of the same defect: two declared names
+/// for one inode have distinct canonical paths, so a path-only
+/// identity check resolves both and the manager executes the chunk
+/// twice -- distinct `oz.on` closures, one event firing both, a
+/// queued discount queued twice. Identity is the file itself, not
+/// any one of its names.
+#[cfg(unix)]
+#[test]
+fn script_declared_via_hard_link_alias_refuses_the_plugin() {
+    let dir = kasirmu_test_support::tempdir();
+    write_plugin(
+        dir.path(),
+        "hardlinked",
+        &["main.lua", "alias.lua"],
+        &[("main.lua", "-- one inode, two declarations")],
+    );
+    std::fs::hard_link(
+        dir.path().join("hardlinked/main.lua"),
+        dir.path().join("hardlinked/alias.lua"),
+    )
+    .unwrap();
+    // Healthy neighbour: a distinct copy carrying identical bytes
+    // is a second script the author declared, not an alias -- it
+    // loads and both declarations resolve.
+    write_plugin(
+        dir.path(),
+        "copied",
+        &["main.lua", "alias.lua"],
+        &[
+            ("main.lua", "-- one inode, two declarations"),
+            ("alias.lua", "-- one inode, two declarations"),
+        ],
+    );
+    let registry = load_plugins(dir.path()).unwrap();
+    assert_eq!(
+        registry.len(),
+        1,
+        "the hard-linked plugin must be refused, the copied one kept"
+    );
+    assert_eq!(registry.plugins[0].manifest.plugin.name, "copied");
+    assert_eq!(registry.plugins[0].scripts.len(), 2);
+}
+
 /// Directory-entry cap: entries that never become plugins (junk
 /// files/dirs, manifest-less dirs, plugins skipped for unsafe
 /// scripts) never count toward MAX_PLUGINS, so without an entry

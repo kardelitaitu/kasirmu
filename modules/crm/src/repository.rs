@@ -179,6 +179,58 @@ fn is_blank_customer_identity(identity: &str) -> bool {
     foundation::identity::is_blank_identity(&stripped)
 }
 
+/// Whether a live and/or an erased stored id bearing on `id` is
+/// edged with NUL (alone or mixed with other edge whitespace or
+/// controls).
+///
+/// SQLite `TRIM` is NUL-blind — both its subject and its trim set
+/// stop at the first NUL byte — so the SQL twin predicates in the
+/// read and create doors cannot judge a `cust-1<NUL>` spelling,
+/// even though it is the same non-canonical bearing identity as a
+/// padded or control-edged one. This scan fetches only text ids
+/// whose hex carries a `00` pair (a superset of the NUL-bearing
+/// spellings; a `00` spanning a byte boundary is a false candidate
+/// the Rust judgement below discards) and strips edge whitespace
+/// and edge controls in Rust, where NUL is an ordinary control
+/// character. An interior NUL stays part of the spelling and bears
+/// on nothing. The verdict can only turn an absent or present
+/// answer into a refusal, never present a balance the SQL counts
+/// did not judge.
+fn nul_edged_twin_presence(ns: &NamespacedStore<'_>, id: &str) -> Result<(bool, bool), CrmError> {
+    let candidates = ns.own().query(
+        "SELECT CAST(id AS BLOB), erased_at FROM customers
+          WHERE typeof(id) = 'text'
+            AND id <> ?1 COLLATE BINARY
+            AND hex(id) LIKE '%00%'",
+        rusqlite::params![id],
+        |row| {
+            Ok((
+                row.get::<_, Vec<u8>>(0)?,
+                row.get::<_, rusqlite::types::Value>(1)?,
+            ))
+        },
+    )?;
+    let mut live = false;
+    let mut erased = false;
+    for (stored_bytes, erased_at) in candidates {
+        let Ok(stored) = std::str::from_utf8(&stored_bytes) else {
+            continue;
+        };
+        if !stored.contains('\0') {
+            continue;
+        }
+        let bearing_core = stored.trim_matches(|c: char| c.is_whitespace() || c.is_control());
+        if bearing_core == id {
+            if matches!(erased_at, rusqlite::types::Value::Null) {
+                live = true;
+            } else {
+                erased = true;
+            }
+        }
+    }
+    Ok((live, erased))
+}
+
 /// Project a stored email column: non-text or unparseable contact data
 /// reads as absent (see `map_customer_row`).
 fn stored_customer_email(row: &rusqlite::Row<'_>) -> Result<Option<Email>, CrmError> {
@@ -458,6 +510,29 @@ impl<'a> CrmRepository<'a> {
     /// which can only turn an absent verdict into a refusal, never
     /// present a balance the first statement did not judge.
     ///
+    /// A stored id padded with whitespace is the same rendered
+    /// identity in a non-canonical text spelling: the create door
+    /// refuses a padded id, so the row is legacy/mirrored material,
+    /// yet it carries the same balances under a spelling no canonical
+    /// lookup names. It is judged exactly like a type variant above
+    /// — a live padded twin refuses, an erased padded twin beside a
+    /// live row retires the identity, an erased padded row alone
+    /// reads absent — or the exact door would read the padded row
+    /// as absent and invite a duplicate create under one rendered
+    /// id. The trim set is the Unicode whitespace the identity seam
+    /// trims, so a tab- or NBSP-padded twin cannot slip past a
+    /// space-only trim; a padded caller spelling still reads absent,
+    /// because the twin predicate trims the stored spelling to the
+    /// exact id presented, never the other way round. Edge control
+    /// characters bear the same way — the bearing core the identity
+    /// seam defines strips edge whitespace and edge controls — since
+    /// the create door refuses any control-bearing id, so a stored
+    /// `cust-1<ESC>` is the same non-canonical legacy spelling as a
+    /// padded one; an interior control stays part of the spelling
+    /// and bears on nothing. A NUL edge bears the same way, but
+    /// SQLite `TRIM` is NUL-blind, so that spelling is judged by
+    /// the Rust-side scan in `nul_edged_twin_presence` instead.
+    ///
     /// More than one live row carrying the id refuses as an ambiguous
     /// identity, the twin of the terminal lookup: the id column is
     /// the primary key, so duplicates mean the table was
@@ -485,6 +560,18 @@ impl<'a> CrmRepository<'a> {
                              OR (typeof(id) = 'real'
                                  AND id = CAST(id AS INTEGER)
                                  AND CAST(CAST(id AS INTEGER) AS TEXT)
+                                     = ?1 COLLATE BINARY)
+                             OR (typeof(id) = 'text'
+                                 AND id <> ?1 COLLATE BINARY
+                                 AND TRIM(id, char(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+                                              13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+                                              24, 25, 26, 27, 28, 29, 30, 31, 32, 127, 128,
+                                              129, 130, 131, 132, 133, 134, 135, 136, 137,
+                                              138, 139, 140, 141, 142, 143, 144, 145, 146,
+                                              147, 148, 149, 150, 151, 152, 153, 154, 155,
+                                              156, 157, 158, 159, 160, 5760, 8192, 8193,
+                                              8194, 8195, 8196, 8197, 8198, 8199, 8200,
+                                              8201, 8202, 8232, 8233, 8239, 8287, 12288))
                                      = ?1 COLLATE BINARY))
                         AND erased_at IS NULL),
                     (SELECT COUNT(*) FROM customers
@@ -493,6 +580,18 @@ impl<'a> CrmRepository<'a> {
                              OR (typeof(id) = 'real'
                                  AND id = CAST(id AS INTEGER)
                                  AND CAST(CAST(id AS INTEGER) AS TEXT)
+                                     = ?1 COLLATE BINARY)
+                             OR (typeof(id) = 'text'
+                                 AND id <> ?1 COLLATE BINARY
+                                 AND TRIM(id, char(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+                                              13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+                                              24, 25, 26, 27, 28, 29, 30, 31, 32, 127, 128,
+                                              129, 130, 131, 132, 133, 134, 135, 136, 137,
+                                              138, 139, 140, 141, 142, 143, 144, 145, 146,
+                                              147, 148, 149, 150, 151, 152, 153, 154, 155,
+                                              156, 157, 158, 159, 160, 5760, 8192, 8193,
+                                              8194, 8195, 8196, 8197, 8198, 8199, 8200,
+                                              8201, 8202, 8232, 8233, 8239, 8287, 12288))
                                      = ?1 COLLATE BINARY))
                         AND erased_at IS NOT NULL)
              FROM customers WHERE id = ?1 COLLATE BINARY AND erased_at IS NULL LIMIT 1",
@@ -509,15 +608,30 @@ impl<'a> CrmRepository<'a> {
                          OR (typeof(id) = 'real'
                              AND id = CAST(id AS INTEGER)
                              AND CAST(CAST(id AS INTEGER) AS TEXT)
+                                 = ?1 COLLATE BINARY)
+                         OR (typeof(id) = 'text'
+                             AND id <> ?1 COLLATE BINARY
+                             AND TRIM(id, char(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
+                                          14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+                                          26, 27, 28, 29, 30, 31, 32, 127, 128, 129, 130,
+                                          131, 132, 133, 134, 135, 136, 137, 138, 139, 140,
+                                          141, 142, 143, 144, 145, 146, 147, 148, 149, 150,
+                                          151, 152, 153, 154, 155, 156, 157, 158, 159, 160,
+                                          5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198,
+                                          8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287,
+                                          12288))
                                  = ?1 COLLATE BINARY))
                     AND erased_at IS NULL",
                 rusqlite::params![id],
                 |row| row.get::<_, i64>(0),
             )?;
-            if variant_live.into_iter().next().unwrap_or(0) > 0 {
+            let (nul_live, _) = nul_edged_twin_presence(&self.ns, id)?;
+            if variant_live.into_iter().next().unwrap_or(0) > 0 || nul_live {
                 return Err(CrmError::validation(
                     "id",
-                    format!("customer id {id} is stored in a non-text form; identity is ambiguous"),
+                    format!(
+                        "customer id {id} is stored in a non-canonical form; identity is ambiguous"
+                    ),
                 ));
             }
             return Ok(None);
@@ -528,16 +642,19 @@ impl<'a> CrmRepository<'a> {
                 format!("customer id {id} matches more than one row; identity is ambiguous"),
             ));
         }
-        if erased_rows > 0 || variant_erased > 0 {
+        let (nul_live, nul_erased) = nul_edged_twin_presence(&self.ns, id)?;
+        if erased_rows > 0 || variant_erased > 0 || nul_erased {
             return Err(CrmError::validation(
                 "id",
                 format!("customer {id} has been erased and its id cannot be reused"),
             ));
         }
-        if variant_live > 0 {
+        if variant_live > 0 || nul_live {
             return Err(CrmError::validation(
                 "id",
-                format!("customer id {id} is stored in a non-text form; identity is ambiguous"),
+                format!(
+                    "customer id {id} is stored in a non-canonical form; identity is ambiguous"
+                ),
             ));
         }
         Ok(Some(customer))
@@ -712,7 +829,18 @@ impl<'a> CrmRepository<'a> {
         // judged by its exact integer value for the same reason:
         // `1234.0` renders as text `1234.0`, never the canonical
         // `1234`, while a fractional REAL names a different
-        // identity and blocks nothing.
+        // identity and blocks nothing. A whitespace-padded text id
+        // is judged the same way for the same reason: it renders as
+        // the exact id, no canonical door can name it, and planting
+        // beside it (or reusing its erased spelling) would split or
+        // resurrect one rendered identity. An edge-control spelling
+        // (`cust-1<ESC>`) is judged the same way: create refuses any
+        // control-bearing id, so it is equally non-canonical legacy
+        // material bearing on the exact identity, while an interior
+        // control remains part of a distinct spelling. A NUL edge
+        // bears the same way, but SQLite `TRIM` is NUL-blind, so
+        // that spelling is judged by the Rust-side scan in
+        // `nul_edged_twin_presence` over this same transaction.
         let existing_rows = ns.own().query(
             "SELECT erased_at FROM customers
               WHERE id = ?1 COLLATE BINARY
@@ -721,13 +849,26 @@ impl<'a> CrmRepository<'a> {
                  OR (typeof(id) = 'real'
                      AND id = CAST(id AS INTEGER)
                      AND CAST(CAST(id AS INTEGER) AS TEXT)
+                         = ?1 COLLATE BINARY)
+                 OR (typeof(id) = 'text'
+                     AND id <> ?1 COLLATE BINARY
+                     AND TRIM(id, char(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                                  16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+                                  30, 31, 32, 127, 128, 129, 130, 131, 132, 133, 134, 135,
+                                  136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146,
+                                  147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157,
+                                  158, 159, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197,
+                                  8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287,
+                                  12288))
                          = ?1 COLLATE BINARY)",
             rusqlite::params![customer.id],
             |row| row.get::<_, rusqlite::types::Value>(0),
         )?;
-        if existing_rows
-            .iter()
-            .any(|value| !matches!(value, rusqlite::types::Value::Null))
+        let (nul_live, nul_erased) = nul_edged_twin_presence(&ns, &customer.id)?;
+        if nul_erased
+            || existing_rows
+                .iter()
+                .any(|value| !matches!(value, rusqlite::types::Value::Null))
         {
             return Err(CrmError::validation(
                 "id",
@@ -746,7 +887,7 @@ impl<'a> CrmRepository<'a> {
         // no door can resolve. Produce the same storage conflict
         // the key would have, so the classification a live
         // duplicate gets does not depend on the rebuilt schema.
-        if !existing_rows.is_empty() {
+        if !existing_rows.is_empty() || nul_live {
             return Err(CrmError::Namespace(NamespaceError::Db(
                 "UNIQUE constraint failed: customers.id".to_owned(),
             )));

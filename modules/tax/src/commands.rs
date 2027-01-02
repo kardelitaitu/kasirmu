@@ -298,6 +298,81 @@ fn refuse_garbled_id(field: &'static str, id: &str) -> Result<(), CoreError> {
     })
 }
 
+/// Render a stored `is_active` value for a refusal message, whatever
+/// storage class a tampered/restored row parked in the column.
+fn shown_is_active(value: &rusqlite::types::Value) -> String {
+    use rusqlite::types::Value;
+    match value {
+        Value::Null => "NULL".into(),
+        Value::Integer(n) => n.to_string(),
+        Value::Real(r) => r.to_string(),
+        Value::Text(t) => format!("{t:?}"),
+        Value::Blob(b) => format!("blob({} bytes)", b.len()),
+    }
+}
+
+/// Refuse a stored `is_active` that is not exactly the integer 0 or
+/// 1, naming the rate. `ids` restricts the check to the rows a
+/// targeted door was asked about (chunked below SQLite's variable
+/// limit, like the core batch reads); `None` checks every row, for
+/// the listing. Every core door behind this module filters
+/// `is_active = 1` in SQL, so without this projection a
+/// tampered/restored 2 or -1 — or a type-variant flag (`'active'`
+/// TEXT, 1.5 REAL, a BLOB) the column affinity does not normalise
+/// — reads as archived on the list/rounding doors (the rate
+/// silently vanishes, its rounding directive silently drops) and
+/// as `NotFound` on the targeted doors (indistinguishable from a
+/// rate that never existed, so nothing names the corrupt field to
+/// repair). Archived (0) and unknown ids are untouched: they keep
+/// each door's documented hidden/`NotFound` contract.
+fn refuse_corrupt_is_active(conn: &Connection, ids: Option<&[&str]>) -> Result<(), CoreError> {
+    let chunks: Vec<Option<&[&str]>> = match ids {
+        None => vec![None],
+        Some(ids) => ids.chunks(500).map(Some).collect(),
+    };
+    for chunk in chunks {
+        let (sql, params): (String, Vec<&str>) = match chunk {
+            None => (
+                "SELECT id, is_active FROM tax_rates
+                 WHERE typeof(is_active) <> 'integer' OR is_active NOT IN (0, 1)
+                 ORDER BY id LIMIT 1"
+                    .into(),
+                Vec::new(),
+            ),
+            Some(chunk) => {
+                let placeholders = (1..=chunk.len())
+                    .map(|i| format!("?{i}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                (
+                    format!(
+                        "SELECT id, is_active FROM tax_rates
+                         WHERE id IN ({placeholders})
+                           AND (typeof(is_active) <> 'integer' OR is_active NOT IN (0, 1))
+                         ORDER BY id LIMIT 1"
+                    ),
+                    chunk.to_vec(),
+                )
+            }
+        };
+        let corrupt: Option<(String, rusqlite::types::Value)> = conn
+            .query_row(&sql, rusqlite::params_from_iter(params.iter()), |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?;
+        if let Some((id, is_active)) = corrupt {
+            return Err(CoreError::Validation {
+                field: "is_active",
+                message: format!(
+                    "tax rate {id} stores is_active {}, outside 0 or 1",
+                    shown_is_active(&is_active)
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 // ── Pure bodies ──────────────────────────────────────────────────────
 
 /// Business logic for listing tax rates over a locked store connection.
@@ -321,29 +396,24 @@ fn refuse_garbled_id(field: &'static str, id: &str) -> Result<(), CoreError> {
 /// anywhere while sales fall back untaxed or to another tier;
 /// vending an out-of-bound rate would present a rate the
 /// authoring door rejects as a normal editable row while pricing
-/// from it charges tax nobody authored, or negates it. Archived
-/// rows (`is_active = 0`) are filtered by the core list before
-/// the rate check, so garbage parked on a retired row cannot
+/// from it charges tax nobody authored, or negates it. A stored
+/// active row whose scope id is blank, padded, or control-bearing
+/// likewise refuses with a typed `Validation` naming
+/// `legal_entity_id` / `location_id`: NULL means unscoped, so a
+/// present-but-blank id names no tier (core's scope list would
+/// misreport it as scoped to both), and a padded/control spelling
+/// can never exact-match the tier row the scoped resolver looks
+/// up, so the rate silently never prices its tier while the
+/// listing vends it as scoped — the authoring door already names
+/// the blank target ([`scoped_scope`]), so the stored door names
+/// the same field. Archived rows (`is_active = 0`) are filtered
+/// before every check, so garbage parked on a retired row cannot
 /// block the listing.
 pub fn run_list_tax_rates(conn: &Connection) -> Result<Vec<TaxRateDto>, CoreError> {
     // Exact is_active projection, mirroring the repository door:
     // the core list's `is_active = 1` filter would otherwise hide
     // a non-boolean flag as if the rate were archived.
-    let corrupt: Option<(String, Option<i64>)> = conn
-        .query_row(
-            "SELECT id, is_active FROM tax_rates
-             WHERE is_active IS NULL OR is_active NOT IN (0, 1)
-             ORDER BY id LIMIT 1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
-    if let Some((id, is_active)) = corrupt {
-        return Err(CoreError::Validation {
-            field: "is_active",
-            message: format!("tax rate {id} stores is_active {is_active:?}, outside 0 or 1"),
-        });
-    }
+    refuse_corrupt_is_active(conn, None)?;
     let store = Store::new(conn);
     let rates = store.list_tax_rates()?;
     for rate in &rates {
@@ -357,6 +427,45 @@ pub fn run_list_tax_rates(conn: &Connection) -> Result<Vec<TaxRateDto>, CoreErro
                     kasirmu_core::db::tax::MAX_TAX_RATE_BPS
                 ),
             });
+        }
+    }
+    // Exact stored-scope projection, for the same reason as the
+    // flag/rate checks above: classify answers None for a blank
+    // scope id exactly as it does for both columns set, so core's
+    // scope list would name a mutual-exclusion fault that does
+    // not exist, and a padded/control spelling classifies as a
+    // tier the resolver's exact match can never reach. Name the
+    // garbled column instead, before the scope join runs.
+    let mut stmt = conn.prepare(
+        "SELECT id, legal_entity_id, location_id FROM tax_rates
+         WHERE is_active = 1 ORDER BY id",
+    )?;
+    let scope_rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+    for (id, legal_entity_id, location_id) in &scope_rows {
+        for (field, value) in [
+            ("legal_entity_id", legal_entity_id),
+            ("location_id", location_id),
+        ] {
+            if let Some(value) = value
+                && classify_identity(value).is_err()
+            {
+                return Err(CoreError::Validation {
+                    field,
+                    message: format!(
+                        "tax rate {id} stores {field} {value:?}, which names no tier; \
+                         NULL means unscoped"
+                    ),
+                });
+            }
         }
     }
     let scopes = store.list_tax_rate_scopes()?;
@@ -448,15 +557,20 @@ pub fn run_create_tax_rate(
 ///
 /// # Errors
 ///
-/// Returns [`CoreError`] for a blank or whitespace-bearing rate id
-/// and the mutual-exclusion refusal (typed `Validation` errors
-/// naming the field) and for any core write failure (validation
-/// / not-found on the rate row).
+/// Returns [`CoreError`] for a blank or whitespace-bearing rate id,
+/// for a stored `is_active` that is not exactly 0 or 1 (a typed
+/// `Validation` naming `is_active` — the core writers filter
+/// `is_active = 1`, so without it a corrupt flag answers the same
+/// `NotFound` as a rate that never existed), and the
+/// mutual-exclusion refusal (typed `Validation` errors naming the
+/// field) and for any core write failure (validation / not-found
+/// on the rate row).
 pub fn run_update_tax_rate(
     conn: &Connection,
     args: &UpdateTaxRateArgs,
 ) -> Result<TaxRateDto, CoreError> {
     refuse_garbled_id("id", &args.id)?;
+    refuse_corrupt_is_active(conn, Some(&[args.id.as_str()]))?;
     let store = Store::new(conn);
     let wants_scope = args.legal_entity_id.is_some()
         || args.location_id.is_some()
@@ -583,7 +697,15 @@ pub fn run_list_category_tax_rates(db: &Connection) -> Result<Vec<CategoryTaxRat
 /// silently drop the
 /// directive. A well-formed unknown id keeps the core batch
 /// contract and reads as `None`. Also returns [`CoreError`] when
-/// the batch read fails — including the core's loud refusal on an
+/// a requested row's stored `is_active` is neither 0 nor 1 (a
+/// typed `Validation` naming `is_active`, like the list door's
+/// exact projection): the core batch filters `is_active = 1` in
+/// SQL, so a tampered/restored 2, -1, or NULL on a rate carrying
+/// a statutory directive would read as `None` and silently drop
+/// the directive, rounding tax by the preference instead. A
+/// corrupt flag on a row the batch did not request does not
+/// block the read. Also returns [`CoreError`] when the batch
+/// read fails — including the core's loud refusal on an
 /// out-of-alphabet stored value.
 pub fn run_list_tax_rate_rounding_modes(
     conn: &Connection,
@@ -592,6 +714,10 @@ pub fn run_list_tax_rate_rounding_modes(
     for id in rate_ids {
         refuse_garbled_id("rate_ids", id)?;
     }
+    // Exact is_active projection for the requested rows only,
+    // mirroring the list door: archived (0) keeps reading `None`,
+    // a non-boolean flag refuses instead of hiding the directive.
+    refuse_corrupt_is_active(conn, Some(rate_ids))?;
     let store = Store::new(conn);
     store.list_tax_rate_rounding_modes(rate_ids)
 }
@@ -602,11 +728,14 @@ pub fn run_list_tax_rate_rounding_modes(
 ///
 /// Returns [`CoreError`] for a blank, whitespace-bearing, or
 /// control-bearing rate id (a typed `Validation` naming `id`,
-/// refused before any write), for the coverage-guard refusal
-/// (deleting a tier's last covering rate), and for not-found on
-/// the rate row.
+/// refused before any write), for a stored `is_active` that is
+/// not exactly 0 or 1 (a typed `Validation` naming `is_active`,
+/// where the core archive would answer `NotFound`), for the
+/// coverage-guard refusal (deleting a tier's last covering rate),
+/// and for not-found on the rate row.
 pub fn run_delete_tax_rate(conn: &Connection, id: &str) -> Result<(), CoreError> {
     refuse_garbled_id("id", id)?;
+    refuse_corrupt_is_active(conn, Some(&[id]))?;
     Store::new(conn).delete_tax_rate(id)
 }
 
@@ -617,8 +746,11 @@ pub fn run_delete_tax_rate(conn: &Connection, id: &str) -> Result<(), CoreError>
 /// # Errors
 ///
 /// Returns [`CoreError`] for a blank, whitespace-bearing, or
-/// control-bearing rate id (a typed `Validation` naming `id`) and
-/// for a well-formed but unknown (or archived) rate id (a typed
+/// control-bearing rate id (a typed `Validation` naming `id`),
+/// for a stored `is_active` that is not exactly 0 or 1 (a typed
+/// `Validation` naming `is_active`, where the existence read
+/// would answer `NotFound`), and for a well-formed but unknown
+/// (or archived) rate id (a typed
 /// `NotFound` naming the tax rate): the core counts are plain
 /// COUNTs, so without the boundary and existence checks a garbled
 /// or unknown spelling reads as all-zero and masks the real
@@ -628,6 +760,7 @@ pub fn run_tax_rate_dependency_counts(
     id: &str,
 ) -> Result<TaxRateDependencyCountsDto, CoreError> {
     refuse_garbled_id("id", id)?;
+    refuse_corrupt_is_active(conn, Some(&[id]))?;
     let store = Store::new(conn);
     if store.get_tax_rate(id)?.is_none() {
         return Err(CoreError::NotFound {
@@ -650,7 +783,10 @@ pub fn run_tax_rate_dependency_counts(
 ///
 /// Returns [`CoreError`] for a blank or whitespace-bearing
 /// category or rate id (a typed `Validation` naming the field,
-/// refused before any write), for a well-formed but unknown
+/// refused before any write), for a rate whose stored `is_active`
+/// is not exactly 0 or 1 (a typed `Validation` naming
+/// `is_active`, where the core assignment guard would answer
+/// `NotFound`), for a well-formed but unknown
 /// category id (a typed `NotFound` naming the category — the
 /// core door would answer a
 /// bare foreign-key `Db` error when rates are assigned and silent
@@ -664,6 +800,8 @@ pub fn run_set_category_tax_rates(
     for id in &args.tax_rate_ids {
         refuse_garbled_id("tax_rate_ids", id)?;
     }
+    let rate_ids: Vec<&str> = args.tax_rate_ids.iter().map(String::as_str).collect();
+    refuse_corrupt_is_active(conn, Some(&rate_ids))?;
     let store = Store::new(conn);
     if store.get_category(&args.category_id)?.is_none() {
         return Err(CoreError::NotFound {

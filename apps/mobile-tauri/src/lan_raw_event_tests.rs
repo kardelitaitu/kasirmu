@@ -365,3 +365,39 @@ fn tagged_payload_with_malformed_shape_is_other() {
         r#"{"event":"sale.completed","sale_id":"s-1","line_items":[],"total_minor":1,"currency":"IDR"}"#,
     );
 }
+
+/// The announcement payload is built from the judged producer fields
+/// only. Raw lines are cleartext, and the UI speaks `payload.course`
+/// (`useKdsRealtime` / `KdsScreen.handleCourseFired`) -- a field the
+/// producer never sends (it sends `course_id`). Carrying the frame
+/// verbatim therefore let any device on the store network add a
+/// `course` string of its choosing and have the tablet speak it,
+/// while a genuine frame never spoke its course at all. Unknown
+/// top-level and per-item fields are dropped, and `course` is the
+/// judged `course_id`.
+#[test]
+fn course_fired_announcement_carries_only_judged_fields() {
+    let value = assert_course_fired(
+        r#"{"type":"order.course_fired","sale_id":"s-1","store_id":"store-1","course_id":"main","course":"forged announcement","display_number":42,"note":"extra","items":[{"sku":"SKU-1","qty":1,"name":"Soup","course":"nested forged"}]}"#,
+    );
+    assert_eq!(value["course"], "main");
+    assert_eq!(value["course_id"], "main");
+    assert_eq!(value["sale_id"], "s-1");
+    assert_eq!(value["store_id"], "store-1");
+    assert_eq!(value["display_number"], 42);
+    assert_eq!(value["type"], "order.course_fired");
+    assert!(
+        value.get("note").is_none(),
+        "unknown fields must not ride into the UI: {value}"
+    );
+    assert!(
+        value["items"][0].get("course").is_none(),
+        "unknown item fields must not ride into the UI: {value}"
+    );
+    assert_eq!(value["items"][0]["name"], "Soup");
+    // A genuine untagged frame gains the spoken course from its
+    // judged course_id, with no display number invented.
+    let value = assert_course_fired(r#"{"sale_id":"s-1","course_id":"dessert","items":[]}"#);
+    assert_eq!(value["course"], "dessert");
+    assert!(value.get("display_number").is_none());
+}

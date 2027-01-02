@@ -12,10 +12,10 @@ use kasirmu_core::CoreError;
 use kasirmu_core::db::Store;
 use kasirmu_core::db::namespaced::{Grants, ModuleId, NamespaceError, NamespacedStore};
 use kasirmu_core::settings::keys::{
-    CREDIT_MAX_LIMIT, CREDIT_REMINDER_INTERVAL, DEFAULT_CURRENCY, RATE_SYNC_BASE_CURRENCY,
-    RECEIPT_MARGIN_BOTTOM, RECEIPT_MARGIN_LEFT, RECEIPT_MARGIN_RIGHT, RECEIPT_MARGIN_TOP,
-    TAX_ROUNDING_MODE, device_base, is_peer_named_hazard_key, is_secret_setting_key,
-    normalised_candidate,
+    CREDIT_MAX_LIMIT, CREDIT_REMINDER_INTERVAL, DEFAULT_CURRENCY, HARDWARE_TOKEN,
+    RATE_SYNC_BASE_CURRENCY, RECEIPT_MARGIN_BOTTOM, RECEIPT_MARGIN_LEFT, RECEIPT_MARGIN_RIGHT,
+    RECEIPT_MARGIN_TOP, TAX_ROUNDING_MODE, device_base, is_peer_named_hazard_key,
+    is_secret_setting_key, normalised_candidate,
 };
 
 use rusqlite::Connection;
@@ -170,6 +170,28 @@ impl<'a> SettingsRepository<'a> {
                 ),
             ));
         }
+        // The rotated hardware attestation token is a credential in
+        // everything but list membership: minted by the licence
+        // server, presented back on every status check, stored in
+        // cleartext, and on neither the secret deny list nor the
+        // non-exportable device list — so without this arm the read
+        // door hands it verbatim to an unpermissioned caller (the
+        // write door refused it only incidentally, via the
+        // `hardware.` peer-hazard prefix). Folded like the deny
+        // list, scoped spelling included; the refusal names the
+        // key, never the value.
+        let candidate = normalised_candidate(key);
+        let scoped_candidate = key
+            .split_once(':')
+            .map(|(base, _scope)| normalised_candidate(base));
+        if candidate == HARDWARE_TOKEN || scoped_candidate.as_deref() == Some(HARDWARE_TOKEN) {
+            return Err(SettingsError::validation(
+                "key",
+                format!(
+                    "{key} is the hardware attestation token — the settings mirror refuses to store or return it in cleartext"
+                ),
+            ));
+        }
         // The scoped form of a credential name is the same credential
         // under a tenant suffix; ask the same predicate about the base
         // before the first colon rather than restating the deny list.
@@ -209,6 +231,9 @@ impl<'a> SettingsRepository<'a> {
 
     /// Retrieve setting value by key. Deny-listed credential keys refuse:
     /// a row seeded by another door must not read back through this one.
+    /// The hardware attestation token refuses likewise (see
+    /// `validate_key`): it is on no deny list, but it is a cleartext
+    /// credential the licence server minted.
     /// Typed money/tax keys get the same fail-closed read: a corrupt
     /// seeded row (negative `credit.max_limit`, garbage
     /// `currency.default`, unknown `tax.rounding_mode`) refuses through
@@ -233,7 +258,8 @@ impl<'a> SettingsRepository<'a> {
     /// The key-family refusals of [`Self::set`], in their original
     /// order, extracted for RS-R1000 complexity: manager-owned,
     /// device-identity, token-revocation, audit-owned, sync-clock,
-    /// feature-flag, and peer-named hazard keys. `None` admits the
+    /// feature-flag, updater-owned, and peer-named hazard keys.
+    /// `None` admits the
     /// key to the canonical-value gate and the write.
     fn set_key_refusal(key: &str) -> Option<SettingsError> {
         // Manager-owned keys refuse on write, as on every generic
@@ -354,6 +380,29 @@ impl<'a> SettingsRepository<'a> {
                 format!("{key} is a feature-flag row — the settings mirror refuses to toggle it"),
             ));
         }
+        // Updater-owned rows refuse on write too: `updater.*` is
+        // application-owned machinery state no canonical predicate
+        // names. `updater.verified_apk` holds the file-name and
+        // sha256 pair the tablet updater records only on a
+        // verified download and re-checks before install
+        // (`require_verified_apk` in the mobile updater), so
+        // admitting it would let an untrusted-equivalent caller
+        // vouch for an APK that never verified against a manifest
+        // (or clear the vouch and strand a verified download);
+        // `updater.previous_version` and
+        // `updater.last_backup_path` are the rollback-marker pair
+        // naming the recovery point, and falsifying either makes
+        // the banner name a recovery point that is not one. The
+        // constants live in the mobile shell, which this module
+        // does not depend on, so the prefix literal is carried
+        // here — folded like the feature-flag family; reads are
+        // unaffected, paths and digests are not credentials.
+        if normalised_candidate(key).starts_with("updater.") {
+            return Some(SettingsError::validation(
+                "key",
+                format!("{key} is updater-owned state — the settings mirror refuses to rewrite it"),
+            ));
+        }
         // Peer-named hazard keys refuse on write too, asking
         // platform-core's `is_peer_named_hazard_key` rather than
         // restating its lists: `sync_server_url` is where the sync
@@ -446,7 +495,14 @@ impl<'a> SettingsRepository<'a> {
     /// dependencies, and drive kernel module lifecycle, and the
     /// stored registry loads verbatim at startup — this door does
     /// none of that, so it must not toggle a feature either.
-    /// The synthetic
+    /// Updater-owned rows (`updater.*`) refuse as well:
+    /// `updater.verified_apk` is the name+digest vouch the tablet
+    /// updater re-checks before handing an APK to the installer,
+    /// and `updater.previous_version` /
+    /// `updater.last_backup_path` are the rollback markers naming
+    /// the recovery point — a write here could vouch for an APK
+    /// that never verified against a manifest or falsify that
+    /// recovery point. The synthetic
     /// terminal id names this door for the validation
     /// question only; it stamps no delta (see below). The row itself
     /// carries the canonical local-write origin stamp — the write

@@ -3,6 +3,29 @@ export interface TableSize {
   height: number;
 }
 
+export function tableSizeFromRecord(record: { width?: number | null; height?: number | null }): TableSize {
+  return { width: record.width ?? 8, height: record.height ?? 8 };
+}
+
+export function tablePositionFromRecord(record: { pos_x?: number | null; pos_y?: number | null }): { x: number; y: number } {
+  return { x: record.pos_x ?? 0, y: record.pos_y ?? 0 };
+}
+
+export function pointerDeltaPercent(
+  start: { x: number; y: number },
+  current: { x: number; y: number },
+  bounds: { width: number; height: number },
+): { x: number; y: number } {
+  return {
+    x: ((current.x - start.x) / bounds.width) * 100,
+    y: ((current.y - start.y) / bounds.height) * 100,
+  };
+}
+
+export function hasPositiveBounds(bounds: { width: number; height: number }): boolean {
+  return bounds.width > 0 && bounds.height > 0;
+}
+
 /** Applies the floorplan's even-step and footprint bounds to a resized table. */
 export function resizeTableFromPointer(
   start: TableSize,
@@ -49,6 +72,24 @@ export function sizeForTableShape(shape: string, width: number, height: number):
     nextHeight = size;
   }
   return { width: nextWidth, height: nextHeight };
+}
+
+export function tableSizeForShape(
+  record: { width?: number | null; height?: number | null },
+  shape: string,
+): TableArrangeSize {
+  const size = tableSizeFromRecord(record);
+  return sizeForTableShape(shape, size.width, size.height);
+}
+
+export function adjustTableSizeFromRecord(
+  record: { width?: number | null; height?: number | null },
+  shape: string,
+  deltaWidth: number,
+  deltaHeight: number,
+): TableArrangeSize {
+  const size = tableSizeFromRecord(record);
+  return adjustTableSize(shape, size.width, size.height, deltaWidth, deltaHeight);
 }
 
 export function adjustTableSize(shape: string, width: number, height: number, deltaWidth: number, deltaHeight: number): TableArrangeSize {

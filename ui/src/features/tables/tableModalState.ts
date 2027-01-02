@@ -15,6 +15,20 @@ export interface NormalizedTableModalState {
   shape: string;
 }
 
+export function createTableModalState(section: string | null, sections: string[]): TableModalState {
+  return { name: '', capacity: 4, section: section || (sections[0] ?? 'Main'), shape: 'circle' };
+}
+
+export function editTableModalState(table: Table): TableModalState {
+  return {
+    id: table.id,
+    name: table.name,
+    capacity: table.capacity,
+    section: table.section || 'Main',
+    shape: table.shape || 'circle',
+  };
+}
+
 export function normalizeTableModalState(state: TableModalState): NormalizedTableModalState {
   return {
     name: state.name.trim(),

@@ -12,13 +12,15 @@ import { availableMoveDestinations, mergeDestinations } from './tableTransferCan
 import { tableStatusMutation } from './tableStatusMutation';
 import { activeTables } from './tablePoolSelection';
 import { findTableById } from './tableLookup';
-import { findTableBill, tableBillLabel } from './tableBillLookup';
+import { findTableBill } from './tableBillLookup';
 import {
   appendTable,
   removeTableById,
   replaceTableById,
   updateTableDimensions,
   updateTablePosition,
+  restoreTableDimensionsIfUnchanged,
+  restoreTablePositionIfUnchanged,
 } from './tableStateOperations';
 import { parseHeldCartRecord } from './parseHeldCartRecord';
 import type { ReservationDetails } from './tableReservationDetails';
@@ -28,15 +30,20 @@ import { useSelectedReservationDetails } from './useSelectedReservationDetails';
 import { useTableRealtimeSync } from './useTableRealtimeSync';
 import { useTableDataLoader } from './useTableDataLoader';
 import {
-  adjustTableSize,
+  adjustTableSizeFromRecord,
   moveTableFromPointer,
+  hasPositiveBounds,
+  pointerDeltaPercent,
   resizeTableFromPointer,
-  sizeForTableShape,
+  tablePositionFromRecord,
+  tableSizeForShape,
+  tableSizeFromRecord,
 } from './tableGeometry';
 import { useTableFeatureSettings } from './useTableFeatureSettings';
 import { useTableBillLookup } from './useTableBillLookup';
 import { useTableStatusLabel } from './useTableStatusLabel';
 import { useTableSectionCounts } from './useTableSectionCounts';
+import { refreshTablesBestEffort } from './refreshTablesBestEffort';
 import { useTableRefresh } from './useTableRefresh';
 import type { TableModalState, TableReservationModalState } from './tableModalState';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -67,6 +74,9 @@ import { bareTableNumber, heldCartLabel } from '@/features/sales/utils/tableLabe
 import { buildPreCheckoutBillReceipt } from '@/features/sales/payment/completedSale';
 import { mergePriceConflict, MERGE_PRICE_CONFLICT_IDS, readHeldCartPriceSettings } from './heldCartMergePricing';
 import { cartChargeAmounts, discountedTotal } from '@/features/sales/cartTotals';
+import { persistOptimisticTableEdit } from './persistOptimisticTableEdit';
+import { normalizeReservationFields } from './normalizeReservationFields';
+import { buildOpenBillHoldArgs, walkInTableBillHoldArgs } from './tableOpenBillPayload';
 import './TableManagementScreen.css';
 
 export type { TableModalState, TableReservationModalState } from './tableModalState';
@@ -2354,10 +2364,12 @@ function visibleTablesOf(tables: Table[], section: string | null): Table[] {
 /**
  * Why a section rename is refused before any write, or `null` to proceed.
  *
- * `close-edit`: nothing to rename to, the same name, or no session -- the
- * edit closes, as it always has. `keep-edit`: another section already
- * carries the name -- the edit stays open so the operator can pick a
- * different name (see the duplicate-name reasoning at the call site).
+ * `close-edit`: nothing to rename to, or the same name -- the edit
+ * closes, as it always has. `keep-edit`: another section already carries
+ * the name -- the edit stays open so the operator can pick a different
+ * name (see the duplicate-name reasoning at the call site). `no-session`:
+ * a real rename with a lapsed session -- the caller reports it and the
+ * edit stays open for retry, instead of closing mute.
  */
 // skipcq: JS-0067 -- ES module scope, not the global scope
 function renameSectionRefusal(
@@ -2365,8 +2377,9 @@ function renameSectionRefusal(
   oldName: string,
   sessionToken: string,
   sections: string[],
-): 'close-edit' | 'keep-edit' | null {
-  if (!trimmed || trimmed === oldName || !sessionToken) return 'close-edit';
+): 'close-edit' | 'keep-edit' | 'no-session' | null {
+  if (!trimmed || trimmed === oldName) return 'close-edit';
+  if (!sessionToken) return 'no-session';
   if (sections.includes(trimmed)) return 'keep-edit';
   return null;
 }
@@ -2421,7 +2434,6 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const numLocale = numLocaleOf(l10n);
   const [tables, setTables] = useState<Table[]>([]);
   const [tablePool, setTablePool] = useState<Table[]>([]);
-  const { sections, setSections, sectionsRef, sectionListWriteSeqRef, persistSectionList, addSection } = useSectionListState(sessionToken);
   const [openBills, setOpenBills] = useState<HeldCartRow[]>([]);
   /** The open-bill/tab read failed, so `openBills` is NOT authoritative.
    *
@@ -2435,7 +2447,6 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
    *  instead of asserting empty. */
   const [billsUnknown, setBillsUnknown] = useState(false);
   const [selected, setSelected] = useState<Table | null>(null);
-  const [section, setSection] = useState<string | null>(null);
   const toastCtx = useOptionalToast();
   const toastRef = useRef(toastCtx);
   toastRef.current = toastCtx;
@@ -2443,7 +2454,6 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     (toast) => toastRef.current?.addToast(toast) ?? '',
     [],
   );
-  const { getConflict, forceTakeover } = useTabLeases();
   const [printBillEnabled, setPrintBillEnabled] = useState<boolean | null>(null);
   const [tableTransferEnabled, setTableTransferEnabled] = useState<boolean | null>(null);
   const [moveTableModal, setMoveTableModal] = useState<Table | null>(null);
@@ -2458,22 +2468,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const [reserveModal, setReserveModal] = useState<TableReservationModalState | null>(null);
   const [reservingTable, setReservingTable] = useState(false);
   const reservingTableRef = useRef(false);
-  /** In-flight section renames, keyed by the section's current name. The
-   *  rename Save button has no busy/disabled state and the edit stays open
-   *  until the writes settle, so a double tap re-ran the rename: every table
-   *  in the section was written a second time from the pre-rename row spread
-   *  (a whole-row update, so the replay can revert a status/position change
-   *  that landed between the taps) and the section list persisted twice.
-   *  Keyed so a deliberate rename of another section mid-flight is not
-   *  swallowed; released in `finally` so a refused rename can be retried. */
-  const renamingSectionRef = useRef<Set<string>>(new Set());
-  // Section list writes are serialized by useSectionListState.
   const [arrangeMode, setArrangeMode] = useState(false);
   const [draggingTableId, setDraggingTableId] = useState<string | null>(null);
-  const [showManageSections, setShowManageSections] = useState(false);
-  const [newSectionInput, setNewSectionInput] = useState('');
-  const [editingSectionName, setEditingSectionName] = useState<string | null>(null);
-  const [editSectionInput, setEditSectionInput] = useState('');
   const [arrangeSelectedTableId, setArrangeSelectedTableId] = useState<string | null>(null);
   const [resizingTableId, setResizingTableId] = useState<string | null>(null);
   const resizeStartPos = useRef<{
@@ -2536,6 +2532,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     getTableBill,
     getTableReservation,
   );
+  const { getConflict, forceTakeover } = useTabLeases();
 
   // Match table with active joined table(s) if merged
   const getTableJoined = useCallback(
@@ -2553,6 +2550,17 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     setPrintBillEnabled,
     setTableTransferEnabled,
   });
+
+  const { sections, setSections, sectionsRef, sectionListWriteSeqRef, persistSectionList, addSection } = useSectionListState(sessionToken);
+  const [section, setSection] = useState<string | null>(null);
+  const [showManageSections, setShowManageSections] = useState(false);
+  const [newSectionInput, setNewSectionInput] = useState('');
+  const [editingSectionName, setEditingSectionName] = useState<string | null>(null);
+  const [editSectionInput, setEditSectionInput] = useState('');
+  /** In-flight section renames, keyed by the section's current name: a double
+   *  tap re-ran the rename, rewriting every table from the pre-rename row
+   *  spread and persisting the list twice. Released in `finally`. */
+  const renamingSectionRef = useRef<Set<string>>(new Set());
 
   const loadTables = useTableDataLoader({
     sessionToken,
@@ -2886,11 +2894,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       // stops a second attempt being issued from a view the backend has moved on from.
       // The duplicate itself is the documented, hand-resolvable trade of the
       // create-first order — this is about not hiding it.
-      try {
-        await loadTables();
-      } catch {
-        // The refresh is best-effort; the toast below already reports the failure.
-      }
+      await refreshTablesBestEffort(loadTables);
       setMoveTableModal(null);
       closeDetail();
       addToast({
@@ -2995,11 +2999,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       // Same partial-failure reasoning as handleConfirmMoveTable above: the combined
       // bill can already exist when this fires, so the plan must be re-read and the
       // dialog closed rather than left showing the pre-merge floor over changed data.
-      try {
-        await loadTables();
-      } catch {
-        // Best-effort; the toast below already reports the failure.
-      }
+      await refreshTablesBestEffort(loadTables);
       setMergeTableModal(null);
       closeDetail();
       addToast({
@@ -3036,11 +3036,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       setReservingTable(true);
       try {
         const table = reserveModal.table;
-        const guestName = reserveModal.guestName.trim();
-        const phone = reserveModal.phone.trim();
-        const partySize = reserveModal.partySize || table.capacity;
-        const time = reserveModal.time.trim();
-        const notes = reserveModal.notes.trim();
+        const { guestName, phone, partySize, time, notes } = normalizeReservationFields(reserveModal, table.capacity);
 
         const reservationPayload = {
           lines: [],
@@ -3055,15 +3051,12 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
         const label = `${table.name} · Res: ${guestName}${time ? ` (${time})` : ''}${partySize ? ` [${partySize}p]` : ''}`;
 
-        await holdCartScoped(sessionToken, {
+        await holdCartScoped(sessionToken, buildOpenBillHoldArgs({
           label,
-          cart_data: JSON.stringify(reservationPayload),
-          item_count: 0,
-          total_minor: 0,
+          cartData: JSON.stringify(reservationPayload),
           currency: storeCurrency,
-          bill_type: 'open_bill',
-          customer_name: guestName,
-        });
+          customerName: guestName,
+        }));
 
         const updated = await updateTableStatusScoped(sessionToken, table.id, 'reserved');
         setTables((prev) => replaceTableById(prev, updated));
@@ -3090,11 +3083,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         //
         // Re-reading and closing makes the screen describe what the backend holds, so a
         // retry is a deliberate act against a truthful plan rather than a blind repeat.
-        try {
-          await loadTables();
-        } catch {
-          // Best-effort; the toast below already reports the failure.
-        }
+        await refreshTablesBestEffort(loadTables);
         setReserveModal(null);
         addToast({
           message: l10nErrorMessage(err, l10n, 'tables-action-error'),
@@ -3154,7 +3143,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
             // Refresh the plan for the same reason the catch below does: the operator
             // has just been told the screen could not read the reservation, and the
             // plan they are looking at may be stale in the same way.
-            await loadTables();
+            await refreshTablesBestEffort(loadTables);
             return;
           }
           if (!parseHeldCartRecord(resFull.cart_data)) {
@@ -3166,7 +3155,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
               message: l10n.getString('tables-toast-reservation-unreadable'),
               type: 'error',
             });
-            await loadTables();
+            await refreshTablesBestEffort(loadTables);
             return;
           }
           // CREATE FIRST, DELETE SECOND — the same fix as handleConfirmMoveTable and
@@ -3207,11 +3196,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         // with the reservation already gone and the seated bill in its place while the
         // table still reads `reserved` on an unrefreshed plan. The party is then neither
         // booked nor visibly seated, and the operator has no way to see which.
-        try {
-          await loadTables();
-        } catch {
-          // Best-effort; the toast below already reports the failure.
-        }
+        await refreshTablesBestEffort(loadTables);
         addToast({
           message: l10nErrorMessage(err, l10n, 'tables-action-error'),
           type: 'error',
@@ -3235,12 +3220,13 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     }
     setArrangeSelectedTableId(t.id);
     setDraggingTableId(t.id);
-    dragOriginPos.current = { pos_x: t.pos_x ?? 0, pos_y: t.pos_y ?? 0 };
+    const { x: tableX, y: tableY } = tablePositionFromRecord(t);
+    dragOriginPos.current = { pos_x: tableX, pos_y: tableY };
     dragStartPos.current = {
       pointerX: e.clientX,
       pointerY: e.clientY,
-      tableX: t.pos_x ?? 0,
-      tableY: t.pos_y ?? 0,
+      tableX,
+      tableY,
     };
   }, [arrangeMode]);
 
@@ -3248,15 +3234,18 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     if (!arrangeMode || draggingTableId !== t.id || !dragStartPos.current || !floorplanRef.current) return;
     e.preventDefault();
     const rect = floorplanRef.current.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
+    if (!hasPositiveBounds(rect)) return;
 
-    const deltaXPercent = ((e.clientX - dragStartPos.current.pointerX) / rect.width) * 100;
-    const deltaYPercent = ((e.clientY - dragStartPos.current.pointerY) / rect.height) * 100;
+    const { x: deltaXPercent, y: deltaYPercent } = pointerDeltaPercent(
+      { x: dragStartPos.current.pointerX, y: dragStartPos.current.pointerY },
+      { x: e.clientX, y: e.clientY },
+      rect,
+    );
 
     const { x: snappedX, y: snappedY } = moveTableFromPointer(
       { x: dragStartPos.current.tableX, y: dragStartPos.current.tableY },
       { x: deltaXPercent, y: deltaYPercent },
-      { width: t.width ?? 8, height: t.height ?? 8 },
+      tableSizeFromRecord(t),
     );
 
     setTables((prev) =>
@@ -3280,38 +3269,20 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     const currentTable = tablesRef.current.find((item) => item.id === t.id);
     if (currentTable && sessionToken) {
       try {
-        await updateTableScoped(sessionToken, currentTable);
+        await persistOptimisticTableEdit({
+          sessionToken,
+          table: currentTable,
+          rollback: () => {
+            const origin = dragOriginPos.current;
+            if (!origin) return;
+            const restore = (item: Table): Table =>
+              restoreTablePositionIfUnchanged(item, currentTable, origin);
+            setTables((prev) => prev.map(restore));
+            setTablePool((prev) => prev.map(restore));
+            tablesRef.current = tablesRef.current.map(restore);
+          },
+        });
       } catch (err) {
-        // PUT THE TABLE BACK. The move was written optimistically on every pointermove
-        // (`handlePointerMoveTable`) and only persisted here, so a refused write left the
-        // table VISUALLY at the dropped position with the server holding the old one —
-        // and `tablesRef` still carrying the refused coordinates, so a retry re-sent the payload
-        // that was just rejected. Restoring both lists and the ref makes the floor plan
-        // describe reality again and makes a retry send the ORIGINAL position.
-        const origin = dragOriginPos.current;
-        if (origin) {
-          // Restore the position ONLY while the row still carries this
-          // drag's geometry. A newer arrange edit that landed while the
-          // drag write was in flight wrote the WHOLE row (dropped position
-          // included) and the backend accepted it, so rolling back over it
-          // would resurrect the pre-drag row over a landed edit and make
-          // the plan disagree with the server -- the same guard
-          // rollbackArrangeGeometry applies to inspector edits. Spreading
-          // the CURRENT item also keeps any status/name change that
-          // arrived meanwhile.
-          const restore = (item: Table): Table =>
-            item.id === currentTable.id &&
-            item.pos_x === currentTable.pos_x &&
-            item.pos_y === currentTable.pos_y &&
-            item.shape === currentTable.shape &&
-            item.width === currentTable.width &&
-            item.height === currentTable.height
-              ? { ...item, pos_x: origin.pos_x, pos_y: origin.pos_y }
-              : item;
-          setTables((prev) => prev.map(restore));
-          setTablePool((prev) => prev.map(restore));
-          tablesRef.current = tablesRef.current.map(restore);
-        }
         addToast({
           message: l10nErrorMessage(err, l10n, 'tables-action-error'),
           type: 'error',
@@ -3330,12 +3301,13 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       // ignore
     }
     setResizingTableId(t.id);
-    resizeOriginDim.current = { width: t.width ?? 8, height: t.height ?? 8 };
+    const startSize = tableSizeFromRecord(t);
+    resizeOriginDim.current = startSize;
     resizeStartPos.current = {
       pointerX: e.clientX,
       pointerY: e.clientY,
-      startW: t.width ?? 8,
-      startH: t.height ?? 8,
+      startW: startSize.width,
+      startH: startSize.height,
     };
   }, []);
 
@@ -3343,10 +3315,13 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     if (resizingTableId !== t.id || !resizeStartPos.current || !floorplanRef.current) return;
     e.preventDefault();
     const rect = floorplanRef.current.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
+    if (!hasPositiveBounds(rect)) return;
 
-    const deltaXPercent = ((e.clientX - resizeStartPos.current.pointerX) / rect.width) * 100;
-    const deltaYPercent = ((e.clientY - resizeStartPos.current.pointerY) / rect.height) * 100;
+    const { x: deltaXPercent, y: deltaYPercent } = pointerDeltaPercent(
+      { x: resizeStartPos.current.pointerX, y: resizeStartPos.current.pointerY },
+      { x: e.clientX, y: e.clientY },
+      rect,
+    );
 
     const { width: newW, height: newH } = resizeTableFromPointer(
       { width: resizeStartPos.current.startW, height: resizeStartPos.current.startH },
@@ -3375,26 +3350,20 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     const currentTable = tablesRef.current.find((item) => item.id === t.id);
     if (currentTable && sessionToken) {
       try {
-        await updateTableScoped(sessionToken, currentTable);
+        await persistOptimisticTableEdit({
+          sessionToken,
+          table: currentTable,
+          rollback: () => {
+            const origin = resizeOriginDim.current;
+            if (!origin) return;
+            const restore = (item: Table): Table =>
+              restoreTableDimensionsIfUnchanged(item, currentTable, origin);
+            setTables((prev) => prev.map(restore));
+            setTablePool((prev) => prev.map(restore));
+            tablesRef.current = tablesRef.current.map(restore);
+          },
+        });
       } catch (err) {
-        const origin = resizeOriginDim.current;
-        if (origin) {
-          // Same guard as the drag rollback above: restore the size only
-          // while the row still carries this resize's geometry, so a
-          // newer landed edit is never rolled back over.
-          const restore = (item: Table): Table =>
-            item.id === currentTable.id &&
-            item.pos_x === currentTable.pos_x &&
-            item.pos_y === currentTable.pos_y &&
-            item.shape === currentTable.shape &&
-            item.width === currentTable.width &&
-            item.height === currentTable.height
-              ? { ...item, width: origin.width, height: origin.height }
-              : item;
-          setTables((prev) => prev.map(restore));
-          setTablePool((prev) => prev.map(restore));
-          tablesRef.current = tablesRef.current.map(restore);
-        }
         addToast({
           message: l10nErrorMessage(err, l10n, 'tables-action-error'),
           type: 'error',
@@ -3429,11 +3398,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     if (!sessionToken || !arrangeSelectedTableId) return;
     const currentTable = tablesRef.current.find((item) => item.id === arrangeSelectedTableId);
     if (!currentTable) return;
-    const { width: w, height: h } = sizeForTableShape(
-      newShape,
-      currentTable.width ?? 8,
-      currentTable.height ?? 8,
-    );
+    const { width: w, height: h } = tableSizeForShape(currentTable, newShape);
     const updated: Table = { ...currentTable, shape: newShape, width: w, height: h };
     setTables((prev) => replaceTableById(prev, updated));
     setTablePool((prev) => replaceTableById(prev, updated));
@@ -3452,10 +3417,9 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     if (!sessionToken || !arrangeSelectedTableId) return;
     const currentTable = tablesRef.current.find((item) => item.id === arrangeSelectedTableId);
     if (!currentTable) return;
-    const { width: newW, height: newH } = adjustTableSize(
+    const { width: newW, height: newH } = adjustTableSizeFromRecord(
+      currentTable,
       currentTable.shape,
-      currentTable.width ?? 8,
-      currentTable.height ?? 8,
       deltaW,
       deltaH,
     );
@@ -3529,16 +3493,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       pendingRef.current = table.id;
       setPendingId(table.id);
       try {
-        const customerName = `Walk-in [${partySize}p]`;
-        await holdCartScoped(sessionToken, {
-          label: tableBillLabel(table.name, customerName),
-          cart_data: JSON.stringify({ lines: [], customerName, tableNumber: table.name, partySize }),
-          item_count: 0,
-          total_minor: 0,
-          currency: storeCurrency,
-          bill_type: 'open_bill',
-          customer_name: customerName,
-        });
+        await holdCartScoped(sessionToken, walkInTableBillHoldArgs(table.name, partySize, storeCurrency));
 
         let updated: Table = table;
         try {
@@ -3577,7 +3532,13 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     async (e: React.FormEvent) => {
       e.preventDefault();
       const trimmed = newSectionInput.trim();
-      if (!trimmed || !sessionToken) return;
+      if (!trimmed) return;
+      if (!sessionToken) {
+        // Reported, not dropped: the operator submits and nothing happens.
+        // The input stays intact so the add can be retried after sign-in.
+        addToast({ message: requiredLocalized(l10n, 'pos-toast-auth-required'), type: 'warning' });
+        return;
+      }
       // No duplicate pre-check here: the optimistic list contains a pending
       // add, so only addSection can tell a genuine duplicate from a second
       // tap on an add still in flight (see useSectionListState).
@@ -3620,6 +3581,11 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         return;
       }
       if (refusal === 'keep-edit') return;
+      if (refusal === 'no-session') {
+        // Reported, not dropped, and the edit stays open for retry.
+        addToast({ message: requiredLocalized(l10n, 'pos-toast-auth-required'), type: 'warning' });
+        return;
+      }
       // Re-entry guard, taken AFTER every refusal above so an ordinary tap
       // still reaches it; see renamingSectionRef.
       if (renamingSectionRef.current.has(oldName)) return;
@@ -3750,7 +3716,13 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
   const confirmDeleteSection = useCallback(
     async (secName: string) => {
-      if (!sessionToken || secName === 'Main') return;
+      if (secName === 'Main') return;
+      if (!sessionToken) {
+        // Reported, not dropped: the confirm dialog has already closed, so
+        // silence would leave the section in place with no reason given.
+        addToast({ message: requiredLocalized(l10n, 'pos-toast-auth-required'), type: 'warning' });
+        return;
+      }
       const tablesInSection = tables.filter((t) => (t.section || 'Main') === secName);
       // Rows that DID move before a refusal are tracked and moved back,
       // whichever write was refused — the same rollback

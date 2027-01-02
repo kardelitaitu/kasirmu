@@ -2764,3 +2764,143 @@ fn set_refuses_sync_clock_counter_but_get_still_reads_it() {
         Some("ordinary")
     );
 }
+
+/// Updater-owned rows (`updater.*`) must refuse on the mirror write
+/// door: `updater.verified_apk` is the digest vouch the tablet
+/// updater re-checks before handing an APK to the installer
+/// (`require_verified_apk` trusts the recorded name+sha256 pair as
+/// the download that verified), and `updater.previous_version` /
+/// `updater.last_backup_path` are the rollback-marker pair naming
+/// the recovery point. No canonical predicate the mirror asks names
+/// the family (not credentials, not manager-owned, not device
+/// identity, not peer hazards), so one write through this
+/// unpermissioned door could vouch for an APK that never verified
+/// against a manifest, or falsify the recovery point. Folded
+/// prefix, seeded rows survive, reads stay open (paths and digests
+/// are not credentials), and merely similar ordinary keys write.
+#[test]
+fn set_refuses_updater_owned_rows_but_get_still_reads_them() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    let seeded = [
+        (
+            "updater.verified_apk",
+            "kasirmu-0.0.44-arm64.apk\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        ),
+        ("updater.previous_version", "0.0.43"),
+        (
+            "updater.last_backup_path",
+            "/data/cache/backups/pre_update_0.0.43_20270102_120000.db",
+        ),
+    ];
+    for (key, value) in seeded {
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+            rusqlite::params![key, value],
+        )
+        .unwrap();
+    }
+
+    for (key, _) in seeded {
+        for spelling in [key.to_owned(), key.to_ascii_uppercase()] {
+            for value in [
+                "kasirmu-9.9.9-arm64.apk\nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "",
+            ] {
+                let err = repo
+                    .set(&spelling, value)
+                    .expect_err("updater-owned rows must refuse on the mirror write door");
+                assert!(
+                    matches!(err, SettingsError::Validation { field: "key", .. }),
+                    "expected key-field validation refusal for {spelling}, got {err:?}"
+                );
+            }
+        }
+    }
+
+    for (key, value) in seeded {
+        assert_eq!(
+            repo.get(key).unwrap().as_deref(),
+            Some(value),
+            "the seeded {key} row survives every refused overwrite"
+        );
+    }
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 3, "no variant row may land through the mirror");
+
+    repo.set("updaters.verified_apk", "ordinary").unwrap();
+    assert_eq!(
+        repo.get("updaters.verified_apk").unwrap().as_deref(),
+        Some("ordinary")
+    );
+}
+
+/// The rotated hardware attestation token (`hardware.token`,
+/// platform-core `keys::HARDWARE_TOKEN`) is a credential in
+/// everything but list membership: the licence server mints it, the
+/// bridge presents it back on every status check, and it is stored
+/// in cleartext — yet it sits on neither the secret deny list nor
+/// the non-exportable device list, so the mirror's read door handed
+/// it verbatim to an unpermissioned caller (the write door already
+/// refused it only incidentally, via the `hardware.` peer-hazard
+/// prefix). Both doors refuse it now, folded and scoped spellings
+/// included, the refusal never echoes the value, the seeded row
+/// survives untouched, and a merely similar ordinary key still
+/// round-trips.
+#[test]
+fn hardware_token_refuses_on_both_mirror_doors() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    let sentinel = "hw-token-sentinel-7f3a";
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+        rusqlite::params!["hardware.token", sentinel],
+    )
+    .unwrap();
+
+    for spelling in [
+        "hardware.token",
+        "HARDWARE.TOKEN",
+        "hardware.token:tenant-a",
+    ] {
+        let err = repo
+            .get(spelling)
+            .expect_err("the hardware token must not read back through the mirror");
+        assert!(
+            matches!(err, SettingsError::Validation { field: "key", .. }),
+            "expected key-field validation refusal for {spelling}, got {err:?}"
+        );
+        assert!(
+            !format!("{err:?}").contains(sentinel),
+            "the refusal must never echo the token value"
+        );
+        let err = repo
+            .set(spelling, "planted")
+            .expect_err("the hardware token must not write through the mirror");
+        assert!(
+            matches!(err, SettingsError::Validation { field: "key", .. }),
+            "expected key-field validation refusal for {spelling}, got {err:?}"
+        );
+    }
+
+    let stored: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'hardware.token'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, sentinel, "the seeded token survives every refusal");
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 1, "no variant row may land through the mirror");
+
+    repo.set("hardware_token_note", "ordinary").unwrap();
+    assert_eq!(
+        repo.get("hardware_token_note").unwrap().as_deref(),
+        Some("ordinary")
+    );
+}

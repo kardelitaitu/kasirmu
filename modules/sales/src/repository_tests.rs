@@ -2399,6 +2399,124 @@ fn create_sale_tx_refuses_non_canonical_payment_method() {
     }
 }
 
+/// Status-aware tender coherence at the repository write doors: a
+/// deferred tender (`open_bill` / `pay_later` / `credit`) is a promise
+/// to pay and a gift-card tender is stored value, so a Completed sale
+/// stamped with either is only honest beside the kasbon receivable /
+/// card redemption the runtime settlement door writes in the sale
+/// transaction. This repository owns `sales`/`sale_lines` only -- it
+/// can neither write nor verify those companion rows -- and the
+/// service door above it (`process_checkout`) already refuses both
+/// tenders for exactly that reason. A hand-built Completed sale
+/// persisted here therefore recorded goods handed over against a
+/// debt nobody owed (absent from the kasbon screen, uncollectable)
+/// or a card that kept its full balance to spend again. The same
+/// stamps stay legitimate while the sale is not Completed (an open
+/// bill in progress, a cancelled one), and completing an Active
+/// deferred/gift-card sale through the status door is the same
+/// bypass one step later, so both doors refuse on
+/// `payment_method` before any row moves.
+#[test]
+fn repository_doors_refuse_completed_deferred_or_gift_card_tender() {
+    for method in ["open_bill", "pay_later", "credit", "gift_card"] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.status = SaleStatus::Completed;
+        sale.payment_method = Some(method.to_string());
+        let tx = conn.transaction().unwrap();
+        let err = SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .expect_err("a Completed deferred/gift-card sale must be refused");
+        tx.commit().unwrap();
+        assert!(
+            matches!(
+                &err,
+                SalesError::Validation {
+                    field: "payment_method",
+                    ..
+                }
+            ),
+            "{method}: expected Validation on `payment_method`, got {err:?}"
+        );
+        assert_eq!(count_rows(&conn, "sales"), 0, "{method}: header written");
+        assert_eq!(
+            count_rows(&conn, "sale_lines"),
+            0,
+            "{method}: lines written"
+        );
+    }
+
+    // Controls: the same stamps on a sale that has not completed,
+    // and collected/split/legacy tenders on a Completed sale.
+    for (status, method) in [
+        (SaleStatus::Pending, Some("pay_later")),
+        (SaleStatus::Active, Some("open_bill")),
+        (SaleStatus::Active, Some("gift_card")),
+        (SaleStatus::Voided, Some("credit")),
+        (SaleStatus::Completed, Some("cash")),
+        (SaleStatus::Completed, Some("split")),
+        (SaleStatus::Completed, None),
+    ] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.status = status;
+        sale.payment_method = method.map(str::to_string);
+        let tx = conn.transaction().unwrap();
+        SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .unwrap_or_else(|e| panic!("{status:?}/{method:?} must persist: {e:?}"));
+        tx.commit().unwrap();
+        assert_eq!(count_rows(&conn, "sales"), 1, "{status:?}/{method:?}");
+    }
+
+    // The status door is the same bypass one step later: an Active
+    // deferred/gift-card sale must not complete here, and the
+    // refusal leaves status and version intact. Voiding the open
+    // bill and completing a collected tender stay legal.
+    for method in ["pay_later", "gift_card"] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.status = SaleStatus::Active;
+        sale.payment_method = Some(method.to_string());
+        let tx = conn.transaction().unwrap();
+        SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .unwrap();
+        tx.commit().unwrap();
+
+        let repo = SalesRepository::new(&conn);
+        let err = repo
+            .update_sale_status(&sale.id, SaleStatus::Completed)
+            .expect_err("completing a deferred/gift-card sale must be refused");
+        assert!(
+            matches!(
+                &err,
+                SalesError::Validation {
+                    field: "payment_method",
+                    ..
+                }
+            ),
+            "{method}: expected Validation on `payment_method`, got {err:?}"
+        );
+        let fetched = repo.get_sale(&sale.id).unwrap().unwrap();
+        assert_eq!(fetched.status, SaleStatus::Active, "{method}");
+        assert_eq!(fetched.version, sale.version, "{method}: version moved");
+    }
+
+    let mut conn = fresh();
+    let mut sale = sample_sale();
+    sale.status = SaleStatus::Active;
+    sale.payment_method = Some("pay_later".to_string());
+    let tx = conn.transaction().unwrap();
+    SalesRepository::new(&tx)
+        .create_sale_tx(&tx, &sale)
+        .unwrap();
+    tx.commit().unwrap();
+    SalesRepository::new(&conn)
+        .update_sale_status(&sale.id, SaleStatus::Voided)
+        .expect("voiding an open bill stays legal");
+}
+
 /// Twin parity with kasirmu-core `update_sale_status_for_tenant`: the
 /// status write door itself enforces `SaleStatus::can_transition_to`.
 /// This repository only CAS-guarded the observed spelling, so a direct
@@ -2589,4 +2707,261 @@ fn duplicate_or_variant_sale_identity_refuses_at_read_and_status_doors() {
         ],
         "no refused identity may write status or version"
     );
+}
+
+/// Stored line identity is unique at the read door, as sale identity
+/// already is: a rebuilt/restored `sale_lines` table can lose its
+/// primary key and the `(sale_id, line_position)` uniqueness, and
+/// `get_sale` then presented both twins -- one line id carrying two
+/// amounts, or two lines claiming one position -- so a consumer
+/// iterating the lines (refund proration, stock reversal) credits
+/// the duplicated goods twice while the header total counts them
+/// once. The write door already refuses both shapes; the read door
+/// must refuse them instead of presenting an ambiguous sale, while
+/// unique lines keep resolving.
+#[test]
+fn duplicate_stored_line_identity_refuses_at_read_door() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE sale_lines;
+         CREATE TABLE sale_lines (
+             id TEXT, sale_id TEXT NOT NULL, sku TEXT NOT NULL,
+             qty INTEGER NOT NULL, unit_minor INTEGER NOT NULL,
+             line_minor INTEGER NOT NULL,
+             line_position INTEGER NOT NULL,
+             tax_minor INTEGER NOT NULL DEFAULT 0,
+             tax_rate_id TEXT, tax_breakdown_json TEXT,
+             serial_number TEXT, course TEXT, modifiers_json TEXT,
+             currency TEXT NOT NULL
+         );
+         INSERT INTO sales
+             (id, status, total_minor, line_count, currency, created_at, updated_at, subtotal_minor)
+         VALUES
+             ('sale-lines-dup-id', 'completed', 700, 1, 'USD',
+              '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 700),
+             ('sale-lines-dup-pos', 'completed', 1200, 2, 'USD',
+              '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 1200),
+             ('sale-lines-ok', 'completed', 1200, 2, 'USD',
+              '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 1200);
+         INSERT INTO sale_lines
+             (id, sale_id, sku, qty, unit_minor, line_minor, line_position, currency)
+         VALUES
+             ('line-1', 'sale-lines-dup-id', 'COFFEE', 2, 350, 700, 1, 'USD'),
+             ('line-1', 'sale-lines-dup-id', 'COFFEE', 2, 350, 700, 2, 'USD'),
+             ('line-2', 'sale-lines-dup-pos', 'COFFEE', 2, 350, 700, 1, 'USD'),
+             ('line-3', 'sale-lines-dup-pos', 'CAKE', 1, 500, 500, 1, 'USD'),
+             ('line-4', 'sale-lines-ok', 'COFFEE', 2, 350, 700, 1, 'USD'),
+             ('line-5', 'sale-lines-ok', 'CAKE', 1, 500, 500, 2, 'USD');",
+    )
+    .unwrap();
+    let repo = SalesRepository::new(&conn);
+
+    let ok = repo
+        .get_sale("sale-lines-ok")
+        .unwrap()
+        .expect("unique lines resolve");
+    assert_eq!(ok.lines.len(), 2);
+
+    let err = repo
+        .get_sale("sale-lines-dup-id")
+        .expect_err("duplicate stored line id must refuse");
+    assert!(
+        matches!(err, SalesError::Validation { field: "id", .. }),
+        "expected Validation on `id`, got {err:?}"
+    );
+
+    let err = repo
+        .get_sale("sale-lines-dup-pos")
+        .expect_err("duplicate stored line position must refuse");
+    assert!(
+        matches!(
+            err,
+            SalesError::Validation {
+                field: "line_position",
+                ..
+            }
+        ),
+        "expected Validation on `line_position`, got {err:?}"
+    );
+}
+
+/// Stored money bounds are unique to the write doors no longer:
+/// the SQLite schema carries no CHECK on `total_minor`,
+/// `unit_minor`, `line_minor`, `tendered_minor`, `discount_percent`
+/// or the tip/service columns, so a row written by a raw import,
+/// a restore, or a sync replay that bypassed settlement can hold
+/// a negative or over-ceiling amount, and `get_sale` presented it
+/// as a sale -- a negative completed total reads as money owed
+/// back, an over-ceiling total poisons every aggregate that sums
+/// it, and a partial base-currency triple is the unproven
+/// conversion the write doors refuse because loyalty reads
+/// `base_total_minor` on its own. The read door must refuse the
+/// same bounds `validate_sale_coherence` delegates to
+/// `validate_sale_charges` on write, while zero (a comped sale)
+/// and the ceiling itself stay legitimate.
+#[test]
+fn get_sale_refuses_stored_money_the_write_doors_refuse() {
+    let cases: [(&str, &str, &str); 13] = [
+        (
+            "negative total",
+            "UPDATE sales SET total_minor = -500 WHERE id = ?1",
+            "total",
+        ),
+        (
+            "over-ceiling total",
+            "UPDATE sales SET total_minor = 1000000000001 WHERE id = ?1",
+            "total",
+        ),
+        (
+            "negative subtotal",
+            "UPDATE sales SET subtotal_minor = -1 WHERE id = ?1",
+            "subtotal",
+        ),
+        (
+            "negative tax total",
+            "UPDATE sales SET tax_total_minor = -1 WHERE id = ?1",
+            "tax_total",
+        ),
+        (
+            "discount above 100",
+            "UPDATE sales SET discount_percent = 101 WHERE id = ?1",
+            "discount_percent",
+        ),
+        (
+            "negative discount",
+            "UPDATE sales SET discount_percent = -1 WHERE id = ?1",
+            "discount_percent",
+        ),
+        (
+            "negative tendered",
+            "UPDATE sales SET tendered_minor = -1 WHERE id = ?1",
+            "tendered_minor",
+        ),
+        (
+            "negative tip",
+            "UPDATE sales SET tip_minor = -1 WHERE id = ?1",
+            "tip_minor",
+        ),
+        (
+            "negative service charge",
+            "UPDATE sales SET service_charge_minor = -1 WHERE id = ?1",
+            "service_charge_minor",
+        ),
+        (
+            "partial base-currency conversion",
+            "UPDATE sales SET base_total_minor = 100 WHERE id = ?1",
+            "tender_rate_millionths",
+        ),
+        (
+            "negative unit price",
+            "UPDATE sale_lines SET unit_minor = -350 WHERE sale_id = ?1",
+            "unit_price",
+        ),
+        (
+            "negative line total",
+            "UPDATE sale_lines SET line_minor = -700 WHERE sale_id = ?1",
+            "line_total",
+        ),
+        (
+            "negative line tax",
+            "UPDATE sale_lines SET tax_minor = -5 WHERE sale_id = ?1",
+            "tax_amount",
+        ),
+    ];
+    for (label, corrupt, expected_field) in cases {
+        let mut conn = fresh();
+        let sale = sample_sale();
+        let tx = conn.transaction().unwrap();
+        SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .unwrap();
+        tx.commit().unwrap();
+        conn.execute(corrupt, params![sale.id]).unwrap();
+
+        let err = SalesRepository::new(&conn)
+            .get_sale(&sale.id)
+            .expect_err("stored money outside the write-door bounds must refuse");
+        assert!(
+            matches!(err, SalesError::Validation { field, .. } if field == expected_field),
+            "{label}: expected Validation on `{expected_field}`, got {err:?}"
+        );
+    }
+
+    // Controls: a zero-money (comped) sale and a total exactly at
+    // the ceiling both stay readable.
+    for total in [0, foundation::money::MAX_MINOR_UNITS] {
+        let mut conn = fresh();
+        let sale = sample_sale();
+        let tx = conn.transaction().unwrap();
+        SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .unwrap();
+        tx.commit().unwrap();
+        conn.execute(
+            "UPDATE sales SET total_minor = ?2 WHERE id = ?1",
+            params![sale.id, total],
+        )
+        .unwrap();
+        let fetched = SalesRepository::new(&conn)
+            .get_sale(&sale.id)
+            .unwrap()
+            .expect("in-bounds stored money resolves");
+        assert_eq!(fetched.total.minor_units, total);
+    }
+}
+
+/// The status door judges the stored tender spelling it reads, and a
+/// stored row need not have arrived through this repository's create
+/// door (which requires the canonical stamp): an imported, restored
+/// or legacy Active sale can carry a padded or cased spelling of a
+/// deferred/gift-card tender. Matching only the canonical spelling
+/// let such a sale complete here with no kasbon receivable raised
+/// and no gift card debited -- the bypass
+/// `repository_doors_refuse_completed_deferred_or_gift_card_tender`
+/// closed for the canonical spelling, one padding step later. The
+/// service door already judges the canonical stamp for exactly this
+/// reason; the status door must judge the same canonical form.
+/// Voiding the same open bill stays legal: it hands over no goods.
+#[test]
+fn update_sale_status_refuses_padded_or_cased_uncollected_tender() {
+    for stored in [" Pay_Later ", "GIFT_CARD", "\tcredit\n", "Open_Bill"] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.status = SaleStatus::Active;
+        sale.payment_method = Some("cash".to_string());
+        let tx = conn.transaction().unwrap();
+        SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .unwrap();
+        tx.commit().unwrap();
+        // The non-canonical stamp a raw import/restore/legacy row
+        // carries; the create door itself refuses this spelling.
+        conn.execute(
+            "UPDATE sales SET payment_method = ?2 WHERE id = ?1",
+            params![sale.id, stored],
+        )
+        .unwrap();
+
+        let repo = SalesRepository::new(&conn);
+        let err = repo
+            .update_sale_status(&sale.id, SaleStatus::Completed)
+            .expect_err("completing a padded/cased deferred/gift-card sale must be refused");
+        assert!(
+            matches!(
+                &err,
+                SalesError::Validation {
+                    field: "payment_method",
+                    ..
+                }
+            ),
+            "{stored:?}: expected Validation on `payment_method`, got {err:?}"
+        );
+        let fetched = repo.get_sale(&sale.id).unwrap().unwrap();
+        assert_eq!(fetched.status, SaleStatus::Active, "{stored:?}");
+        assert_eq!(fetched.version, sale.version, "{stored:?}: version moved");
+
+        repo.update_sale_status(&sale.id, SaleStatus::Voided)
+            .unwrap_or_else(|e| panic!("{stored:?}: voiding the open bill stays legal: {e:?}"));
+    }
 }

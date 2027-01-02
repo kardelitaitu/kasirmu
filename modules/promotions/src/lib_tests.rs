@@ -595,3 +595,120 @@ fn kernel_replay_and_restart_preserve_exact_grants() {
 
     kernel.stop_all().expect("stop after restart");
 }
+
+/// Failure injection on the dependency edge, mirroring the purchasing
+/// stub: the replay pin above proves a healthy kernel orders
+/// promotions after sales, but never that a *failing* sales keeps
+/// promotions down. That is the ordering property this stub exists to
+/// exercise before the discount engine migrates here: if sales fails
+/// to load or start, promotions must not advance past it (a discount
+/// module running without the sales cart it evaluates against could
+/// register handlers against a half-booted sales namespace), the
+/// failure must surface naming sales and the phase, and a retry once
+/// sales recovers must bring both up — a partial boot at the
+/// dependency must not wedge the dependent.
+#[test]
+fn failing_sales_dependency_never_advances_promotions_and_recovers() {
+    use platform_kernel::ModuleStatus;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Sales stand-in whose load/start hooks fail while the shared
+    /// flags are set.
+    #[derive(Debug)]
+    struct FailingSales {
+        fail_load: std::sync::Arc<AtomicBool>,
+        fail_start: std::sync::Arc<AtomicBool>,
+    }
+
+    impl Module for FailingSales {
+        fn id(&self) -> ModuleId {
+            "sales"
+        }
+
+        fn on_load(&mut self) -> ModuleResult {
+            if self.fail_load.load(Ordering::SeqCst) {
+                return Err(anyhow::anyhow!("sales load failed (injected)"));
+            }
+            Ok(())
+        }
+
+        fn on_start(&mut self) -> ModuleResult {
+            if self.fail_start.load(Ordering::SeqCst) {
+                return Err(anyhow::anyhow!("sales start failed (injected)"));
+            }
+            Ok(())
+        }
+    }
+
+    let fail_load = std::sync::Arc::new(AtomicBool::new(true));
+    let fail_start = std::sync::Arc::new(AtomicBool::new(true));
+    let mut kernel = Kernel::new();
+    // Register promotions FIRST: hook order must come from the declared
+    // dependency edge, not registration order.
+    kernel
+        .register(Box::new(PromotionsModule::new()))
+        .expect("register promotions");
+    kernel
+        .register(Box::new(FailingSales {
+            fail_load: std::sync::Arc::clone(&fail_load),
+            fail_start: std::sync::Arc::clone(&fail_start),
+        }))
+        .expect("register sales stand-in");
+
+    // Load phase: sales fails, promotions must stay Registered.
+    let err = kernel.load_all().expect_err("sales load failure");
+    assert!(
+        matches!(
+            err,
+            KernelError::LifecycleError {
+                module: "sales",
+                operation: "load",
+                ..
+            }
+        ),
+        "expected sales load LifecycleError, got {err:?}"
+    );
+    assert_eq!(
+        kernel.module_status(MODULE_ID),
+        Some(ModuleStatus::Registered),
+        "promotions must not load before its dependency"
+    );
+    assert_eq!(
+        kernel.module_status("sales"),
+        Some(ModuleStatus::Registered)
+    );
+
+    // Sales recovers for load but still fails start: both load, then
+    // promotions must stay Loaded rather than starting past sales.
+    fail_load.store(false, Ordering::SeqCst);
+    kernel.load_all().expect("load retry after recovery");
+    assert_eq!(kernel.module_status(MODULE_ID), Some(ModuleStatus::Loaded));
+
+    let err = kernel.start_all().expect_err("sales start failure");
+    assert!(
+        matches!(
+            err,
+            KernelError::LifecycleError {
+                module: "sales",
+                operation: "start",
+                ..
+            }
+        ),
+        "expected sales start LifecycleError, got {err:?}"
+    );
+    assert_eq!(
+        kernel.module_status(MODULE_ID),
+        Some(ModuleStatus::Loaded),
+        "promotions must not start before its dependency"
+    );
+    assert_eq!(kernel.module_status("sales"), Some(ModuleStatus::Loaded));
+    assert!(!kernel.is_started(), "kernel must not report started");
+
+    // Full recovery: retry starts both, stop tears both down.
+    fail_start.store(false, Ordering::SeqCst);
+    kernel.start_all().expect("start retry after recovery");
+    assert_eq!(kernel.module_status("sales"), Some(ModuleStatus::Started));
+    assert_eq!(kernel.module_status(MODULE_ID), Some(ModuleStatus::Started));
+    kernel.stop_all().expect("stop_all");
+    assert_eq!(kernel.module_status(MODULE_ID), Some(ModuleStatus::Stopped));
+}

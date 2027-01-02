@@ -41,10 +41,10 @@ next: none | perf: N/A
 //! # What remains
 //!
 //! The module **shell** stays: it is a registered vertical, and this repo
-//! deliberately keeps stub verticals (`purchasing`, `promotions`,
-//! `giftcards`, `kitchen`) that own a manifest, an id and dependency edges
-//! with no domain logic yet. The lifecycle hooks only log, so the registration
-//! proves the vertical is wired, not that it owns code.
+//! deliberately keeps stub verticals (`purchasing`, `promotions`) that own
+//! a manifest, an id and dependency edges with no domain logic yet. The
+//! lifecycle hooks only log, so the registration proves the vertical is
+//! wired, not that it owns code.
 //!
 //! ## Module manifest
 //!

@@ -212,8 +212,10 @@ fn blank_instance_ids_in_plan_are_not_routes() {
     let plan = serde_json::json!({"routes": [
         {"source_instance_id":"pos-main","target_instance_id":"","from_port_id":"operation-out","to_port_id":"operation-in","relationship_type":"generic"},
         {"source_instance_id":"pos-main","target_instance_id":" kds-padded","from_port_id":"operation-out","to_port_id":"operation-in","relationship_type":"generic"},
+        {"source_instance_id":"pos-main","target_instance_id":"\u{200b}","from_port_id":"operation-out","to_port_id":"operation-in","relationship_type":"generic"},
         {"source_instance_id":"pos-main","target_instance_id":"kds-good","from_port_id":"operation-out","to_port_id":"operation-in","relationship_type":"generic"},
         {"source_instance_id":"kds-good","target_instance_id":"","from_port_id":"ticket-out","to_port_id":"ticket-in","relationship_type":"ticket-routing"},
+        {"source_instance_id":"kds-good","target_instance_id":"\u{200b}","from_port_id":"ticket-out","to_port_id":"ticket-in","relationship_type":"ticket-routing"},
         {"source_instance_id":"kds-good","target_instance_id":"printer-good","from_port_id":"ticket-out","to_port_id":"ticket-in","relationship_type":"ticket-routing"}
     ]});
     assert_eq!(
@@ -248,7 +250,7 @@ fn blank_or_padded_store_id_refuses_instead_of_legacy_downgrade() {
     let conn = conn();
     kasirmu_core::Settings::set(&conn, "oz-pos/topology-runtime/store-1", r#"{"routes":[]}"#)
         .unwrap();
-    for store_id in ["", "  ", " store-1", "store-1 "] {
+    for store_id in ["", "  ", " store-1", "store-1 ", "\u{200b}"] {
         let err = resolve_runtime_kds_plan(&conn, store_id).unwrap_err();
         assert!(
             matches!(

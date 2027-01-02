@@ -20,6 +20,39 @@ const OWNER: ModuleId = ModuleId("inventory");
 /// the same declaration the governance checker reads (Phase 4 P4.1 item 2).
 const MANIFEST: &str = include_str!("../manifest.json");
 
+/// Canonicalise one product stamp to the UTC-millisecond form
+/// every producer door writes, refusing a spelling that is not a
+/// real RFC 3339 instant inside the canonical stamp space.
+/// Blank means absent (the legacy `price_updated_at` default) and
+/// canonicalises to the empty spelling. Shared by the repository
+/// and DTO doors so the twins cannot drift on what a stamp is;
+/// the offending field name is the error, and the raw value is
+/// never echoed -- it is caller-controlled and may carry control
+/// characters into logs and the wire.
+pub(crate) fn canonical_product_stamp(
+    field: &'static str,
+    raw: &str,
+) -> Result<String, &'static str> {
+    if raw.trim().is_empty() {
+        return Ok(String::new());
+    }
+    let parsed = chrono::DateTime::parse_from_rfc3339(raw).map_err(|_| field)?;
+    let instant = parsed.with_timezone(&chrono::Utc);
+    // The canonical form must stay inside the stamp space every
+    // other door writes: an offset can push the UTC instant into
+    // an expanded year (10000, or before 0000) whose spelling
+    // sorts before every digit-year stamp, and a leap second
+    // canonicalises to `:60`, which downstream readers such
+    // as JS `Date` reject. Refuse both by field name.
+    use chrono::Datelike;
+    if !(0..=9999).contains(&instant.year()) || instant.timestamp_subsec_nanos() >= 1_000_000_000 {
+        return Err(field);
+    }
+    let canonical =
+        chrono::DateTime::from_timestamp_millis(instant.timestamp_millis()).unwrap_or(instant);
+    Ok(canonical.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+}
+
 /// Repository for inventory and product database operations.
 ///
 /// Phase 3 P3.2: reaches the database through a [`NamespacedStore`] scoped to the
@@ -466,8 +499,10 @@ impl<'a> InventoryRepository<'a> {
     /// `image_hash` outside the 16-lowercase-hex Hash16 grammar,
     /// or a blank/padded/control-bearing/invisible-only
     /// `category_id` /
-    /// `default_supplier_id` reference, or a control-bearing
-    /// `brand` / `rack_location` / `unit` display field)
+    /// `default_supplier_id` reference, a control-bearing
+    /// `brand` / `rack_location` / `unit` display field, or a
+    /// garbled `created_at` / `updated_at` / `price_updated_at`
+    /// stamp)
     /// likewise refuses rather than reading back as a sellable
     /// product. The id comparison pins `COLLATE BINARY`
     /// explicitly, the twin of the CRM customer lookup: the match
@@ -475,7 +510,21 @@ impl<'a> InventoryRepository<'a> {
     /// table declares, or a case-variant spelling (`COLLATE
     /// NOCASE`) or a stored padded id (`COLLATE RTRIM`) would
     /// resolve the row — price included — that the exact spelling
-    /// alone may name.
+    /// alone may name. A second row claiming the same id under
+    /// another SQLite storage type (a BLOB carrying the id bytes,
+    /// an integer/real whose cast spelling is the id) likewise
+    /// refuses beside the text row: text equality never returns
+    /// that twin, so without the claimant check the lookup would
+    /// present the text row's price while another row claims the
+    /// identity at a different one. A type-variant row with no
+    /// text twin still resolves for no spelling. A second row
+    /// claiming the returned product's barcode (verbatim or
+    /// space-padded, which this mapper trims to the same scanner
+    /// identity) likewise refuses: `uq_products_barcode` makes
+    /// the barcode a global identity and the catalog batch door
+    /// already refuses the pair, so forwarding one row here
+    /// would present a price the scanner lookup may not resolve
+    /// to. An absent barcode is claimed by nobody.
     pub fn get_product(&self, id: &str) -> Result<Option<Product>, InventoryError> {
         if id.trim().is_empty()
             || id.trim() != id
@@ -505,6 +554,66 @@ impl<'a> InventoryRepository<'a> {
                 "id",
                 "multiple products share this id; refusing to pick one",
             ));
+        }
+        // Type-variant claimant check, twin of the duplicate
+        // guard above: the text equality cannot see a second row
+        // whose id is stored as a BLOB carrying the id bytes or
+        // as an integer/real whose cast spelling is the id (a
+        // restored/imported table rebuilt without column
+        // affinity), so that twin would claim the identity at a
+        // different price unseen. `CAST(id AS TEXT)` names all
+        // three spellings; the `typeof` arm keeps the text row
+        // itself out of the claimant set, and the check only
+        // refuses beside a row the lookup would present, so a
+        // lone type-variant row still resolves for no spelling.
+        if !rows.is_empty() {
+            let type_variant_claimants: Vec<()> = self.ns.own().query(
+                "SELECT id FROM products
+                 WHERE typeof(id) <> 'text'
+                   AND CAST(id AS TEXT) = ?1 COLLATE BINARY
+                 LIMIT 1",
+                rusqlite::params![id],
+                |_row| Ok(()),
+            )?;
+            if !type_variant_claimants.is_empty() {
+                return Err(InventoryError::validation(
+                    "id",
+                    "multiple products share this id; refusing to pick one",
+                ));
+            }
+        }
+        // Barcode-claimant check, twin of the duplicate-id guard
+        // above and of the catalog batch door's duplicate-barcode
+        // refusal (`map_products_to_dtos`): `uq_products_barcode`
+        // makes the barcode a global scanner identity, but a
+        // restored/imported table rebuilt without the unique
+        // index can carry a second row claiming the same barcode
+        // at a different price. The scanner lookup resolves
+        // `barcode = ?` with `query_row`, whichever row it scans
+        // first, so forwarding this row would present a price
+        // (and a stock identity) the scan may not ring up.
+        // `TRIM` catches the space-padded twin spelling, which
+        // this mapper trims through `Barcode::new` to the same
+        // identity; the id arm keeps the presented row itself
+        // out of the claimant set (duplicate ids already refused
+        // above), and an absent barcode is claimed by nobody, so
+        // barcode-less products never collide. The barcode
+        // itself is not echoed in the refusal.
+        if let Some(barcode) = rows.first().and_then(|product| product.barcode.as_ref()) {
+            let barcode_claimants: Vec<()> = self.ns.own().query(
+                "SELECT id FROM products
+                 WHERE TRIM(barcode) = ?1 COLLATE BINARY
+                   AND NOT (id = ?2 COLLATE BINARY)
+                 LIMIT 1",
+                rusqlite::params![barcode.as_str(), id],
+                |_row| Ok(()),
+            )?;
+            if !barcode_claimants.is_empty() {
+                return Err(InventoryError::validation(
+                    "barcode",
+                    "multiple products share this barcode; refusing to pick one",
+                ));
+            }
         }
         Ok(rows.into_iter().next())
     }
@@ -538,6 +647,28 @@ impl<'a> InventoryRepository<'a> {
             "stored default supplier id must not be blank, padded, control-bearing, or only invisible characters; refusing to forward a reference no exact-match lookup can resolve",
         )?;
 
+        // Stored-stamp guard: the three stamps are unconstrained
+        // TEXT, so a restored/imported row can carry a garbled or
+        // control-bearing spelling no producer door mints.
+        // Forwarding it hands back a sellable product whose
+        // stamps sort lexicographically among real instants and
+        // parse as NaN in date consumers; canonicalise real
+        // instants and refuse the rest by field name.
+        let stamp = |field: &'static str, index: usize| -> Result<String, InventoryError> {
+            let raw: String = row.get(index)?;
+            canonical_product_stamp(field, &raw).map_err(|field| {
+                InventoryError::validation(
+                    field,
+                    format!(
+                        "stored {field} must be an RFC 3339 timestamp; refusing to forward a garbled stamp"
+                    ),
+                )
+            })
+        };
+        let created_at = stamp("created_at", 7)?;
+        let updated_at = stamp("updated_at", 8)?;
+        let price_updated_at = stamp("price_updated_at", 9)?;
+
         Ok(Product {
             id: row.get(0)?,
             sku,
@@ -548,9 +679,9 @@ impl<'a> InventoryRepository<'a> {
             },
             category_id,
             barcode,
-            created_at: row.get(7)?,
-            updated_at: row.get(8)?,
-            price_updated_at: row.get(9)?,
+            created_at,
+            updated_at,
+            price_updated_at,
             // Every remaining column propagates its read with `?`, never
             // `unwrap_or`. `track_serial`/`version`/`cost_minor` are
             // NOT NULL with schema defaults and the text columns are

@@ -417,7 +417,12 @@ fn blank_target_instance_refuses_and_creates_no_unreachable_ticket() {
     for targets in [
         vec![String::default()],
         vec!["  ".to_owned()],
-        vec!["kds-main".to_owned(), String::default()],
+        vec!["kds-main".to_owned(), String::new()],
+        // Invisible-only (zero-width) names no display either: it is
+        // neither whitespace nor control, so the identity gate alone
+        // stamped the paid ticket for an instance that cannot exist.
+        vec!["\u{200b}".to_owned()],
+        vec!["kds-main".to_owned(), "\u{feff}".to_owned()],
     ] {
         let err = create_from_sale(&conn, &sale.id, "store-9", Some(&targets)).unwrap_err();
         assert!(

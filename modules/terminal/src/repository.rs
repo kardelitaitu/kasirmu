@@ -131,7 +131,16 @@ impl<'a> TerminalRepository<'a> {
     /// can disagree on the secret and active flag — answering with
     /// whichever row scans first could present a deactivated
     /// register as active, secret included. The query reads at most
-    /// two rows, which is all the ambiguity verdict needs.
+    /// two rows, which is all the ambiguity verdict needs. The same
+    /// verdict names the type-variant spellings of the id — a BLOB
+    /// twin carrying the id bytes, an integer/real twin whose cast
+    /// spelling is the id — because text equality never returns
+    /// those rows, so without the claimant count the text row would
+    /// present its secret while a second row claims the same
+    /// identity under another storage type, exactly as the
+    /// `device_id` claimant check below refuses. A type-variant row
+    /// with no text twin still resolves for no spelling: the count
+    /// only refuses beside the row the lookup would present.
     ///
     /// The same ambiguity verdict covers the row's `device_id`: it
     /// is UNIQUE in the schema and is the identity a physical device
@@ -200,6 +209,22 @@ impl<'a> TerminalRepository<'a> {
                 format!("terminal is_active must be 0 or 1, got {is_active}"),
             )
         })?;
+        let id_claimants: Vec<()> = self.ns.own().query(
+            "SELECT id FROM terminals
+             WHERE id = ?1 COLLATE BINARY
+                OR id = CAST(?1 AS BLOB)
+                OR (typeof(id) IN ('integer', 'real')
+                    AND CAST(id AS TEXT) = ?1 COLLATE BINARY)
+             LIMIT 2",
+            rusqlite::params![id],
+            |_row| Ok(()),
+        )?;
+        if id_claimants.len() > 1 {
+            return Err(TerminalError::validation(
+                "id",
+                format!("terminal id {id} matches more than one row; identity is ambiguous"),
+            ));
+        }
         let claimants: Vec<()> = self.ns.own().query(
             "SELECT id FROM terminals
              WHERE device_id = ?1 COLLATE BINARY

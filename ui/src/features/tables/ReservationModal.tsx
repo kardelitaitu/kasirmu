@@ -3,6 +3,7 @@ import { requiredLocalized } from "@/components";
 import { Button } from "@/components/Button";
 import type { ReservationDetails } from "./tableReservationDetails";
 import type { Table } from "@/api/tables";
+import { parseReservationPartySize } from "./parseReservationPartySize";
 interface ReservationModalProps {
   reservation: ReservationDetails & { table: Table };
   reserving: boolean;
@@ -90,7 +91,7 @@ export function ReservationModal({
                   onChange={(e) =>
                     onChange({
                       ...reservation,
-                      partySize: Math.max(1, parseInt(e.target.value, 10) || 1),
+                      partySize: parseReservationPartySize(e.target.value),
                     })
                   }
                 />

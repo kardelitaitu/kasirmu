@@ -45,6 +45,37 @@ pub struct ExchangeRateDto {
 const EXCHANGE_RATE_COLS: &str =
     "id, from_currency, to_currency, rate_millionths, source, effective_date, created_at";
 
+/// Exclusive ceiling on a usable `rate_millionths`: a real rate at or
+/// above 1e10 (1e16 millionths) is garbage magnitude, not an FX rate.
+///
+/// Rate-sync refuses such magnitudes before they reach the local
+/// repository, and that repository refuses them at its write doors
+/// and stored-row predicate (modules-currency, 9a8df0098). This
+/// PG/REST twin checked only `> 0`, so a REST create could persist up
+/// to `i64::MAX` millionths -- a ~9.2e12 rate, past the JS
+/// safe-integer range -- and every PG read then offered it as the
+/// current conversion. The bound lives here so the request
+/// validator, the create door, and the stored-row predicate share
+/// exactly one ceiling with the local twin.
+const RATE_MILLIONTHS_CEILING: i64 = 10_000_000_000_000_000;
+
+/// Refuse a rate outside the usable magnitude range, naming the field.
+fn validate_rate_millionths(rate_millionths: i64) -> Result<(), PgError> {
+    if rate_millionths <= 0 {
+        return Err(PgError::Validation(
+            "rate_millionths must be strictly positive".into(),
+        ));
+    }
+    if rate_millionths >= RATE_MILLIONTHS_CEILING {
+        return Err(PgError::Validation(
+            "rate_millionths magnitude is not a plausible exchange rate; \
+             rate_millionths must be below 10000000000000000"
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 fn row_to_exchange_rate(row: &tokio_postgres::Row) -> ExchangeRateDto {
     ExchangeRateDto {
         id: row.get(0),
@@ -79,7 +110,8 @@ pub fn canonical_effective_date(raw: &str) -> Result<String, PgError> {
 /// Validate a create-rate request exactly like the desktop/tablet
 /// command layer (`validate_create_rate_args`, CUR-05) so the REST and
 /// IPC surfaces cannot drift: ISO-4217 codes, distinct pair, strictly
-/// positive rate, optional strict `YYYY-MM-DD` effective date.
+/// positive rate below the garbage-magnitude ceiling, optional
+/// strict `YYYY-MM-DD` effective date.
 pub fn validate_exchange_rate_request(
     from_currency: &str,
     to_currency: &str,
@@ -110,11 +142,7 @@ pub fn validate_exchange_rate_request(
             "from_currency and to_currency must differ".into(),
         ));
     }
-    if rate_millionths <= 0 {
-        return Err(PgError::Validation(
-            "rate_millionths must be strictly positive".into(),
-        ));
-    }
+    validate_rate_millionths(rate_millionths)?;
     if let Some(d) = effective_date {
         // Same parser as the command layer (CUR-05): chrono's %Y-%m-%d,
         // which accepts non-zero-padded forms like "2026-8-1" — REST and
@@ -127,7 +155,8 @@ pub fn validate_exchange_rate_request(
 
 /// SQL predicate for a stored exchange-rate row a converter may use.
 ///
-/// Writes refuse a non-positive rate, a same-currency pair, and any
+/// Writes refuse a non-positive or garbage-magnitude rate, a
+/// same-currency pair, and any
 /// effective date that is not a real zero-padded `YYYY-MM-DD` date,
 /// but the schema carries no CHECK on any of them, so a
 /// legacy/foreign writer can leave such rows behind. Returning one
@@ -147,10 +176,12 @@ pub fn validate_exchange_rate_request(
 fn usable_stored_rate(alias: &str) -> String {
     format!(
         "{alias}rate_millionths > 0 \
+         AND {alias}rate_millionths < {ceiling} \
          AND upper({alias}from_currency) <> upper({alias}to_currency) \
          AND {alias}effective_date ~ '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}$' \
          AND substring({alias}effective_date from 6 for 2) BETWEEN '01' AND '12' \
-         AND substring({alias}effective_date from 9 for 2) BETWEEN '01' AND '31'"
+         AND substring({alias}effective_date from 9 for 2) BETWEEN '01' AND '31'",
+        ceiling = RATE_MILLIONTHS_CEILING
     )
 }
 
@@ -256,6 +287,10 @@ pub async fn create_exchange_rate_pg(
     source: &str,
     effective_date: &str,
 ) -> Result<ExchangeRateDto, PgError> {
+    // Refuse garbage magnitude at this door too, not only in the
+    // request validator, so no caller can persist it by skipping
+    // validation (twin of the local repository write doors).
+    validate_rate_millionths(rate_millionths)?;
     let client = pool
         .get()
         .await

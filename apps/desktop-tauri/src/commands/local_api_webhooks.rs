@@ -104,14 +104,16 @@ async fn own_ports(state: &AppState) -> Vec<u16> {
             crate::setup_local_api::TERMINAL_CHANNEL_PORT,
         ]
     };
-    let mut running = Vec::new();
-    if let Some(handle) = state.local_api.lock().await.as_ref() {
-        running.push(handle.port);
-    }
-    if let Some(handle) = state.local_api_lan.lock().await.as_ref() {
-        running.push(handle.port);
-    }
-    crate::setup_local_api::merge_own_ports(configured.into_iter().chain(running))
+    let loopback = state.local_api.lock().await.as_ref().map(|h| h.port);
+    let lan = state.local_api_lan.lock().await.as_ref().map(|h| h.port);
+    assemble_own_ports(configured, loopback, lan)
+}
+
+/// Pure assembly of the refusal set: configured ports plus each
+/// running handle's bound port, deduped. Split out so the LAN arm
+/// is pinnable without standing up a TLS listener.
+fn assemble_own_ports(configured: [u16; 3], loopback: Option<u16>, lan: Option<u16>) -> Vec<u16> {
+    crate::setup_local_api::merge_own_ports(configured.into_iter().chain(loopback).chain(lan))
 }
 
 /// Entitlements on the global DB with the desktop caps policy

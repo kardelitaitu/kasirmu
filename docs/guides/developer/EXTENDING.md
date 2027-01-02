@@ -545,7 +545,7 @@ handler's terminal-identity check is its gate).
   `rate_millionths <= 0` row reads as absent in history, latest-per-pair,
   and pair lookup — a newer zero does not shadow the pair's valid rate,
   and a pair with only non-positive rows 404s — on the Postgres path as
-  on SQLite.
+  on SQLite. Writes likewise refuse garbage magnitude — `rate_millionths >= 10000000000000000` (real rate at or above 1e10, the rate-sync bound) — and stored rows at or above it read as absent the same way, on Postgres and SQLite alike; just below the ceiling stays valid.
 - **Timestamps** ISO-8601 / RFC-3339. **IDs** UUID v7 strings.
 - **Errors are currently flat:** `{"error": "machine_readable_or_message"}`,
   with `required` on scope refusals and `rejected` on mint refusals (§4.1/§5).

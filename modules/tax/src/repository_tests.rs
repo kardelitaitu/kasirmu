@@ -433,3 +433,48 @@ fn list_tax_rates_breaks_name_ties_by_id() {
         .collect();
     assert_eq!(ids, vec!["t-z", "t-a", "t-b"]);
 }
+
+/// Type-variant stored `is_active` refuses as the same typed
+/// `Validation` the integer spellings (2/-1) get, on both
+/// repository doors: a TEXT `'active'`, a REAL 1.5, or a BLOB
+/// survives the column affinity unnormalised, and projecting it
+/// through an `i64` read used to surface an opaque `Db`
+/// conversion error naming neither the field nor the rate —
+/// while the SQL `is_active = 1` doors elsewhere hide the row
+/// entirely, so this refusal is the operator's only signal that
+/// the rate vanished rather than never existed.
+#[test]
+fn type_variant_is_active_refuses_as_validation_on_get_and_list() {
+    let conn = fresh();
+    seed_tax_rate(&conn, "t-1", "VAT", 1100, true, true);
+    let repo = TaxRepository::new(&conn);
+    assert!(repo.get_tax_rate("t-1").unwrap().is_some());
+
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    for bad in ["'active'", "1.5", "x'01'"] {
+        conn.execute(
+            &format!("UPDATE tax_rates SET is_active = {bad} WHERE id = 't-1'"),
+            [],
+        )
+        .unwrap();
+        let err = repo.get_tax_rate("t-1").unwrap_err();
+        assert!(
+            matches!(&err, TaxError::Validation { field, .. } if *field == "is_active"),
+            "stored is_active={bad} must refuse on get naming the field, got {err:?}"
+        );
+        let err = repo.list_tax_rates().unwrap_err();
+        assert!(
+            matches!(&err, TaxError::Validation { field, .. } if *field == "is_active"),
+            "stored is_active={bad} must refuse on list naming the field, got {err:?}"
+        );
+    }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+    conn.execute("UPDATE tax_rates SET is_active = 1 WHERE id = 't-1'", [])
+        .unwrap();
+    assert!(
+        repo.get_tax_rate("t-1").unwrap().is_some(),
+        "restored boolean reads again"
+    );
+}

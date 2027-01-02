@@ -693,6 +693,63 @@ fn image_push_disable_is_not_registered_as_a_dead_daemon() {
     );
 }
 
+/// Spawn-kind census for this module: every registration, classified
+/// by whether the handed-over future loops or returns.
+///
+/// A one-shot launcher registered as a daemon reads exited/dead on
+/// every boot (the prune bug pinned above); the converse is just as
+/// wrong and behaviourally invisible while healthy -- a looping
+/// future registered as a one-shot reads Running either way, but if
+/// the loop ever returns or panics it lands as Completed instead of
+/// dead, so daemon health never sees the death. Only the source
+/// census can pin that direction, so this table is the contract:
+/// adding a spawn, dropping one, or flipping a kind must update it
+/// deliberately, with the loop evidence re-checked.
+///
+/// Classification evidence, re-derived 2027-01-02: "prune daemon" is
+/// the only one-shot -- `start_prune_task` spawns its own loop and
+/// returns. "image push" loops inside `ImagePushScheduler::run` and
+/// "email report scheduler" inside `run_scheduler_loop`; the other
+/// seven futures carry an explicit `loop` around their interval
+/// tick in this file.
+#[test]
+fn spawn_kinds_match_the_loop_classification_census() {
+    let source = include_str!("setup_daemons.rs");
+    let mut census: Vec<(&str, &str)> = Vec::new();
+    for (at, _) in source.match_indices("spawn_") {
+        let rest = &source[at..];
+        let kind = if rest.starts_with("spawn_daemon(\"") {
+            "spawn_daemon"
+        } else if rest.starts_with("spawn_once(\"") {
+            "spawn_once"
+        } else {
+            continue;
+        };
+        let name_start = kind.len() + 2;
+        let name_end = rest[name_start..]
+            .find('"')
+            .expect("spawn name is a string literal")
+            + name_start;
+        census.push((kind, &rest[name_start..name_end]));
+    }
+    assert_eq!(
+        census,
+        vec![
+            ("spawn_daemon", "image push"),
+            ("spawn_once", "prune daemon"),
+            ("spawn_daemon", "email report scheduler"),
+            ("spawn_daemon", "session cleanup"),
+            ("spawn_daemon", "kds health monitoring"),
+            ("spawn_daemon", "memo expiry sweep"),
+            ("spawn_daemon", "topology revision retention"),
+            ("spawn_daemon", "audit retention sweep"),
+            ("spawn_daemon", "trash purge sweep"),
+            ("spawn_daemon", "audit chain verification"),
+        ],
+        "every spawn in setup_daemons.rs must match its loop/one-shot classification"
+    );
+}
+
 // ── memo daemon phase 1 (round 397) ────────────────────────────────────
 //
 // The three local sweeps and the outbound snapshot used to live inside a
@@ -1541,4 +1598,189 @@ async fn audit_retention_tick_isolates_a_store_whose_sweep_fails() {
     );
     let global_conn = db.lock().await;
     assert_eq!(count(&global_conn), 0, "the global row was purged");
+}
+
+#[tokio::test]
+async fn audit_chain_verify_tick_global_failure_does_not_mask_a_broken_store() {
+    // The global database and each open store are verified
+    // independently: if the global query itself fails (its audit
+    // table gone after an interrupted migration), the tick must
+    // still walk the stores, or one broken global table would
+    // suppress every store tamper finding for as long as it stays
+    // broken. A store whose own query fails is skipped, not
+    // counted as broken -- an unreadable chain is not evidence of
+    // tampering, and inflating the count would train operators to
+    // ignore the critical log line.
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    {
+        let conn = db.lock().await;
+        conn.execute_batch("DROP TABLE audit_log")
+            .expect("drop the global audit table");
+    }
+    let (manager, _dir) = daemon_store_manager("chain-global-broken");
+    {
+        let conn = manager
+            .open_store("store-tampered")
+            .expect("open the tampered store");
+        let store_db = conn.lock().expect("lock the tampered store");
+        store_db
+            .execute(
+                "INSERT INTO audit_log (id, user_id, action, created_at, hash) VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params!["aud-t1", "user-1", "audit.write", NOW, "deadbeef"],
+            )
+            .expect("seed a tampered store row");
+    }
+    {
+        let conn = manager
+            .open_store("store-unreadable")
+            .expect("open the unreadable store");
+        let store_db = conn.lock().expect("lock the unreadable store");
+        store_db
+            .execute_batch("DROP TABLE audit_log")
+            .expect("drop the store audit table");
+    }
+
+    let (global_checked, broken_stores) = audit_chain_verify_tick(&db, &manager).await;
+    assert_eq!(
+        global_checked, 0,
+        "a failed global query checks no rows and must not invent a count"
+    );
+    assert_eq!(
+        broken_stores, 1,
+        "the tampered store still counts despite the global failure; \
+         the unreadable store does not"
+    );
+}
+
+#[test]
+fn kds_health_cleanup_still_runs_when_the_device_steps_fail_in_the_same_store() {
+    // Within one store the three steps are independent: if the device
+    // table is gone (interrupted migration, hand-edited file), marking
+    // stale and deactivating both fail and log, but order cleanup --
+    // a different table -- must still prune terminal tickets past
+    // retention. The cross-store pin cannot catch an early `continue`
+    // on the first failure, because its broken store has nothing left
+    // to observe; this store does.
+    let (manager, _dir) = daemon_store_manager("kds-within-store");
+    {
+        let conn = manager.open_store("store-g").expect("open the store db");
+        let db = conn.lock().expect("fresh store lock");
+        db.execute_batch(
+            r#"INSERT OR IGNORE INTO sales (id, total_minor, currency, line_count, status)
+                   VALUES ('sale-1', 5000, 'IDR', 1, 'completed');
+               INSERT INTO kds_orders
+                   (id, sale_id, store_id, target_instance_id, status,
+                    items_summary, item_count, display_number, kitchen_zone,
+                    priority, ticket_prefix, received_at)
+               VALUES
+                 ('old-served', 'sale-1', 'default', NULL, 'served',
+                  'Nasi x1', 1, 1, NULL, 0, '', '2020-01-01T00:00:00.000Z'),
+                 ('old-pending', 'sale-1', 'default', NULL, 'pending',
+                  'Soup x1', 1, 2, NULL, 0, '', '2020-01-01T00:00:00.000Z');
+               DROP TABLE kds_devices;"#,
+        )
+        .expect("seed the orders and drop the device table");
+    }
+
+    sweep_kds_health(&manager);
+    let conn = manager.open_store("store-g").expect("re-open the store db");
+    let db = conn.lock().expect("store lock");
+    let orders: Vec<String> = {
+        let mut stmt = db
+            .prepare("SELECT id FROM kds_orders ORDER BY id")
+            .expect("prepare the order read");
+        stmt.query_map([], |row| row.get(0))
+            .expect("run the order read")
+            .map(|row| row.expect("read one order id"))
+            .collect()
+    };
+    assert_eq!(
+        orders,
+        vec!["old-pending".to_string()],
+        "cleanup must prune the old served ticket even though both \
+         device steps failed in this store, and keep the pending one"
+    );
+}
+
+#[tokio::test]
+async fn memo_phase_one_archive_failure_does_not_block_the_other_sweeps_or_the_snapshot() {
+    // The three local sweeps fail independently: if the middle sweep
+    // (ended -> archived) errors, expiry must still land, the aged
+    // archive must still be retention-deleted, and the snapshot must
+    // still be produced -- carrying the just-expired memo as
+    // `expired`, so the cloud learns of the expiry this tick instead
+    // of a tick late, and omitting the deleted archive so its cloud
+    // copy is deleted by omission. An early return on the middle
+    // failure would strand all three. The trigger aborts only the
+    // archive-stamp update: expiry stamps status/updated_at and the
+    // retention stage deletes, so neither trips it.
+    let rows = [
+        memo_row("memo-gone", "archived", "", PAST),
+        memo_row("memo-expired", "published", PAST, ""),
+        memo_row("memo-live", "published", "", ""),
+    ]
+    .concat();
+    let db = memo_db_with(&rows);
+    {
+        let conn = db.lock().await;
+        kasirmu_core::Settings::set_sync_enabled(&conn, true).expect("enable sync");
+        kasirmu_core::Settings::set_sync_server_url(&conn, "https://sync.example").expect("url");
+        conn.execute_batch(
+            "CREATE TRIGGER memo_archive_stamp_refused \
+             BEFORE UPDATE OF archived_at ON memos \
+             WHEN NEW.archived_at IS NOT NULL \
+             BEGIN SELECT RAISE(ABORT, 'archive stamp refused'); END;",
+        )
+        .expect("install the selective archive failure");
+    }
+
+    let (_config, snapshot) = memo_sweep_phase_one(&db, NOW)
+        .await
+        .expect("a failed archive sweep must not suppress the snapshot");
+    let status_of = |id: &str| {
+        snapshot
+            .iter()
+            .find(|row| row.id == id)
+            .map(|row| row.status.as_str())
+    };
+    assert_eq!(
+        status_of("memo-expired"),
+        Some("expired"),
+        "expiry lands and travels even though archiving failed"
+    );
+    assert_eq!(
+        status_of("memo-live"),
+        Some("published"),
+        "a live memo is pushed untouched"
+    );
+    assert_eq!(
+        status_of("memo-gone"),
+        None,
+        "the aged archive is still retention-deleted and omitted"
+    );
+
+    let conn = db.lock().await;
+    let (status, archived_at): (String, Option<String>) = conn
+        .query_row(
+            "SELECT status, archived_at FROM memos WHERE id = 'memo-expired'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("read the expired memo");
+    assert_eq!(
+        status, "expired",
+        "the failed sweep left it expired, not archived"
+    );
+    assert_eq!(archived_at, None, "no archive stamp was written");
+    let remaining: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM memos WHERE id = 'memo-gone'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(
+        remaining, 0,
+        "retention deletion ran despite the archive failure"
+    );
 }

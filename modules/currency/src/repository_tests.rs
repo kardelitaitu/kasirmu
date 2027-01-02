@@ -2709,65 +2709,131 @@ fn currency_format_setters_refuse_out_of_vocabulary_values_and_keep_previous() {
 }
 
 #[test]
-fn currency_format_getters_canonicalize_legacy_stored_values() {
-    // The setters refuse out-of-vocabulary values and canonicalise a
-    // padded or upper-case spelling, but rows written before that
-    // refusal -- or hand-edited since, seeded raw below -- can
-    // still hold "COMMA" or " Dot ". The
-    // getters promise a closed vocabulary and downstream readers
-    // match it exactly, so handing back the stored spelling reads
-    // as a different setting: a stored "COMMA" decimal separator
-    // matches neither "dot" nor "comma" and amounts render with
-    // the wrong separator (a 1000x misread in comma-decimal
-    // locales), and a stored "DOT" thousands separator ungroups
-    // large amounts. Like get_default_currency, the read must
-    // canonicalise a real value's spelling without a migration. A
-    // stored value outside the vocabulary entirely refuses naming
-    // the field, like the bridge thousands-separator DTO:
-    // silently substituting the default -- or handing the bogus
-    // spelling to exact-match readers -- would hide the corrupt
-    // setting from the operator.
+fn currency_format_getters_refuse_legacy_noncanonical_stored_values() {
+    // Twin drift: this door used to canonicalise a legacy padded or
+    // upper-case stored spelling on read, but the platform typed
+    // getters beneath it now refuse any stored value outside the
+    // exact vocabulary, naming the key -- so the canonicalisation
+    // could never run and this pin went red at the platform setter.
+    // The refusal is the live semantics and it is fail-closed: a
+    // stored "COMMA" decimal separator handed to exact-match readers
+    // matches neither "dot" nor "comma" and amounts render with the
+    // wrong separator (a 1000x misread in comma-decimal locales), so
+    // the read must refuse naming the key rather than guess, and
+    // re-saving through this repository's setters -- which still
+    // canonicalise a padded spelling -- repairs the row.
     let conn = fresh();
-    use platform_core::settings::{Settings as RawSettings, keys};
-    RawSettings::set(&conn, keys::CURRENCY_FORMAT, " CODE ").unwrap();
-    RawSettings::set(&conn, keys::CURRENCY_SYMBOL_POSITION, "Suffix").unwrap();
-    RawSettings::set(&conn, keys::CURRENCY_DECIMAL_SEPARATOR, "COMMA").unwrap();
-    RawSettings::set(&conn, keys::CURRENCY_THOUSANDS_SEPARATOR, " Dot ").unwrap();
+    // Plant the legacy rows directly: every current write door
+    // refuses or canonicalises these spellings, so only a
+    // pre-validation or foreign writer can leave them behind.
+    for (key, stored) in [
+        ("currency.format", " CODE "),
+        ("currency.symbol_position", "Suffix"),
+        ("currency.decimal_separator", "COMMA"),
+        ("currency.thousands_separator", " Dot "),
+    ] {
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            rusqlite::params![key, stored],
+        )
+        .unwrap();
+    }
     let repo = CurrencyRepository::new(&conn);
+    for (key, result) in [
+        ("currency.format", repo.get_currency_format()),
+        (
+            "currency.symbol_position",
+            repo.get_currency_symbol_position(),
+        ),
+        (
+            "currency.decimal_separator",
+            repo.get_currency_decimal_separator(),
+        ),
+        (
+            "currency.thousands_separator",
+            repo.get_currency_thousands_separator(),
+        ),
+    ] {
+        let err = result.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CurrencyError::Platform(platform_core::PlatformError::Validation {
+                    field,
+                    ..
+                }) if field == key
+            ),
+            "legacy stored {key} must refuse naming the key, got {err:?}"
+        );
+    }
+
+    // An out-of-vocabulary stored value refuses the same way instead
+    // of silently reading as the default.
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('currency.decimal_separator', 'banana')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [],
+    )
+    .unwrap();
+    assert!(matches!(
+        repo.get_currency_decimal_separator().unwrap_err(),
+        CurrencyError::Platform(platform_core::PlatformError::Validation {
+            field: "currency.decimal_separator",
+            ..
+        })
+    ));
+
+    // Re-saving through the setters repairs every row: a padded or
+    // upper-case spelling of a real value canonicalises at the write,
+    // and the getters then hand back the exact vocabulary.
+    repo.set_currency_format(" CODE ").unwrap();
+    repo.set_currency_symbol_position("Suffix").unwrap();
+    repo.set_currency_decimal_separator("COMMA").unwrap();
+    repo.set_currency_thousands_separator(" Dot ").unwrap();
     assert_eq!(repo.get_currency_format().unwrap(), "code");
     assert_eq!(repo.get_currency_symbol_position().unwrap(), "suffix");
     assert_eq!(repo.get_currency_decimal_separator().unwrap(), "comma");
     assert_eq!(repo.get_currency_thousands_separator().unwrap(), "dot");
 
-    RawSettings::set(&conn, keys::CURRENCY_FORMAT, "banana").unwrap();
-    let err = repo.get_currency_format().unwrap_err();
-    assert!(
-        matches!(
-            err,
-            CurrencyError::Validation {
-                field: "currency_format",
-                ..
-            }
-        ),
-        "bogus stored format must refuse naming currency_format, got {err:?}"
-    );
-    RawSettings::set(&conn, keys::CURRENCY_DECIMAL_SEPARATOR, "banana").unwrap();
-    let err = repo.get_currency_decimal_separator().unwrap_err();
-    assert!(
-        matches!(
-            err,
-            CurrencyError::Validation {
-                field: "currency_decimal_separator",
-                ..
-            }
-        ),
-        "bogus stored decimal separator must refuse naming the field, got {err:?}"
-    );
+    // Bogus stored values refuse the same way on every getter, and
     // "none" is a thousands-separator value, not a decimal one: the
     // per-setting vocabularies must not be shared on the read side
-    // either, or a stored decimal " NONE " would canonicalise into
-    // a value no decimal reader recognises.
-    RawSettings::set(&conn, keys::CURRENCY_DECIMAL_SEPARATOR, " NONE ").unwrap();
+    // either, or a stored decimal " NONE " would read as a value no
+    // decimal reader recognises.
+    for (key, stored) in [
+        ("currency.format", "banana"),
+        ("currency.decimal_separator", "banana"),
+    ] {
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            rusqlite::params![key, stored],
+        )
+        .unwrap();
+        let result = if key == "currency.format" {
+            repo.get_currency_format()
+        } else {
+            repo.get_currency_decimal_separator()
+        };
+        let err = result.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CurrencyError::Platform(platform_core::PlatformError::Validation {
+                    field,
+                    ..
+                }) if field == key
+            ),
+            "bogus stored {key} must refuse naming the key, got {err:?}"
+        );
+    }
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('currency.decimal_separator', ' NONE ')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [],
+    )
+    .unwrap();
     assert!(
         repo.get_currency_decimal_separator().is_err(),
         "stored decimal \" NONE \" must refuse, not canonicalise"
@@ -2876,4 +2942,87 @@ fn exchange_rate_doors_agree_on_tied_latest_row() {
         bounded[0].id, "later",
         "bounded list first row must be the winner"
     );
+}
+
+#[test]
+fn garbage_magnitude_rates_are_refused_and_never_returned_as_usable() {
+    // Rate-sync refuses magnitudes at or above 1e10 outright: such a
+    // value "must never reach the repository" because it persists a
+    // garbage rate (platform/startup/src/rate_sync.rs rate_to_millionths,
+    // scaled bound 1e16 millionths). The repository write doors only
+    // checked `> 0`, so the manual/API doors accepted i64::MAX
+    // millionths (a ~9.2e12 rate, past the JS safe-integer range the
+    // IPC DTO crosses) and every read door offered it as the current
+    // conversion. The bound belongs at this layer, on both write
+    // twins and on stored rows, falling back to the newest usable
+    // rate instead of converting at garbage magnitude.
+    let conn = fresh();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    seed_currency(&conn, "JPY", "392", "Japanese Yen", 0, "\u{a5}");
+    let repo = CurrencyRepository::new(&conn);
+    let legit = repo
+        .create_exchange_rate("USD", "EUR", 920_000, "ecb", "2026-01-01")
+        .unwrap();
+    for huge in [10_000_000_000_000_000_i64, i64::MAX] {
+        let err = repo
+            .create_exchange_rate("USD", "EUR", huge, "manual", "2026-02-01")
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CurrencyError::Validation {
+                    field: "rate_millionths",
+                    ..
+                }
+            ),
+            "create must refuse {huge} naming rate_millionths, got {err:?}"
+        );
+        let err = repo
+            .upsert_exchange_rate("USD", "EUR", huge, "manual", "2026-01-01")
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CurrencyError::Validation {
+                    field: "rate_millionths",
+                    ..
+                }
+            ),
+            "upsert must refuse {huge} naming rate_millionths, got {err:?}"
+        );
+    }
+    // The refused upserts must not replace the legit row.
+    let kept = repo
+        .get_latest_exchange_rate("USD", "EUR", "2026-03-01")
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept.id, legit.id);
+    assert_eq!(kept.rate_millionths, 920_000);
+    // A stored garbage-magnitude row (legacy/foreign writer) reads as
+    // absent on every door, never shadowing the legit rate.
+    conn.execute(
+        "INSERT INTO exchange_rates (id, from_currency, to_currency, rate_millionths, source, effective_date)
+         VALUES ('stored-huge', 'USD', 'EUR', ?1, 'manual', '2026-02-01')",
+        rusqlite::params![i64::MAX],
+    )
+    .unwrap();
+    let found = repo
+        .get_latest_exchange_rate("USD", "EUR", "2026-03-01")
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.id, legit.id, "stored huge rate must not shadow");
+    assert_eq!(repo.list_latest_exchange_rates().unwrap().len(), 1);
+    assert_eq!(
+        repo.list_exchange_rates_for_pair("USD", "EUR")
+            .unwrap()
+            .len(),
+        1
+    );
+    // Just inside the rate-sync bound still stores verbatim: the cap
+    // refuses garbage magnitude, not merely large legitimate rates.
+    let boundary = repo
+        .create_exchange_rate("USD", "JPY", 9_999_999_999_999_999, "manual", "2026-01-01")
+        .unwrap();
+    assert_eq!(boundary.rate_millionths, 9_999_999_999_999_999);
 }

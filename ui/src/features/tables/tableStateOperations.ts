@@ -1,5 +1,9 @@
 import type { Table } from '@/api/tables';
 
+export function tablesWithSection(tables: Table[], section: string): Table[] {
+  return tables.map((table) => ({ ...table, section }));
+}
+
 export function appendTable(tables: Table[], created: Table): Table[] {
   return [...tables, created];
 }
@@ -81,6 +85,16 @@ export function restoreTableDimensionsIfUnchanged(
       item.height === current.height
     ? { ...item, width: origin.width, height: origin.height }
     : item;
+}
+
+export function restoreTableGeometryInCollections(
+  tables: Table[],
+  tablePool: Table[],
+  before: Table,
+  optimistic: Table,
+): { tables: Table[]; tablePool: Table[] } {
+  const restore = (item: Table): Table => restoreTableGeometryIfUnchanged(item, before, optimistic);
+  return { tables: tables.map(restore), tablePool: tablePool.map(restore) };
 }
 
 export function restoreTableGeometryIfUnchanged(item: Table, before: Table, optimistic: Table): Table {

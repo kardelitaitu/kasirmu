@@ -1222,8 +1222,9 @@ fn card_for_redemption_door_order_and_balance_boundary() {
         GiftCardRefusal::CurrencyMismatch("IDR".into(), "idr".into())
     );
 
-    // The amount door itself: non-positive refuses, any positive
-    // amount passes this door (balance/due doors bound it later).
+    // The amount door itself: non-positive refuses, and so does any
+    // amount past the money ceiling (balance/due doors bound the
+    // rest later).
     for amount in [0, -1, i64::MIN] {
         assert_eq!(
             refusal_field(models::validate_redeem_amount(amount)),
@@ -1232,7 +1233,12 @@ fn card_for_redemption_door_order_and_balance_boundary() {
         );
     }
     assert!(models::validate_redeem_amount(1).is_ok());
-    assert!(models::validate_redeem_amount(i64::MAX).is_ok());
+    assert!(models::validate_redeem_amount(1_000_000_000_000).is_ok());
+    assert_eq!(
+        refusal_field(models::validate_redeem_amount(i64::MAX)),
+        "amount_minor",
+        "amount past the money ceiling refuses"
+    );
 }
 
 #[test]
@@ -1582,11 +1588,23 @@ fn redemption_replay_refuses_non_debit_stored_deltas() {
     }
 
     // Debit boundaries still honour exactly: the smallest debit and
-    // the largest representable one, each only at its own amount.
+    // the largest within-ceiling one, each only at its own amount.
+    // A debit past the money ceiling refuses even at its exact
+    // amount, so an oversized leg cannot replay.
     models::validate_replay_amount(-1, 1, "sale-1", "IDR")
         .expect("smallest debit replays at its exact amount");
-    models::validate_replay_amount(-i64::MAX, i64::MAX, "sale-1", "IDR")
-        .expect("largest debit replays at its exact amount");
+    models::validate_replay_amount(-1_000_000_000_000, 1_000_000_000_000, "sale-1", "IDR")
+        .expect("largest within-ceiling debit replays at its exact amount");
+    assert_eq!(
+        refusal_field(models::validate_replay_amount(
+            -i64::MAX,
+            i64::MAX,
+            "sale-1",
+            "IDR"
+        )),
+        "amount_minor",
+        "debit past the money ceiling refuses at its exact amount"
+    );
     assert_eq!(
         refusal_field(models::validate_replay_amount(
             -i64::MAX,
@@ -3208,4 +3226,194 @@ fn issue_door_admits_invisible_or_control_only_created_by() {
         );
     }
     assert_eq!(with_created_by("staff-1").unwrap(), "IDR");
+}
+
+#[test]
+fn redemption_doors_bound_a_single_tender_against_the_money_ceiling() {
+    // Refusal pin (flipped from the hazard pin that admitted this):
+    // the money ceiling (1e12 minor units) is the ingest bound for
+    // ONE money amount -- a tender leg included. The minting doors
+    // enforce it per amount, and the redemption amount door now does
+    // too, exactly as its top-up twin does. Stored value inflated
+    // past the ceiling in ceiling-sized top-up pieces (or carried in
+    // on a corrupt/synced row) therefore redeems in ceiling-sized
+    // legs, never one oversized leg booking a payment leg every
+    // aggregate that assumes the ceiling then has to absorb. The
+    // replay and due doors compose the amount door, so an oversized
+    // debit is refused on retry as well.
+    let ceiling = 1_000_000_000_000_i64;
+    let oversized = 2 * ceiling;
+
+    // Minting twins refuse one minor unit past the ceiling.
+    assert_eq!(
+        refusal_field(models::validate_top_up_amount(ceiling + 1)),
+        "amount_minor",
+        "top-up amount door caps at the ceiling"
+    );
+    let issue = IssueGiftCardInput {
+        card_number: "GC-1".into(),
+        initial_amount_minor: ceiling + 1,
+        currency: "IDR".into(),
+        issued_to: None,
+        created_by: "staff-1".into(),
+        expiry_date: None,
+    };
+    assert_eq!(
+        refusal_field(models::validate_issue_input(&issue)),
+        "initial_amount_minor",
+        "issue door caps at the ceiling"
+    );
+
+    // The redemption amount door refuses the oversized tender even
+    // when the balance and the sale total both cover it, and the
+    // composed checkout doors, due door, and replay door refuse it
+    // through that same door.
+    assert_eq!(
+        refusal_field(models::validate_redeem_amount(oversized)),
+        "amount_minor",
+        "redemption amount door caps at the ceiling"
+    );
+    assert_eq!(
+        refusal_field(models::validate_redeem_amount(ceiling + 1)),
+        "amount_minor",
+        "one minor unit past the ceiling refuses"
+    );
+    let inflated = gift_card(oversized, "active", None);
+    let sale = settlement_row(oversized);
+    assert_eq!(
+        refusal_field(models::validate_redemption_due(
+            oversized, &sale, "sale-1", 0, 0, 0, 0
+        )),
+        "amount_minor",
+        "due door refuses a tender past the ceiling"
+    );
+    assert_eq!(
+        refusal_field(attempt_redemption(
+            &inflated,
+            oversized,
+            Some("IDR"),
+            &sale,
+            0
+        )),
+        "amount_minor",
+        "composed checkout doors refuse one oversized tender"
+    );
+    assert_eq!(
+        refusal_field(models::validate_replay_amount(
+            -oversized, oversized, "sale-1", "IDR"
+        )),
+        "amount_minor",
+        "replay door refuses the oversized debit on retry"
+    );
+
+    // Controls: the ceiling is inclusive, and the other doors still
+    // bound by balance and due exactly. A tender of exactly the
+    // ceiling passes every door (so an inflated balance still
+    // redeems, in ceiling-sized legs); one minor unit past a
+    // ceiling-sized balance refuses on the balance at the card
+    // door, which itself takes no ceiling view.
+    let at_ceiling = gift_card(ceiling, "active", None);
+    let ceiling_sale = settlement_row(ceiling);
+    attempt_redemption(&at_ceiling, ceiling, Some("IDR"), &ceiling_sale, 0)
+        .expect("a tender of exactly the ceiling is admitted");
+    models::validate_replay_amount(-ceiling, ceiling, "sale-1", "IDR")
+        .expect("a ceiling-sized debit replays at its exact amount");
+    assert_eq!(
+        refusal_field(models::validate_card_for_redemption(
+            &at_ceiling,
+            ceiling + 1,
+            Some("IDR")
+        )),
+        "current_balance_minor",
+        "card door bounds by balance"
+    );
+    assert_eq!(
+        refusal_field(models::validate_replay_amount(
+            -oversized,
+            oversized - 1,
+            "sale-1",
+            "IDR"
+        )),
+        "amount_minor",
+        "replay refuses a near-oversized amount too"
+    );
+}
+
+#[test]
+fn issue_door_refuses_invisible_format_characters_beyond_the_old_refused_set() {
+    // Flipped hazard pin: the issue door once refused only six
+    // enumerated invisible code points (U+00AD, U+200B..U+200D,
+    // U+2060, U+FEFF), so other invisible format characters --
+    // neither in that set nor `char::is_control` -- still minted.
+    // Core stores the trimmed spelling verbatim under an exact
+    // UNIQUE constraint, so `GC-1` carrying one of these was a
+    // second row an operator cannot tell apart from the plain card
+    // on screen or paper: two balances behind what reads as one
+    // bearer credential, and an invisible-only number was an
+    // effectively blank credential the blank check could not see.
+    // The door now refuses the format-character class itself
+    // (foundation's `is_invisible_format_char`: every Unicode `Cf`
+    // code point, variation selectors, and the combining grapheme
+    // joiner) instead of enumerating code points.
+    let base = IssueGiftCardInput {
+        card_number: "GC-1".into(),
+        initial_amount_minor: 5_000,
+        currency: "IDR".into(),
+        issued_to: None,
+        created_by: "staff-1".into(),
+        expiry_date: None,
+    };
+    let with_card_number = |card_number: &str| {
+        let mut input = base.clone();
+        input.card_number = card_number.into();
+        models::validate_issue_input(&input)
+    };
+
+    for card_number in [
+        // Invisible-bearing twins of the plain number: arabic letter
+        // mark, deprecated format controls, interlinear annotation
+        // anchor, variation selector, tag space, combining grapheme
+        // joiner, mongolian vowel separator.
+        "GC\u{061c}-1",
+        "GC\u{206a}-1",
+        "GC\u{206f}-1",
+        "GC\u{fff9}-1",
+        "GC\u{fe0f}-1",
+        "GC\u{e0020}-1",
+        "GC\u{034f}-1",
+        "GC\u{180e}-1",
+        // Further class members the old enumeration also missed:
+        // bidi override, isolate initiator, supplementary variation
+        // selector, language tag.
+        "GC\u{202e}-1",
+        "GC\u{2066}-1",
+        "GC\u{e0100}-1",
+        "GC\u{e0001}-1",
+        // Renders-as-nothing beyond `Cf`: braille blank, Hangul
+        // filler, Mongolian free variation selector -- the same
+        // supplement the loyalty/terminal/crm blank doors apply.
+        "GC\u{2800}-1",
+        "GC\u{115f}-1",
+        "GC\u{180b}-1",
+        // Invisible-only: an effectively blank bearer credential.
+        "\u{206a}",
+        "\u{fe0f}",
+        // The originally enumerated set still refuses.
+        "GC\u{200b}-1",
+        "GC\u{feff}-1",
+        "\u{200b}",
+    ] {
+        assert_eq!(
+            refusal_field(with_card_number(card_number)),
+            "card_number",
+            "card number {card_number:?} must refuse at issue"
+        );
+        assert_ne!(card_number, "GC-1");
+    }
+
+    // Controls: the plain spelling and a visible non-ASCII spelling
+    // still issue, so the refusals above are the invisible class,
+    // not a blanket non-ASCII refusal.
+    assert_eq!(with_card_number("GC-1").unwrap(), "IDR");
+    assert_eq!(with_card_number("GC-\u{00e9}1").unwrap(), "IDR");
 }

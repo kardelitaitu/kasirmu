@@ -27,7 +27,8 @@ use serde_json::Value;
 
 use kasirmu_core::error::CoreError;
 use kasirmu_core::topology::{
-    TOPOLOGY_CONTRACT_SCHEMA_VERSION, semantic_branch_profile_id, validate_semantic_json,
+    TOPOLOGY_CONTRACT_SCHEMA_VERSION, has_semantic_fields, semantic_branch_profile_id,
+    validate_semantic_json,
 };
 
 use crate::error::TopologyError;
@@ -698,6 +699,48 @@ pub fn verify_remote_topology_revision<'a>(
     let nodes: Vec<Value> = nodes.to_vec();
     let wires: Vec<Value> = wires.to_vec();
 
+    // Load-shape gate (I3): the editor load door keys every node
+    // and wire by `id` and refuses a stored diagram whose elements
+    // carry none, while the semantic gate below only judges ids
+    // that are present -- an id-less or non-object extra element
+    // is invisible to it. Applying such a signed diagram whole
+    // would overwrite the live diagram with one the editor can no
+    // longer load and advance the watermark past the corrected
+    // revision at the same number. Refuse whole here, where the
+    // refusal still leaves the watermark unmoved; every diagram
+    // the editor itself can load carries these ids by
+    // construction, so no legitimate publish is wedged.
+    crate::semantics::validate_load_shape(&nodes, &wires).map_err(|e| {
+        TopologyReplicationError::InvalidTopology {
+            revision: item.revision,
+            reason: e.to_string(),
+        }
+    })?;
+
+    // Wire-id uniqueness (I3), the structural twin of the local
+    // Apply/save doors: `validate_diagram_payloads` refuses a
+    // duplicate wire id, and the semantic gate below checks
+    // duplicate node ids but never wire ids. The editor keys
+    // wires by `id`, so two wires sharing one id shadow each
+    // other on load and the next local save silently drops a
+    // route, while the runtime plan carries both routes under
+    // one `wire_id`. Applying such a signed diagram whole would
+    // also advance the watermark past the corrected revision at
+    // the same number. The load-shape gate above guarantees
+    // every wire carries a non-empty string id, so this is a
+    // plain uniqueness check; no legitimate producer mints
+    // duplicates, since Apply and save both refuse them.
+    let mut wire_ids = std::collections::HashSet::new();
+    for wire in &wires {
+        let wire_id = wire.get("id").and_then(Value::as_str).unwrap_or_default();
+        if !wire_ids.insert(wire_id) {
+            return Err(TopologyReplicationError::InvalidTopology {
+                revision: item.revision,
+                reason: format!("duplicate wire id: {wire_id}"),
+            });
+        }
+    }
+
     // Inner/outer revision equality (I3/I4): the envelope carries its
     // own `revision` and the live setting is stored byte-for-byte, so
     // `current_topology_revision` reads the inner number while the
@@ -718,6 +761,27 @@ pub fn verify_remote_topology_revision<'a>(
                 "envelope revision {inner_revision:?} does not match outer revision {}",
                 item.revision
             ),
+        });
+    }
+
+    // Semantic-contract gate (I3), the replication twin of the
+    // local Apply door's `semantic-contract-required` refusal in
+    // `validate_apply_gate`: `validate_semantic_json` deliberately
+    // returns Ok for a legacy geometric graph (readable during
+    // migration), and the branch-profile check below skips when no
+    // profile resolves, so a validly signed empty or legacy
+    // envelope would apply whole here -- overwriting the live
+    // diagram and its runtime plan with a graph that routes
+    // nothing, bound to no branch profile, and advancing the
+    // watermark past the corrected revision at the same number.
+    // No legitimate producer mints a non-semantic revision: local
+    // Apply refuses one and web authoring is semantic by
+    // construction. Refuse whole, watermark unmoved.
+    if !has_semantic_fields(&nodes, &wires) {
+        return Err(TopologyReplicationError::InvalidTopology {
+            revision: item.revision,
+            reason: "semantic-contract-required: replicated topology requires                      canonical semantic node and wire fields"
+                .to_string(),
         });
     }
 

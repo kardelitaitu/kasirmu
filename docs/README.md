@@ -41,7 +41,7 @@
 >
 > **Where new docs go:** a claim → its subject directory · a plan → `plans/` with a token · dated
 > evidence → the matching `records/` subfolder — then run
-> `node scripts/dev/generate-records-index.mjs` and `node scripts/dev/generate-docs-index.mjs` (records first) and keep both `--check`s green.
+> `node scripts/dev/generate-records-index.mjs` and `node scripts/dev/generate-docs-index.mjs` (records first) and keep both `--check`s green. Both generators refuse unknown arguments (exit 2, nothing written) — a typo'd `--chek` fails instead of silently regenerating.
 
 ## Directory overview
 

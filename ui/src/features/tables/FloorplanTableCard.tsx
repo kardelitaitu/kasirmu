@@ -14,6 +14,7 @@ import { getTableBillTiming } from './tableBillTiming';
 import { getReservationDetails, type ReservationDetails } from './tableReservationDetails';
 import { getJoinedTableLabel } from './tableJoinedLabel';
 import { getTableStatusLabel } from './resolveTableStatusLabel';
+import { hasVisibleTableCapacity } from './tableCapacity';
 
 interface FloorplanTableCardProps {
   table: Table;
@@ -52,7 +53,7 @@ function getFloorplanTableGeometry(table: Table): { shape: string; width: number
 }
 
 function getFloorplanTableAriaLabel(l10n: ReactLocalization, table: Table, label: string): string {
-  return l10n.getString('tables-table-label', { name: table.name, status: label }) + (table.capacity > 0 ? ', ' + table.capacity + ' seats' : '');
+  return l10n.getString('tables-table-label', { name: table.name, status: label }) + (hasVisibleTableCapacity(table.capacity) ? ', ' + table.capacity + ' seats' : '');
 }
 
 interface FloorplanTableStatusContentProps {

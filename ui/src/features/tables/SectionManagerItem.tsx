@@ -1,5 +1,6 @@
 import { Localized } from "@fluent/react";
 import { Button } from "@/components/Button";
+import { canRenameSectionInput } from "./sectionListOperations";
 
 interface SectionManagerItemProps {
   section: string;
@@ -43,8 +44,7 @@ export function SectionManagerItem({
             variant="primary"
             size="sm"
             disabled={
-              !editSectionInput.trim() ||
-              sections.includes(editSectionInput.trim())
+              !canRenameSectionInput(sections, editSectionInput)
             }
             onClick={() => onRename(section, editSectionInput)}
           >

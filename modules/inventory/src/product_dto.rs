@@ -55,7 +55,8 @@ use kasirmu_core::db::{ProductWithDetails, Store};
 /// resolve to nothing, a barcode that equals a different
 /// product's SKU rather than forwarding one code that resolves
 /// to different products at the scanner and typed-code doors,
-/// and a `category_id` whose joined
+/// a garbled `created_at` /
+/// `price_updated_at` stamp, and a `category_id` whose joined
 /// category name disagrees (one present, the other absent)
 /// rather than forwarding an entry whose displayed category
 /// and charged category tax diverge.
@@ -241,7 +242,9 @@ pub fn map_pwd_to_dto(
 /// characters, naming `brand` / `rack_location` / `unit` when a
 /// single-line display field is control-bearing, and naming
 /// `currency`
-/// when the price currency bytes are not a valid currency code.
+/// when the price currency bytes are not a valid currency code,
+/// and naming `created_at` / `price_updated_at` when either
+/// stamp is not a real RFC 3339 instant.
 /// The
 /// store read path parses currency fail-closed, so this shape
 /// arrives only through a caller-constructed
@@ -711,6 +714,35 @@ fn product_dto(
             });
         }
     }
+    // Stamp guard, twin of the repository door: `created_at` and
+    // `price_updated_at` forward to the wire verbatim below, so a
+    // garbled or control-bearing spelling (restored/imported row
+    // or caller-constructed input) reaches the POS as a sellable
+    // tile whose price-age maths parses NaN -- the stale-price
+    // warning silently never fires. Canonicalise real instants
+    // to the UTC-millisecond form every writer stamps and refuse
+    // the rest by field name without echoing the value; the
+    // legacy blank `price_updated_at` stays absent.
+    let created_at = crate::repository::canonical_product_stamp(
+        "created_at",
+        &pwd.product.created_at,
+    )
+    .map_err(|field| CoreError::Validation {
+        field,
+        message: format!(
+            "product {field} must be an RFC 3339 timestamp; refusing to forward a garbled stamp"
+        ),
+    })?;
+    let price_updated_at = crate::repository::canonical_product_stamp(
+        "price_updated_at",
+        &pwd.product.price_updated_at,
+    )
+    .map_err(|field| CoreError::Validation {
+        field,
+        message: format!(
+            "product {field} must be an RFC 3339 timestamp; refusing to forward a garbled stamp"
+        ),
+    })?;
     let cur_str = std::str::from_utf8(&pwd.product.price.currency.0)
         .ok()
         .and_then(|code| code.parse::<foundation::Currency>().ok())
@@ -732,8 +764,8 @@ fn product_dto(
         barcode: pwd.product.barcode.as_ref().map(|b| b.to_string()),
         in_stock,
         stock_qty: pwd.stock_qty,
-        created_at: pwd.product.created_at,
-        price_updated_at: pwd.product.price_updated_at,
+        created_at,
+        price_updated_at,
         product_type: pwd.product.product_type.as_str().to_owned(),
         tax_rate_ids,
         cost_minor: pwd.product.cost_minor,

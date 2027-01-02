@@ -20,6 +20,41 @@ use rusqlite::Connection;
 
 use crate::error::KitchenError;
 
+/// Invisible format characters (the set
+/// `foundation::identity::is_blank_identity` names): neither
+/// whitespace nor control, so the exact-identity gate cannot see
+/// them, yet an identity edged with one matches nothing verbatim
+/// downstream — the padded-spelling failure with no visible
+/// padding. Interior occurrences are part of a spelling and stay
+/// legitimate; only the edges are paste-noise twins.
+fn is_invisible_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00ad}' | '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}'
+    )
+}
+
+pub(crate) fn has_invisible_edge(value: &str) -> bool {
+    value.chars().next().is_some_and(is_invisible_format)
+        || value.chars().last().is_some_and(is_invisible_format)
+}
+
+/// Inexact for routing: blank/padded/control-bearing under the
+/// foundation gate, or invisible-edged (which also covers
+/// invisible-only, whose every character is an edge).
+fn identity_is_inexact(field: &'static str, value: &str) -> bool {
+    has_invisible_edge(value)
+        || foundation::identity::validate_identity_exact(field, value).is_err()
+}
+
+/// Bearing core for stored-spelling comparisons: the foundation
+/// core plus invisible format characters at the edges, so an
+/// invisible-edged spelling is judged against the identity it
+/// almost names instead of silently missing it.
+fn bearing_core(value: &str) -> &str {
+    value.trim_matches(|c: char| c.is_whitespace() || c.is_control() || is_invisible_format(c))
+}
+
 /// Resolve which KDS device IDs should receive an order based on its
 /// line items, the restaurant's active routing rules, and the
 /// registered device station bindings.
@@ -42,7 +77,12 @@ use crate::error::KitchenError;
 ///
 /// # Errors
 ///
-/// Returns [`KitchenError::OrderNotFound`] when the order does not
+/// Returns [`KitchenError::Validation`] when `restaurant_pos_id`
+/// is blank, padded, control-bearing, invisible-only or
+/// invisible-edged — it names
+/// no restaurant, so the device/rule lookups would miss and the
+/// caller would push the paid ticket to nobody without an error —
+/// [`KitchenError::OrderNotFound`] when the order does not
 /// exist, [`KitchenError::Validation`] when stored active rules
 /// contradict at equal rank for a line of this order, or carry a
 /// padded/control matcher or station spelling that bears on a line
@@ -65,6 +105,20 @@ pub fn resolve_targets(
     restaurant_pos_id: &str,
     order_id: &str,
 ) -> Result<Vec<String>, KitchenError> {
+    // Scope gate, twin of the save door below: devices and rules
+    // are matched verbatim against this scope, so an inexact
+    // spelling resolves to no devices instead of refusing.
+    // `validate_identity_exact` refuses blank/padded/control
+    // spellings; the invisible supplement covers format
+    // characters it cannot see, alone or edging a visible scope.
+    if identity_is_inexact("restaurant_pos_id", restaurant_pos_id) {
+        return Err(KitchenError::Validation {
+            field: "restaurant_pos_id",
+            message:
+                "restaurant_pos_id must not be blank, padded, control-bearing, invisible-only or invisible-edged"
+                    .to_owned(),
+        });
+    }
     let store = Store::new(conn);
 
     // Validate the order exists and get its line items.
@@ -262,9 +316,9 @@ fn validate_line_routing(
     validate_matcher_spellings(item, rules, sku_to_category)?;
     // Gate (3): a stored inexact line SKU whose bearing core an
     // active SKU rule names (see [`collect_needed_stations`]).
-    let sku_core = foundation::identity::identity_bearing_core(&item.sku);
+    let sku_core = bearing_core(&item.sku);
     if !sku_core.is_empty()
-        && foundation::identity::validate_identity_exact("sku", &item.sku).is_err()
+        && identity_is_inexact("sku", &item.sku)
         && rules.iter().any(|rule| {
             rule.is_active
                 && matches!(rule.matcher, KdsRuleMatcher::Sku)
@@ -274,7 +328,7 @@ fn validate_line_routing(
         return Err(KitchenError::Validation {
             field: "sku",
             message: format!(
-                "stored KDS line sku {:?} is padded or control-bearing and matches no SKU rule; correct the line sku to the exact spelling",
+                "stored KDS line sku {:?} is padded, control-bearing or invisible-edged and matches no SKU rule; correct the line sku to the exact spelling",
                 item.sku
             ),
         });
@@ -315,14 +369,13 @@ fn validate_matcher_spellings(
             KdsRuleMatcher::Tag => None,
         };
         if let Some(fact) = fact
-            && foundation::identity::identity_bearing_core(&rule.matcher_value) == fact
-            && foundation::identity::validate_identity_exact("matcher_value", &rule.matcher_value)
-                .is_err()
+            && bearing_core(&rule.matcher_value) == fact
+            && identity_is_inexact("matcher_value", &rule.matcher_value)
         {
             return Err(KitchenError::Validation {
                 field: "matcher_value",
                 message: format!(
-                    "stored routing rule matcher for {} is padded or control-bearing and can never match; re-save the rule set with the exact spelling",
+                    "stored routing rule matcher for {} is padded, control-bearing or invisible-edged and can never match; re-save the rule set with the exact spelling",
                     item.sku
                 ),
             });
@@ -378,15 +431,11 @@ fn validate_padded_category(
     let Some(category) = padded_category(item, sku_to_category) else {
         return Ok(());
     };
-    if category_rule_bears(
-        rules,
-        matching,
-        foundation::identity::identity_bearing_core(&category),
-    ) {
+    if category_rule_bears(rules, matching, bearing_core(&category)) {
         return Err(KitchenError::Validation {
             field: "category_id",
             message: format!(
-                "stored product category_id {category:?} for {} is padded or control-bearing and matches no category rule; correct the product category to the exact spelling",
+                "stored product category_id {category:?} for {} is padded, control-bearing or invisible-edged and matches no category rule; correct the product category to the exact spelling",
                 item.sku
             ),
         });
@@ -399,9 +448,8 @@ fn validate_padded_category(
 /// matches verbatim or names no category at all.
 fn padded_category(item: &KdsLineItem, sku_to_category: &SkuFactMap) -> Option<String> {
     let category = sku_to_category.get(&item.sku).cloned().flatten()?;
-    (!foundation::identity::identity_bearing_core(&category).is_empty()
-        && foundation::identity::validate_identity_exact("category_id", &category).is_err())
-    .then_some(category)
+    (!bearing_core(&category).is_empty() && identity_is_inexact("category_id", &category))
+        .then_some(category)
 }
 
 /// Whether an active category rule naming `core` would win or
@@ -456,11 +504,11 @@ fn zone_station(
     let Some(zone) = sku_to_station.get(&item.sku).cloned().flatten() else {
         return Ok(None);
     };
-    if foundation::identity::validate_identity_exact("kitchen_zone", &zone).is_err() {
+    if identity_is_inexact("kitchen_zone", &zone) {
         return Err(KitchenError::Validation {
             field: "kitchen_zone",
             message: format!(
-                "stored product kitchen_zone {zone:?} for {} is blank, padded or control-bearing and matches no device; correct the product zone to the exact spelling",
+                "stored product kitchen_zone {zone:?} for {} is blank, padded, control-bearing or invisible-edged and matches no device; correct the product zone to the exact spelling",
                 item.sku
             ),
         });
@@ -478,15 +526,12 @@ fn validate_top_station_spelling(
     if matching
         .iter()
         .filter(|rule| rule_rank(rule) == top)
-        .any(|rule| {
-            foundation::identity::validate_identity_exact("target_station", &rule.target_station)
-                .is_err()
-        })
+        .any(|rule| identity_is_inexact("target_station", &rule.target_station))
     {
         return Err(KitchenError::Validation {
             field: "target_station",
             message: format!(
-                "stored routing rule station for {} is blank, padded or control-bearing and matches no device; re-save the rule set with the exact spelling",
+                "stored routing rule station for {} is blank, padded, control-bearing or invisible-edged and matches no device; re-save the rule set with the exact spelling",
                 item.sku
             ),
         });
@@ -509,15 +554,15 @@ fn validate_device_station_claims(
 ) -> Result<(), KitchenError> {
     for device in active_devices {
         for station_id in &device.station_ids {
-            let trimmed = foundation::identity::identity_bearing_core(station_id);
+            let trimmed = bearing_core(station_id);
             if needed_stations.iter().any(|station| station == trimmed)
                 && !device.station_ids.iter().any(|claim| claim == trimmed)
-                && foundation::identity::validate_identity_exact("station_ids", station_id).is_err()
+                && identity_is_inexact("station_ids", station_id)
             {
                 return Err(KitchenError::Validation {
                     field: "station_ids",
                     message: format!(
-                        "stored KDS device station {station_id:?} is padded or control-bearing and claims no station; re-register the device with the exact spelling"
+                        "stored KDS device station {station_id:?} is padded, control-bearing or invisible-edged and claims no station; re-register the device with the exact spelling"
                     ),
                 });
             }
@@ -552,7 +597,8 @@ pub fn list_rules(
 /// value, different target stations — the router cannot rank them,
 /// so the winner would be decided by list order over identical
 /// batch timestamps and random id tails), or when the scope, a
-/// matcher value or a target station is padded or control-bearing
+/// matcher value or a target station is padded, control-bearing
+/// or invisible-only
 /// — every
 /// one is matched verbatim downstream (scope against the session,
 /// matcher against the line SKU / product category, station
@@ -571,6 +617,16 @@ pub fn save_rules(
     let exact = |field: &'static str, value: &str| -> Result<(), KitchenError> {
         if value.trim().is_empty() {
             return Ok(());
+        }
+        // Invisible supplement, as at the resolve scope gate:
+        // a zero-width spelling is neither whitespace nor control,
+        // so the exact gate alone would save an identity that
+        // matches nothing downstream, alone or edging a visible one.
+        if foundation::identity::is_blank_identity(value) || has_invisible_edge(value) {
+            return Err(KitchenError::Validation {
+                field,
+                message: format!("{field} must not be invisible-only or invisible-edged"),
+            });
         }
         foundation::identity::validate_identity_exact(field, value).map_err(|e| {
             KitchenError::Validation {

@@ -2745,3 +2745,53 @@ fn menu_engineering_refuses_unit_and_total_margin_overflow_by_field() {
         );
     }
 }
+
+/// Twin of the margin padded-product-SKU case: a legacy sale line (no
+/// product/cost snapshot) whose product row carries the padded stored
+/// SKU must resolve that product in BOTH aggregates. Trimming only the
+/// line/refund side missed the product, so the sales row booked cost 0
+/// under the bare SKU identity and the refund — resolving the same
+/// way — could not net against a product-identified row either.
+#[test]
+fn menu_engineering_resolves_product_with_padded_stored_sku_and_nets_refund() {
+    let conn = fresh();
+    let product_id = seed_product(&conn, "MENU-PAD", 1000, 300);
+    let sale_id = complete_sale(&conn, "MENU-PAD", 2, 1000);
+    let line_id: String = conn
+        .query_row(
+            "SELECT id FROM sale_lines WHERE sale_id = ?1",
+            rusqlite::params![sale_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    seed_refund(
+        &conn,
+        "rf-menu-pad",
+        &sale_id,
+        &line_id,
+        "MENU-PAD",
+        1,
+        1000,
+    );
+    conn.execute(
+        "UPDATE sale_lines SET product_name = NULL, cost_minor = NULL, \
+         product_id = NULL WHERE sale_id = ?1",
+        rusqlite::params![sale_id],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE products SET sku = ?1 WHERE id = ?2",
+        rusqlite::params!["\tMENU-PAD\n", product_id],
+    )
+    .unwrap();
+
+    let result = query_menu_engineering(&conn, "2000-01-01", "2099-12-31").unwrap();
+    assert_eq!(result.rows.len(), 1);
+    let row = &result.rows[0];
+    assert_eq!(row.product_id, product_id, "the padded product's identity");
+    assert_eq!(row.sku, "MENU-PAD");
+    assert_eq!(row.unit_cost_minor, 300, "not cost 0");
+    assert_eq!(row.total_volume, 1, "2 sold minus 1 refunded");
+    assert_eq!(row.total_revenue_minor, 1000);
+    assert_eq!(row.total_margin_minor, 700);
+}

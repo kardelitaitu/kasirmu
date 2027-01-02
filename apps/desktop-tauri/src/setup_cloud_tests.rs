@@ -2,6 +2,13 @@ use super::{configure, derive_sync_url_from_attested_origin};
 use crate::state::AppState;
 use tauri::Manager as _;
 
+/// The daemon registry is PROCESS-GLOBAL, so every test that calls
+/// `configure` writes the same entries: two running at once make
+/// "sync daemon" flip between Running and Completed under each
+/// other and a healthy launcher reads as a dead daemon. Serialise
+/// the spawners (same pattern as setup_daemons_tests).
+static DAEMON_REGISTRY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn stored_sync_url(conn: &rusqlite::Connection) -> Option<String> {
     kasirmu_core::Settings::get_sync_server_url(conn).unwrap()
 }
@@ -163,6 +170,9 @@ fn attested_origin_derives_over_a_whitespace_only_stored_sync_url() {
 
 #[test]
 fn configure_wires_the_cloud_phases_over_a_mock_runtime() {
+    let _serial = DAEMON_REGISTRY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     // The whole boot phase is spawn-and-return: the auto-provision, the
     // attestation cascade and both sync daemons are handed to the
     // startup runtime, so a mock runtime reaches every line without a
@@ -184,6 +194,9 @@ fn configure_wires_the_cloud_phases_over_a_mock_runtime() {
 
 #[test]
 fn configure_survives_an_unreadable_settings_table() {
+    let _serial = DAEMON_REGISTRY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     // The derive step warns and moves on when the settings table cannot be
     // read: a broken profile must not stop the boot, and the failure must be
     // visible in the log rather than swallowed.
@@ -200,4 +213,62 @@ fn configure_survives_an_unreadable_settings_table() {
     // infallible and degrades instead of refusing to start.
     configure(&mut app);
     assert!(app.try_state::<AppState>().is_some());
+}
+
+/// `SyncDaemon::start_with_sink` and `PgSyncDaemon::start_with_sink`
+/// each spawn their own worker loop and RETURN (the mobile twin was
+/// fixed in 6096581c03). Registering either launcher as a daemon
+/// therefore marks the healthy sync loop exited-unexpectedly and
+/// dead on every boot, masking a real death in the registry.
+/// Both launchers are one-shots; worker liveness is each daemon's
+/// own `is_running`, asserted here so a completed launcher alone
+/// cannot pass while sync never started.
+#[test]
+fn configure_does_not_report_the_sync_launchers_as_dead_daemons() {
+    let _serial = DAEMON_REGISTRY_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let state = AppState::for_test_with_conn(kasirmu_core::migrations::fresh_db());
+    let mut app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("build a mock runtime app");
+
+    configure(&mut app);
+
+    let registry = platform_startup::daemon_registry();
+    // 30s, not 5: the launchers run on the startup runtime and a
+    // full sweep has many tests competing for cores (setup_local_api
+    // precedent), so a short ceiling can time out under load.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while (registry.state("sync daemon") == platform_startup::DaemonState::Running
+        || registry.state("pg sync daemon") == platform_startup::DaemonState::Running)
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    for name in ["sync daemon", "pg sync daemon"] {
+        assert_eq!(
+            registry.state(name),
+            platform_startup::DaemonState::Completed,
+            "the {name} launcher must finish as a one-shot, not read as a dead daemon"
+        );
+        assert!(
+            !registry.dead().iter().any(|dead| dead == name),
+            "a healthy {name} loop must not sit in the dead set"
+        );
+    }
+    let (sync_running, pg_running) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build a test runtime")
+        .block_on(async {
+            let state = app.state::<AppState>();
+            (
+                state.sync_daemon.is_running().await,
+                state.pg_sync_daemon.is_running().await,
+            )
+        });
+    assert!(sync_running, "the sync worker loop must be running");
+    assert!(pg_running, "the pg sync worker loop must be running");
 }

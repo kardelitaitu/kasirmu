@@ -1,4 +1,5 @@
 import type { Table } from '@/api/tables';
+import { tableSectionName } from './tableSectionName';
 
 export interface TableSectionCounts {
   total: number;
@@ -15,7 +16,7 @@ export function aggregateTables(tables: Table[]): TableAggregates {
   let allOccupied = 0;
   const sectionCounts = new Map<string, TableSectionCounts>();
   for (const table of tables) {
-    const section = table.section || 'Main';
+    const section = tableSectionName(table);
     const counts = sectionCounts.get(section) ?? { total: 0, occupied: 0 };
     counts.total += 1;
     if (table.status === 'occupied') {
@@ -25,4 +26,13 @@ export function aggregateTables(tables: Table[]): TableAggregates {
     sectionCounts.set(section, counts);
   }
   return { allTotal: tables.length, allOccupied, sectionCounts };
+}
+
+export function tableSectionCounts(tables: Table[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const table of tables) {
+    const section = tableSectionName(table);
+    counts.set(section, (counts.get(section) ?? 0) + 1);
+  }
+  return counts;
 }

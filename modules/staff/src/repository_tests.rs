@@ -381,3 +381,128 @@ fn get_user_and_role_refuse_duplicate_id_rows() {
     assert_eq!(repo.get_user("u-one").unwrap().unwrap().username, "bob");
     assert_eq!(repo.get_role("role-one").unwrap().unwrap().name, "One");
 }
+
+/// Type-variant twin of the duplicate-id refusal above: the
+/// duplicate check only sees rows the text equality returns, so a
+/// second live row claiming the same id under another SQLite
+/// storage type — a BLOB carrying the id bytes, or an integer/real
+/// whose cast spelling is the id — sat beside the text row unseen
+/// in a restored/imported table rebuilt without column affinity,
+/// and the lookup presented the text row's `pin_hash`, role and
+/// permission grants while its twin claimed the same identity
+/// under different ones (the inventory/terminal/CRM exact-id
+/// doors already refuse this shape). Refuse as ambiguous
+/// identity; a type-variant row with no live text twin still
+/// resolves for no spelling, a trashed type-variant twin does
+/// not block the live text row (the duplicate check is likewise
+/// live-only), and a singly-claimed id on the same rebuilt
+/// schema still resolves.
+#[test]
+fn get_user_and_role_refuse_type_variant_id_rows() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE users;
+         DROP TABLE roles;
+         CREATE TABLE roles (
+             id, name TEXT NOT NULL,
+             description TEXT NOT NULL DEFAULT '',
+             permissions TEXT NOT NULL DEFAULT '[]',
+             created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
+             deleted_at TEXT
+         );
+         CREATE TABLE users (
+             id, username TEXT NOT NULL,
+             pin_hash TEXT NOT NULL, display_name TEXT NOT NULL,
+             role_id TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1,
+             created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
+             deleted_at TEXT
+         );
+         INSERT INTO roles (id, name, permissions) VALUES
+             ('role-blob', 'Blob', '[\"sales:view\"]'),
+             (x'726f6c652d626c6f62', 'BlobTwin', '[\"*\"]'),
+             ('12345', 'Num', '[\"sales:view\"]'),
+             (12345, 'NumTwin', '[\"*\"]'),
+             ('role-one', 'One', '[\"sales:view\"]'),
+             (x'726f6c652d6c6f6e65', 'LoneBlob', '[\"*\"]');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active) VALUES
+             ('u-blob', 'alice', 'hash-1', 'Alice', 'role-one', 1),
+             (x'752d626c6f62', 'mallory', 'hash-2', 'Mallory', 'role-blob', 1),
+             ('678.0', 'nina', 'hash-3', 'Nina', 'role-one', 1),
+             (678.0, 'mallory2', 'hash-4', 'Mallory Two', 'role-blob', 1),
+             ('u-one', 'bob', 'hash-5', 'Bob', 'role-one', 1),
+             (x'752d6c6f6e65', 'ghost', 'hash-6', 'Ghost', 'role-one', 1);",
+    )
+    .unwrap();
+    // The trashed-twin control: a trashed BLOB twin beside the
+    // live text row must not block it.
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, deleted_at)
+         VALUES (x'752d6f6e65', 'trashedtwin', 'hash-7', 'Trashed Twin', 'role-one', 1,
+                 '2026-08-01T00:00:00.000Z');",
+    )
+    .unwrap();
+
+    // Setup proof, so the test cannot pass vacuously: the twins
+    // really are stored under other types, and plain text equality
+    // really does return only the text row for each claimed id.
+    for (table, column, name, stored_type) in [
+        ("roles", "name", "BlobTwin", "blob"),
+        ("roles", "name", "NumTwin", "integer"),
+        ("users", "display_name", "Mallory", "blob"),
+        ("users", "display_name", "Mallory Two", "real"),
+    ] {
+        let got: String = conn
+            .query_row(
+                &format!("SELECT typeof(id) FROM {table} WHERE {column} = ?1"),
+                rusqlite::params![name],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(got, stored_type, "{name} must be stored as {stored_type}");
+    }
+    for (table, id) in [
+        ("roles", "role-blob"),
+        ("roles", "12345"),
+        ("users", "u-blob"),
+        ("users", "678.0"),
+    ] {
+        let text_rows: i64 = conn
+            .query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE id = ?1"),
+                rusqlite::params![id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            text_rows, 1,
+            "text equality must miss the {table} {id} twin"
+        );
+    }
+
+    let repo = StaffRepository::new(&conn);
+    for id in ["u-blob", "678.0"] {
+        let err = repo
+            .get_user(id)
+            .expect_err("a type-variant second user id row must refuse, not pick a credential");
+        assert!(
+            matches!(&err, StaffError::Validation { field, .. } if *field == "id"),
+            "type-variant user id {id} must refuse as Validation on id, got {err:?}"
+        );
+    }
+    for id in ["role-blob", "12345"] {
+        let err = repo
+            .get_role(id)
+            .expect_err("a type-variant second role id row must refuse, not pick grants");
+        assert!(
+            matches!(&err, StaffError::Validation { field, .. } if *field == "id"),
+            "type-variant role id {id} must refuse as Validation on id, got {err:?}"
+        );
+    }
+    // Lone type-variant rows resolve for no spelling, and the
+    // singly-claimed live text rows still resolve.
+    assert!(repo.get_user("u-lone").unwrap().is_none());
+    assert!(repo.get_role("role-lone").unwrap().is_none());
+    assert_eq!(repo.get_user("u-one").unwrap().unwrap().username, "bob");
+    assert_eq!(repo.get_role("role-one").unwrap().unwrap().name, "One");
+}

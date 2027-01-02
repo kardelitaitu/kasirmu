@@ -255,3 +255,193 @@ fn configure_without_managed_state_fails_loudly_at_boot() {
         .expect("build a mock runtime app");
     let _ = configure(&mut app);
 }
+
+/// The trash purge daemon's first tick is Immediate, unlike the
+/// session/memo/audit-retention sweeps: a tablet that was off past
+/// the 90-day erasure deadline must erase on boot, not an hour
+/// later. The generic interval tests pin `FirstTick` in isolation
+/// and core pins `purge_expired_trash` itself; nothing pinned that
+/// `configure` wires this daemon to sweep at startup, so flipping
+/// it to `AfterPeriod` (or dropping the spawn) would have passed
+/// every existing test while expired trash survived another hour
+/// on a tablet-only deployment. nextest process isolation keeps
+/// the process-global daemon registry private to this test.
+#[tokio::test]
+async fn configure_purges_expired_trash_at_startup_not_after_an_hour() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    let expired = (chrono::Utc::now() - chrono::Duration::days(91))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let in_window = (chrono::Utc::now() - chrono::Duration::days(1))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    conn.execute_batch(&format!(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at, deleted_at) VALUES
+            ('role-expired-trash', 'Expired', 'past the window', '[]',
+             '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', '{expired}'),
+            ('role-in-window-trash', 'In window', 'still restorable', '[]',
+             '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', '{in_window}');"
+    ))
+    .expect("seed trashed roles");
+
+    let state = AppState::for_test_with_conn(conn);
+    let db = state.db.clone();
+    let mut app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("build a mock runtime app");
+    configure(&mut app).expect("configure spawns every daemon");
+
+    // The startup sweep runs detached; poll briefly for the erasure
+    // rather than sleeping a fixed span. An AfterPeriod wiring would
+    // not sweep for an hour, so any deadline well under that proves
+    // the Immediate first tick.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let (expired_left, in_window_left): (i64, i64) = {
+            let conn = db.lock().await;
+            conn.query_row(
+                "SELECT
+                    (SELECT COUNT(*) FROM roles WHERE id = 'role-expired-trash'),
+                    (SELECT COUNT(*) FROM roles WHERE id = 'role-in-window-trash')",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("count seeded roles")
+        };
+        if expired_left == 0 {
+            assert_eq!(
+                in_window_left, 1,
+                "the startup sweep must leave in-window trash restorable"
+            );
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "expired trash must be erased at startup, not after the hourly period"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+}
+
+/// The full tablet daemon roster and its schedules. Each daemon
+/// is the only thing performing its protection on a tablet-only
+/// deployment (session TTL expiry, memo expiry/retention, audit
+/// retention, 90-day trash erasure, audit hash-chain tamper
+/// detection, ledger pruning, offline-queue sync), so dropping
+/// or renaming a spawn, stretching a period, or flipping a
+/// first tick must fail a test rather than silently disable a
+/// protection. Trash purge's Immediate tick is also pinned end
+/// to end above; audit-chain verification's tick is log-only
+/// (read-only chain walk), so its Immediate timing can only be
+/// pinned at the schedule `configure` consumes. The registry is
+/// process-global; nextest process isolation keeps this test the
+/// only `configure` caller in its process.
+#[test]
+fn configure_registers_the_full_daemon_roster_on_its_schedules() {
+    let schedules = [
+        SESSION_CLEANUP_SCHEDULE,
+        MEMO_EXPIRY_SCHEDULE,
+        AUDIT_RETENTION_SCHEDULE,
+        TRASH_PURGE_SCHEDULE,
+        AUDIT_CHAIN_SCHEDULE,
+    ]
+    .map(|schedule| (schedule.name, schedule.period, schedule.first));
+    assert_eq!(
+        schedules,
+        [
+            (
+                "tablet session cleanup",
+                Duration::from_secs(300),
+                FirstTick::AfterPeriod
+            ),
+            (
+                "tablet memo expiry sweep",
+                Duration::from_secs(300),
+                FirstTick::AfterPeriod
+            ),
+            (
+                "tablet audit retention sweep",
+                Duration::from_secs(900),
+                FirstTick::AfterPeriod
+            ),
+            (
+                "tablet trash purge sweep",
+                Duration::from_secs(3600),
+                FirstTick::Immediate
+            ),
+            (
+                "tablet audit chain verification",
+                Duration::from_secs(3600),
+                FirstTick::Immediate
+            ),
+        ],
+        "periodic daemon schedules must not drift"
+    );
+
+    let state = AppState::for_test();
+    let mut app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("build a mock runtime app");
+    configure(&mut app).expect("configure spawns every daemon");
+
+    let registry = platform_startup::daemon_registry();
+    // The prune and sync launchers are one-shots (each spawns its
+    // own loop and returns); give them a bounded window to finish
+    // before asserting the roster's states. Registering the sync
+    // launcher as a daemon instead marked the healthy sync loop
+    // exited-unexpectedly and dead on every boot.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while (registry.state("tablet prune daemon") == platform_startup::DaemonState::Running
+        || registry.state("tablet sync daemon") == platform_startup::DaemonState::Running)
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    for name in [
+        "tablet session cleanup",
+        "tablet memo expiry sweep",
+        "tablet audit retention sweep",
+        "tablet trash purge sweep",
+        "tablet audit chain verification",
+    ] {
+        assert_eq!(
+            registry.state(name),
+            platform_startup::DaemonState::Running,
+            "{name} must be registered and running after configure"
+        );
+    }
+    assert_eq!(
+        registry.state("tablet prune daemon"),
+        platform_startup::DaemonState::Completed,
+        "the prune launcher must finish as a one-shot"
+    );
+    assert_eq!(
+        registry.state("tablet sync daemon"),
+        platform_startup::DaemonState::Completed,
+        "the sync launcher must finish as a one-shot, not read as a dead daemon"
+    );
+    // A completed launcher alone does not prove sync started:
+    // the worker loop it spawned must report itself running.
+    use tauri::Manager as _;
+    let sync_running = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build a test runtime")
+        .block_on(app.state::<AppState>().sync_daemon.is_running());
+    assert!(sync_running, "the sync worker loop must be running");
+    let dead = registry.dead();
+    for name in [
+        "tablet session cleanup",
+        "tablet memo expiry sweep",
+        "tablet audit retention sweep",
+        "tablet trash purge sweep",
+        "tablet audit chain verification",
+        "tablet prune daemon",
+        "tablet sync daemon",
+    ] {
+        assert!(
+            !dead.iter().any(|dead_name| dead_name == name),
+            "{name} must not sit in the dead set after configure"
+        );
+    }
+}

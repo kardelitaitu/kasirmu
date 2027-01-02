@@ -228,6 +228,17 @@ async fn list_all_features_scoped_refuses_bogus_and_agrees_for_live_session() {
         .await
         .unwrap();
     let ambient = list_all_features(app.state()).await.unwrap();
+    let bulk = set_features_bulk(
+        "owner-token".into(),
+        SetFeaturesBulkArgs {
+            keys: vec![],
+            enabled: true,
+        },
+        app.state(),
+    )
+    .await
+    .unwrap();
     assert!(!scoped.features.is_empty());
     assert_eq!(scoped.features, ambient.features);
+    assert_eq!(bulk.features, ambient.features);
 }

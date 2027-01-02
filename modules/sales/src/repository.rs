@@ -86,6 +86,19 @@ impl<'a> SalesRepository<'a> {
             return Ok(None);
         };
         sale.lines = self.load_lines(id, sale.currency)?;
+        // The stored money must meet the bounds every write door
+        // enforces: the SQLite schema carries no CHECK on the
+        // money columns, so a row a raw import, restore, or sync
+        // replay wrote past settlement can hold a negative or
+        // over-ceiling total, a discount outside 0-100, a negative
+        // tender/tip/service or line amount, or a partial
+        // base-currency conversion, and presenting it hands
+        // consumers a sale no door would have persisted. Judged by
+        // the same delegated standard as the write door, after the
+        // lines load so line money is judged too; the legacy
+        // column fallbacks in `map_sale_row` answer in-bounds
+        // defaults, so a pre-column row still resolves.
+        Self::refuse_unbounded_money(&sale)?;
         Ok(Some(sale))
     }
 
@@ -169,8 +182,17 @@ impl<'a> SalesRepository<'a> {
     /// refuses on write. A stored line currency that is unparseable
     /// or disagrees with the header is therefore refused, the same
     /// fail-closed standard `get_sale` applies to a corrupt status.
+    /// Stored line identity is unique here too, as sale identity is
+    /// at [`get_sale`](Self::get_sale): a rebuilt/restored
+    /// `sale_lines` table can lose its primary key and the
+    /// `(sale_id, line_position)` uniqueness, and presenting both
+    /// twins would let a consumer iterating the lines (refund
+    /// proration, stock reversal) credit the duplicated goods twice
+    /// while the header total counts them once. The write door
+    /// refuses both shapes; the read door refuses them rather than
+    /// presenting an ambiguous sale.
     fn load_lines(&self, id: &str, currency: Currency) -> Result<Vec<SaleLine>, SalesError> {
-        self.ns.own().query_try(
+        let lines = self.ns.own().query_try(
             "SELECT id, sale_id, sku, qty, unit_minor, line_minor, line_position, tax_minor, tax_rate_id, tax_breakdown_json, serial_number, course, modifiers_json, currency
              FROM sale_lines WHERE sale_id = ?1 COLLATE BINARY ORDER BY line_position ASC",
             rusqlite::params![id],
@@ -219,7 +241,92 @@ impl<'a> SalesRepository<'a> {
                     modifiers_json: r.get(12)?,
                 })
             },
-        )
+        )?;
+        let mut seen_ids: Vec<&str> = Vec::with_capacity(lines.len());
+        let mut seen_positions: Vec<i64> = Vec::with_capacity(lines.len());
+        for line in &lines {
+            if seen_ids.contains(&line.id.as_str()) {
+                return Err(SalesError::validation(
+                    "id",
+                    format!(
+                        "duplicate sale line rows carry id {:?} under sale {id:?}: identity is ambiguous",
+                        line.id
+                    ),
+                ));
+            }
+            seen_ids.push(&line.id);
+            if seen_positions.contains(&line.line_position) {
+                return Err(SalesError::validation(
+                    "line_position",
+                    format!(
+                        "duplicate sale line position {} under sale {id:?}",
+                        line.line_position
+                    ),
+                ));
+            }
+            seen_positions.push(line.line_position);
+        }
+        Ok(lines)
+    }
+
+    /// Refuse completing a sale on an uncollected tender.
+    ///
+    /// A deferred tender (`open_bill` / `pay_later` / `credit`) is a
+    /// promise to pay and `gift_card` is stored value: either is only
+    /// honest on a Completed sale beside the kasbon receivable / card
+    /// redemption the runtime settlement door writes in the sale
+    /// transaction. This repository owns `sales`/`sale_lines` only,
+    /// so it can neither write nor verify that companion row, and a
+    /// Completed sale stamped with either tender here records goods
+    /// handed over against a debt nobody owes or a card that kept
+    /// its full balance. Judged on the canonical form of the stamp
+    /// (trimmed, lowercased -- the spelling
+    /// `PaymentKind::stamped_method` writes), not the raw stored
+    /// bytes: the create door already requires that spelling, but
+    /// the status door reads a stored row that need not have arrived
+    /// through it (import, restore, legacy), and matching only the
+    /// canonical spelling let a padded or cased deferred/gift-card
+    /// stamp complete here with no receivable raised and no card
+    /// debited -- the service door judges the canonical stamp for
+    /// exactly this reason. Only at Completed: the same stamps on a
+    /// Pending/Active open bill or a Voided sale name no handed-over
+    /// goods. Shared by the create and status doors so completing an
+    /// Active open bill is not the same bypass one step later.
+    fn refuse_completed_uncollected_tender(
+        status: SaleStatus,
+        payment_method: Option<&str>,
+    ) -> Result<(), SalesError> {
+        if status == SaleStatus::Completed
+            && payment_method.is_some_and(|method| {
+                matches!(
+                    method.trim().to_ascii_lowercase().as_str(),
+                    "open_bill" | "pay_later" | "credit" | "gift_card"
+                )
+            })
+        {
+            return Err(SalesError::validation(
+                "payment_method",
+                "a completed sale cannot be stamped with a deferred or \
+                 gift-card tender this door cannot raise a receivable \
+                 for or debit; settle it through the runtime \
+                 settlement door",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Refuse money outside the bounds every settlement door
+    /// enforces, delegated to the core twin's
+    /// `validate_sale_charges` rather than copied, so the read
+    /// door and the write door cannot drift on what bounded
+    /// means.
+    fn refuse_unbounded_money(sale: &Sale) -> Result<(), SalesError> {
+        kasirmu_core::validate_sale_charges(sale).map_err(|e| match e {
+            kasirmu_core::CoreError::Validation { field, message } => {
+                SalesError::Validation { field, message }
+            }
+            other => SalesError::validation("sale", other.to_string()),
+        })
     }
 
     /// Refuse a sale whose parts disagree with each other, before any row
@@ -303,7 +410,17 @@ impl<'a> SalesRepository<'a> {
     /// sale under other tender and its cash never enters the
     /// drawer expectation. `None` stays the legacy no-method
     /// shape; canonical custom rails and the `split` marker
-    /// (whose legs live in `payments`) stay legitimate.
+    /// (whose legs live in `payments`) stay legitimate. A
+    /// Completed sale stamped with a deferred tender
+    /// (`open_bill` / `pay_later` / `credit`) or `gift_card` is
+    /// refused outright: those tenders are only honest beside
+    /// the kasbon receivable / card redemption the runtime
+    /// settlement door writes in the sale transaction, and this
+    /// repository owns `sales`/`sale_lines` only, so it can
+    /// neither write nor verify the companion row -- the same
+    /// refusal `process_checkout` makes one layer up. The same
+    /// stamps on a sale that has not completed (an open bill in
+    /// progress, a cancelled one) stay legitimate.
     fn validate_sale_coherence(sale: &Sale) -> Result<(), SalesError> {
         // The money/qty sign-and-ceiling class, shared with every other
         // sale door rather than restated: coherence alone (parts agreeing
@@ -317,6 +434,7 @@ impl<'a> SalesRepository<'a> {
         foundation::sales::validate_sale_money(sale)
             .map_err(|e| SalesError::validation(e.field, e.message))?;
         Self::validate_payment_method_stamp(sale)?;
+        Self::refuse_completed_uncollected_tender(sale.status, sale.payment_method.as_deref())?;
         Self::validate_sale_header_shape(sale)?;
         Self::validate_sale_lines(sale)?;
         Self::validate_line_subtotal(sale)?;
@@ -940,7 +1058,9 @@ impl<'a> SalesRepository<'a> {
     /// Returns [`SalesError::NotFound`] when no row carries `id`,
     /// [`SalesError::Validation`] on `id` when duplicate rows do,
     /// [`SalesError::Validation`] when the stored status cannot be parsed or
-    /// the requested transition is outside the state-machine DAG (the
+    /// the requested transition is outside the state-machine DAG, or
+    /// completing the sale would stamp it with a deferred/gift-card
+    /// tender no companion receivable/redemption backs (the
     /// write path applying MSL-1's fail-closed standard, which a blind `UPDATE`
     /// used to skip straight past), [`SalesError::Conflict`] when the row moved
     /// between the read and the write, and [`SalesError::Db`] /
@@ -949,11 +1069,11 @@ impl<'a> SalesRepository<'a> {
         // The observed status is both the CAS predicate and the fail-closed read:
         // a status the reader cannot parse is refused rather than silently
         // overwritten.
-        let observed = {
-            let mut rows: Vec<String> = self.ns.own().query(
-                "SELECT status FROM sales WHERE id = ?1 COLLATE BINARY LIMIT 2",
+        let (observed, stored_method) = {
+            let mut rows: Vec<(String, Option<String>)> = self.ns.own().query(
+                "SELECT status, payment_method FROM sales WHERE id = ?1 COLLATE BINARY LIMIT 2",
                 params![id],
-                |row| row.get::<_, String>(0),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
             )?;
             if rows.len() > 1 {
                 return Err(SalesError::validation(
@@ -982,6 +1102,7 @@ impl<'a> SalesRepository<'a> {
                 ),
             ));
         }
+        Self::refuse_completed_uncollected_tender(status, stored_method.as_deref())?;
 
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         // O-L22: same canonical spelling as the insert path (was a serde_json

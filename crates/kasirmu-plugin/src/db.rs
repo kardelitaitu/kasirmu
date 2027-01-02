@@ -154,6 +154,25 @@ pub const MAX_STATEMENT_VM_OPS: u64 = 10_000_000;
 /// here, instead of surfacing as an internal engine error.
 pub const MAX_STATEMENT_COLUMNS: usize = 2000;
 
+/// Maximum parenthesis nesting depth one plugin statement may carry.
+/// The comma-join scan recurses per parenthesised table operand, so
+/// nesting depth is host call-stack depth: a 40 KiB statement nested
+/// 20 000 deep overflowed the stack and aborted the process instead
+/// of refusing. Exceeding it refuses as
+/// [`PluginError::PermissionDenied`], like every other plugin budget.
+pub const MAX_SQL_NESTING_DEPTH: usize = 512;
+
+/// Maximum length, in bytes, of one plugin statement (or one
+/// `execute` batch). Validation copies/tokenises the whole text
+/// several times and regex-scans each copy, so uncapped text
+/// multiplied host memory/CPU before any engine limit (a gigabyte
+/// by default) could refuse it. 16 MiB is the largest deliverable
+/// text -- script file 1 MiB, Lua VM 10 MiB, package entry (the
+/// migration-batch producer) 16 MiB -- so nothing legitimate
+/// changes; exceeding it refuses [`PluginError::PermissionDenied`]
+/// before the first copy.
+pub const MAX_SQL_TEXT_BYTES: usize = 16 * 1024 * 1024;
+
 /// Progress-handler granularity: the handler runs (and charges the
 /// budget) once per this many VM operations.
 const VM_OPS_PER_PROGRESS_TICK: i32 = 1_000;
@@ -452,18 +471,20 @@ impl PluginDb {
             .map_err(|e| PluginError::Internal(format!("JSON serialisation error: {e}")))
     }
 
-    /// Execute a non-query SQL statement with no return value.
+    /// Execute a batch of non-query SQL statements with no return value.
     ///
-    /// Equivalent to `exec` but discards the row count. Useful for `CREATE TABLE`
-    /// and similar DDL statements.
+    /// The batch door: unlike the single-statement `exec`, several
+    /// `;`-separated statements run in one call (a migration batch),
+    /// atomically -- a failure part-way through rolls back the
+    /// statements that already ran (see `db_batch.rs`).
     pub fn execute(&self, sql: &str) -> Result<(), PluginError> {
         validate_sql(sql, &self.prefix)?;
-        let conn = self
+        let mut conn = self
             .conn
             .lock()
             .map_err(|e| PluginError::Internal(format!("database lock poisoned: {e}")))?;
         self.reset_vm_budget();
-        conn.execute_batch(sql)
+        batch::run_batch_atomically(&mut conn, sql)
             .map_err(|e| self.statement_error("database error", e))
     }
 }
@@ -600,6 +621,8 @@ fn sql_regex(pattern: &'static str) -> Regex {
 /// Returns `Ok(())` if validation passes, or `Err(PluginError::PermissionDenined)`
 /// with a descriptive message.
 pub fn validate_sql(sql: &str, prefix: &str) -> Result<(), PluginError> {
+    // Text budget first, before any copy (see MAX_SQL_TEXT_BYTES).
+    operands::ensure_sql_text_within_budget(sql)?;
     // SQLite's tokenizer skips a U+FEFF byte-order mark between
     // tokens, so `\u{feff}ROLLBACK` and `SELECT \u{feff}readfile(..)`
     // execute as their BOM-free spellings. The lexical scans below
@@ -624,6 +647,10 @@ pub fn validate_sql(sql: &str, prefix: &str) -> Result<(), PluginError> {
     // transaction-control scans below still read `stripped`, whose
     // literals are intact for their own lexical rules.
     let blanked = blank_string_literals(&stripped);
+    // Nesting budget (see MAX_SQL_NESTING_DEPTH), counted on the
+    // blanked text so literal parentheses never count, and refused
+    // before the recursive extraction scan can run.
+    operands::ensure_sql_nesting_within_budget(&blanked)?;
     let sql_upper = blanked
         .to_uppercase()
         .split_whitespace()
@@ -777,39 +804,6 @@ pub fn ensure_no_quoted_identifiers(sql: &str) -> Result<(), PluginError> {
         ));
     }
     Ok(())
-}
-
-/// Replace every byte inside a single-quoted string literal with a
-/// space, keeping the delimiting quotes and the exact byte length,
-/// so offsets in the blanked text still align with the original.
-/// `''` inside a literal is an escaped quote and does not end it;
-/// an unterminated literal blanks to the end of the text (the
-/// quoted-identifier scan rejects it separately, fail-closed).
-fn blank_string_literals(sql: &str) -> String {
-    let bytes = sql.as_bytes();
-    let mut out = bytes.to_vec();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\'' {
-            let end = skip_string_literal(bytes, i);
-            // Blank the interior; keep both delimiting quotes when the
-            // literal terminated (end - 1 is the closing quote).
-            let interior_end = if end > i + 1 && bytes[end - 1] == b'\'' {
-                end - 1
-            } else {
-                end
-            };
-            for slot in &mut out[i + 1..interior_end] {
-                *slot = b' ';
-            }
-            i = end;
-        } else {
-            i += 1;
-        }
-    }
-    // INVARIANT: only ASCII bytes were replaced with ASCII spaces, so
-    // the result is still valid UTF-8 wherever the input was.
-    String::from_utf8(out).expect("blanking ASCII bytes preserves UTF-8")
 }
 
 /// Reject statement-initial transaction-control verbs (BEGIN, COMMIT,
@@ -1212,9 +1206,11 @@ fn extract_table_references(sql: &str) -> Vec<String> {
     tables
 }
 
+#[path = "db_batch.rs"]
+mod batch;
 #[path = "db_operands.rs"]
 mod operands;
-use operands::{extract_references_tables, extract_target_operands};
+use operands::{blank_string_literals, extract_references_tables, extract_target_operands};
 
 /// Name every table a FROM/JOIN clause comma-joins, including the ones
 /// the extraction regexes miss.

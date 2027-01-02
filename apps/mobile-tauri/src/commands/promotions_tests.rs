@@ -227,6 +227,14 @@ async fn scoped_promotion_write_path_actually_writes_for_an_owner() {
     .expect("create_promotion_scoped must succeed for an owner");
     assert_eq!(created.name, "Summer Sale");
 
+    let listed = list_promotions_scoped("owner-token".into(), app.state())
+        .await
+        .expect("list_promotions_scoped must succeed for an owner");
+    assert!(
+        listed.iter().any(|promotion| promotion.id == created.id),
+        "the created promotion must appear in the scoped list"
+    );
+
     let fetched = get_promotion_scoped("owner-token".into(), created.id.clone(), app.state())
         .await
         .expect("get_promotion_scoped must succeed for an owner");

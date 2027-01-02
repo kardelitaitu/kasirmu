@@ -24,6 +24,70 @@ fn sql_validation_regexes_compile() {
     }
 }
 
+#[test]
+fn deeply_parenthesised_table_operand_is_refused_not_a_crash() {
+    let depth = 20_000;
+    let sql = format!(
+        "SELECT * FROM {}plugin_4_test_items{}",
+        "(".repeat(depth),
+        ")".repeat(depth)
+    );
+    let result = validate_sql(&sql, "plugin_4_test_");
+    assert!(
+        matches!(result, Err(PluginError::PermissionDenied(_))),
+        "deep nesting must refuse as a permission error, got: {result:?}"
+    );
+    // Moderate nesting still validates, and extraction still sees the
+    // operand inside it: the budget refuses depth, not parentheses.
+    let nested_own = format!(
+        "SELECT * FROM {}plugin_4_test_items{}",
+        "(".repeat(64),
+        ")".repeat(64)
+    );
+    assert!(validate_sql(&nested_own, "plugin_4_test_").is_ok());
+    let nested_foreign = format!("SELECT * FROM {}sales{}", "(".repeat(64), ")".repeat(64));
+    assert!(matches!(
+        validate_sql(&nested_foreign, "plugin_4_test_"),
+        Err(PluginError::PermissionDenied(_))
+    ));
+    // Parentheses inside a string literal are data, not nesting.
+    let literal = format!(
+        "INSERT INTO plugin_4_test_items (note) VALUES ('{}')",
+        "(".repeat(MAX_SQL_NESTING_DEPTH + 1)
+    );
+    assert!(validate_sql(&literal, "plugin_4_test_").is_ok());
+}
+
+#[test]
+fn sql_text_over_cap_is_refused_and_at_cap_still_validates() {
+    // Every other plugin budget is capped (rows, result bytes, value
+    // bytes, columns, VM ops, nesting), but statement TEXT was not:
+    // validate_sql makes several full-length copies (BOM replace,
+    // comment strip, literal blanking, uppercase normalisation, token
+    // vec) and runs a dozen regex scans over each, so a statement far
+    // past anything a plugin can legitimately deliver -- a script file
+    // caps at 1 MiB, the Lua VM at 10 MiB, a package entry at 16 MiB --
+    // multiplied host memory and CPU before any engine limit could
+    // refuse it. The cap is that 16 MiB package-entry ceiling, so no
+    // deliverable statement or migration batch changes; one byte past
+    // it refuses as a permission error naming the cap. Comment filler
+    // keeps the at-cap validation cheap: the bytes still count toward
+    // the text length even though the comment strips away.
+    const CAP: usize = 16 * 1024 * 1024;
+    assert_eq!(MAX_SQL_TEXT_BYTES, CAP);
+    let head = "SELECT 1 --";
+    let at_cap = format!("{head}{}", "x".repeat(CAP - head.len()));
+    assert_eq!(at_cap.len(), CAP);
+    assert!(validate_sql(&at_cap, "plugin_4_test_").is_ok());
+
+    let over_cap = format!("{at_cap}x");
+    let result = validate_sql(&over_cap, "plugin_4_test_");
+    assert!(
+        matches!(&result, Err(PluginError::PermissionDenied(msg)) if msg.contains(&CAP.to_string())),
+        "over-cap SQL text must refuse as a permission error naming the cap, got: {result:?}"
+    );
+}
+
 // ── O-M47: the cached keyword regexes keep the WORD-BOUNDARY rule ──
 
 /// The keyword set is now compiled once into a `OnceLock` instead of once per
@@ -2395,5 +2459,72 @@ fn single_statement_doors_refuse_a_second_statement_whole() {
         db.query("SELECT COUNT(*) AS n FROM plugin_4_test_items")
             .unwrap(),
         r#"[{"n":4}]"#
+    );
+}
+
+/// The batch door must be atomic: a failure part-way through an
+/// `execute` batch (a constraint refusal, or the VM budget aborting
+/// a later statement) must not leave the earlier statements
+/// committed. `execute_batch` alone autocommits each statement, so
+/// a migration batch that failed on its second statement left the
+/// first applied -- and a retry then re-applied it (duplicate rows,
+/// or a CREATE TABLE that now collides), with the refusal reading
+/// as though nothing had run. The VM-budget doc already promises
+/// an aborted write "stores nothing"; the batch twin must too.
+#[test]
+fn failed_execute_batch_rolls_back_earlier_statements() {
+    let db = make_db("test");
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER PRIMARY KEY)")
+        .unwrap();
+    db.exec("INSERT INTO plugin_4_test_items VALUES (1)")
+        .unwrap();
+
+    // Constraint failure on the second statement: the first
+    // statement of the batch must not survive the refusal.
+    let err = db
+        .execute(
+            "INSERT INTO plugin_4_test_items VALUES (2); \
+             INSERT INTO plugin_4_test_items VALUES (1)",
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::Internal(_)),
+        "constraint failure keeps its classification, got: {err:?}"
+    );
+    assert_eq!(
+        db.query("SELECT id FROM plugin_4_test_items ORDER BY id")
+            .unwrap(),
+        r#"[{"id":1}]"#,
+        "the failed batch must not leave its first statement committed"
+    );
+
+    // DDL in a failed batch rolls back too: no half-created table.
+    db.execute(
+        "CREATE TABLE plugin_4_test_extra (id INTEGER); \
+         INSERT INTO plugin_4_test_items VALUES (1)",
+    )
+    .unwrap_err();
+    {
+        let conn = db.conn.lock().unwrap();
+        let created: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'plugin_4_test_extra'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(created, 0, "the failed batch stored no table");
+    }
+
+    // A batch that succeeds still applies whole.
+    db.execute(
+        "INSERT INTO plugin_4_test_items VALUES (2); \
+         INSERT INTO plugin_4_test_items VALUES (3)",
+    )
+    .unwrap();
+    assert_eq!(
+        db.query("SELECT COUNT(*) AS n FROM plugin_4_test_items")
+            .unwrap(),
+        r#"[{"n":3}]"#
     );
 }

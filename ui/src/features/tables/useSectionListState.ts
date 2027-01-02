@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { getSettingScoped, setSettingScoped } from '@/api/settings';
 import { listSectionsScoped } from '@/api/tables';
 import { asArray } from '@/utils/ipc-payload';
+import { appendSectionIfMissing, mergeSectionLists, parseCustomSections } from './sectionListOperations';
 
 type AddSectionResult =
   | { status: 'added' }
@@ -25,22 +26,9 @@ export function useSectionListState(sessionToken: string) {
         getSettingScoped(sessionToken, 'restaurant.table_sections').catch(() => null),
       ]);
       const dbSections = asArray<string>(data);
-      let customSections: string[] = [];
-      if (customRaw) {
-        try {
-          const parsed: unknown = JSON.parse(customRaw);
-          if (Array.isArray(parsed)) {
-            customSections = parsed
-              .filter((item): item is string => typeof item === 'string')
-              .map((item) => item.trim())
-              .filter((item) => item.length > 0);
-          }
-        } catch {
-          // Ignore malformed optional custom section settings.
-        }
-      }
+      const customSections = parseCustomSections(customRaw);
       if (seq !== sectionsSeqRef.current) return;
-      setSections(Array.from(new Set(['Main', ...customSections, ...dbSections])));
+      setSections(mergeSectionLists(customSections, dbSections));
     } catch {
       if (seq === sectionsSeqRef.current) setSections(['Main']);
     }
@@ -84,7 +72,7 @@ export function useSectionListState(sessionToken: string) {
     if (addingSectionRef.current.has(trimmed)) return { status: 'in-flight' };
     if (sectionsRef.current.includes(trimmed)) return { status: 'duplicate' };
     addingSectionRef.current.add(trimmed);
-    const updated = Array.from(new Set([...sectionsRef.current, trimmed]));
+    const updated = appendSectionIfMissing(sectionsRef.current, trimmed);
     setSections(updated);
     const writeSeq = sectionListWriteSeqRef.current + 1;
     try {

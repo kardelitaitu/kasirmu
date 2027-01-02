@@ -1351,3 +1351,248 @@ fn legacy_ticket_without_lines_still_reaches_broadcast_display() {
         "summary-only ticket still reaches the broadcast display"
     );
 }
+
+#[test]
+fn invisible_only_rule_identities_and_inexact_resolve_scope_refuse() {
+    // Twin of the padded-spelling save gate and the create-from-sale
+    // store stamp: a zero-width spelling is neither whitespace nor
+    // control, so the exact gate let it through. An invisible-only
+    // matcher never matches a line, an invisible-only station
+    // matches no device (the unclaimed-station catch-all then
+    // broadcasts the ticket to every display), and an
+    // invisible-only scope saves rules under a restaurant no
+    // session names — all while the save reports success. The
+    // resolve door had no scope gate at all: a blank, padded,
+    // control-bearing or invisible-only scope matched no devices
+    // or rules and answered an empty target list, so the caller
+    // pushed the paid ticket to nobody without any error. Both
+    // doors must refuse by field; the exact scope still resolves.
+    let (conn, order_id, grill, _bar) = routed_conn();
+    let rule = |value: &str, station: &str| KdsRoutingRuleInput {
+        priority: 1,
+        matcher: KdsRuleMatcher::Sku,
+        matcher_value: value.into(),
+        target_station: station.into(),
+        is_active: true,
+    };
+    let saved = save_rules(&conn, "pos-main", &[rule("BURGER", "grill")]).unwrap();
+
+    for (scope, rules, field) in [
+        ("pos-main", vec![rule("\u{200b}", "grill")], "matcher_value"),
+        (
+            "pos-main",
+            vec![rule("BURGER", "\u{feff}")],
+            "target_station",
+        ),
+        (
+            "\u{200b}",
+            vec![rule("BURGER", "grill")],
+            "restaurant_pos_id",
+        ),
+    ] {
+        let err = save_rules(&conn, scope, &rules).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                KitchenError::Validation { field: f, .. } if f == field
+            ),
+            "invisible-only {field} must refuse by field: {err:?}"
+        );
+        assert_eq!(
+            list_rules(&conn, "pos-main").unwrap(),
+            saved,
+            "refused save preserves the previous rule set"
+        );
+    }
+
+    for scope in ["", " pos-main", "pos-main\u{1b}", "\u{200b}"] {
+        let err = resolve_targets(&conn, scope, &order_id).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                KitchenError::Validation {
+                    field: "restaurant_pos_id",
+                    ..
+                }
+            ),
+            "inexact resolve scope {scope:?} must refuse by field: {err:?}"
+        );
+    }
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![grill],
+        "exact scope still resolves to the grill device"
+    );
+}
+
+#[test]
+fn invisible_edged_routing_identities_refuse_at_save_and_resolve() {
+    // Twin of the invisible-only gate: a zero-width character at the
+    // EDGE of an otherwise visible identity is neither whitespace
+    // nor control, so the exact gate and the blank-identity
+    // supplement both let it through. It still matches nothing
+    // verbatim downstream: an invisible-edged scope resolves to no
+    // devices (paid ticket pushed to nobody), an invisible-edged
+    // matcher or fact (line SKU / product category) never matches
+    // its rule (silent zone fallback), and an invisible-edged
+    // station from any source (rule target, product kitchen_zone,
+    // device claim) is unclaimed, so the catch-all broadcasts the
+    // ticket to every display instead of the named station. Both
+    // doors must refuse by field; interior spellings are untouched.
+    let (conn, order_id, grill, bar) = routed_conn();
+    let rule = |value: &str, station: &str| KdsRoutingRuleInput {
+        priority: 1,
+        matcher: KdsRuleMatcher::Sku,
+        matcher_value: value.into(),
+        target_station: station.into(),
+        is_active: true,
+    };
+    let saved = save_rules(&conn, "pos-main", &[rule("BURGER", "grill")]).unwrap();
+
+    for (scope, rules, field) in [
+        (
+            "pos-main",
+            vec![rule("\u{200b}BURGER", "grill")],
+            "matcher_value",
+        ),
+        (
+            "pos-main",
+            vec![rule("BURGER", "\u{200b}grill")],
+            "target_station",
+        ),
+        (
+            "pos-main",
+            vec![rule("BURGER", "grill\u{feff}")],
+            "target_station",
+        ),
+        (
+            "\u{200b}pos-main",
+            vec![rule("BURGER", "grill")],
+            "restaurant_pos_id",
+        ),
+    ] {
+        let err = save_rules(&conn, scope, &rules).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                KitchenError::Validation { field: f, .. } if f == field
+            ),
+            "invisible-edged {field} must refuse at save by field: {err:?}"
+        );
+        assert_eq!(
+            list_rules(&conn, "pos-main").unwrap(),
+            saved,
+            "refused save preserves the previous rule set"
+        );
+    }
+
+    let err = resolve_targets(&conn, "\u{200b}pos-main", &order_id).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            KitchenError::Validation {
+                field: "restaurant_pos_id",
+                ..
+            }
+        ),
+        "invisible-edged resolve scope must refuse by field: {err:?}"
+    );
+
+    // Stored spellings, written past the save door: clear the set,
+    // then plant each inexact identity where resolution reads it.
+    save_rules(&conn, "pos-main", &[]).unwrap();
+    let insert = |id: &str, kind: &str, value: &str, station: &str| {
+        conn.execute(
+            "INSERT INTO kds_routing_rules \
+             (id, restaurant_pos_id, priority, matcher_kind, matcher_value, \
+              target_station, is_active, created_at, updated_at) \
+             VALUES (?1, 'pos-main', 1, ?2, ?3, ?4, 1, \
+                     '2026-08-09T12:00:00.000Z', '2026-08-09T12:00:00.000Z')",
+            rusqlite::params![id, kind, value, station],
+        )
+        .unwrap();
+    };
+    let refuse_field = |field: &'static str| {
+        let err = resolve_targets(&conn, "pos-main", &order_id).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                KitchenError::Validation { field: f, .. } if f == field
+            ),
+            "stored invisible-edged {field} bearing on a line must refuse by field: {err:?}"
+        );
+    };
+
+    insert("rule-invisible-matcher", "sku", "\u{200b}BURGER", "bar");
+    refuse_field("matcher_value");
+    conn.execute("DELETE FROM kds_routing_rules", []).unwrap();
+
+    insert("rule-invisible-station", "sku", "BURGER", "\u{200b}bar");
+    refuse_field("target_station");
+    conn.execute("DELETE FROM kds_routing_rules", []).unwrap();
+
+    for zone in ["\u{200b}grill", "\u{200b}"] {
+        conn.execute(
+            "UPDATE products SET kitchen_zone = ?1 WHERE sku = 'BURGER'",
+            rusqlite::params![zone],
+        )
+        .unwrap();
+        refuse_field("kitchen_zone");
+    }
+    conn.execute(
+        "UPDATE products SET kitchen_zone = 'grill' WHERE sku = 'BURGER'",
+        [],
+    )
+    .unwrap();
+
+    conn.execute(
+        "UPDATE kds_devices SET station_ids = ?1 WHERE id = ?2",
+        rusqlite::params!["[\"\u{200b}grill\"]", grill],
+    )
+    .unwrap();
+    refuse_field("station_ids");
+    conn.execute(
+        "UPDATE kds_devices SET station_ids = '[\"grill\"]' WHERE id = ?1",
+        rusqlite::params![grill],
+    )
+    .unwrap();
+
+    insert("rule-burger-bar", "sku", "BURGER", "bar");
+    conn.execute(
+        "UPDATE kds_line_items SET sku = '\u{200b}BURGER' WHERE kds_order_id = ?1",
+        rusqlite::params![order_id],
+    )
+    .unwrap();
+    refuse_field("sku");
+    conn.execute(
+        "UPDATE kds_line_items SET sku = 'BURGER' WHERE kds_order_id = ?1",
+        rusqlite::params![order_id],
+    )
+    .unwrap();
+    conn.execute("DELETE FROM kds_routing_rules", []).unwrap();
+
+    insert("rule-cat-bar", "category", "cat-food", "bar");
+    conn.execute(
+        "INSERT OR IGNORE INTO categories (id, name, colour, icon, created_at, updated_at) VALUES (?1, ?1, '#06b6d4', '', '2026-08-09T12:00:00.000Z', '2026-08-09T12:00:00.000Z')",
+        rusqlite::params!["\u{200b}cat-food"],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE products SET category_id = ?1 WHERE sku = 'BURGER'",
+        rusqlite::params!["\u{200b}cat-food"],
+    )
+    .unwrap();
+    refuse_field("category_id");
+    conn.execute(
+        "UPDATE products SET category_id = 'cat-food' WHERE sku = 'BURGER'",
+        [],
+    )
+    .unwrap();
+    conn.execute("DELETE FROM kds_routing_rules", []).unwrap();
+
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![grill],
+        "exact spellings still route to the grill device alone, not the bar ({bar})"
+    );
+}

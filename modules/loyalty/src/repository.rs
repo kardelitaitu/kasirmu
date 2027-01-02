@@ -147,7 +147,32 @@ impl<'a> LoyaltyRepository<'a> {
     /// scrub and must not project as a live balance. The refusal
     /// is scoped to the forfeit: a zero balance beside an erased
     /// holder still projects, since `lifetime_points` is aggregate
-    /// accounting the erasure deliberately keeps.
+    /// accounting the erasure deliberately keeps. The tombstone
+    /// match also judges a stored id wearing a non-text SQLite
+    /// type (BLOB, INTEGER, integral REAL) as the same rendered
+    /// identity, the twin of the CRM door's type-variant erased
+    /// refusal: a TEXT-only match let forfeited points project
+    /// beside such a tombstone. Spendable points with no holder
+    /// row at all refuse likewise, as `NotFound`: `customer_id`
+    /// references `customers(id)`, so an orphaned account arrived
+    /// by bypassing that foreign key (hard delete, FK-off
+    /// restore), and the core credit/spend doors already refuse
+    /// a missing customer rather than act on the balance.
+    /// Spendable points beside duplicate live holder rows refuse
+    /// likewise: `customers.id` is the primary key, so two live rows
+    /// carrying it (counting a type-variant twin of the same rendered
+    /// identity, as the erased check does) mean the table was
+    /// rebuilt/restored outside the writers, and the CRM door refuses
+    /// that state as an ambiguous identity — the points must not
+    /// project for a holder who is two people.
+    /// Spendable points above `lifetime_points` refuse likewise:
+    /// every writer keeps `points <= lifetime_points` (earn credits
+    /// both equally, redeem debits only points behind a balance
+    /// guard, refund reversal debits both, erasure zeroes points),
+    /// so an excess over everything ever earned is un-earned value
+    /// that arrived by bypassing those writers. The gift-card door
+    /// has no twin refusal: top-ups legitimately lift
+    /// `current_balance_minor` above the issued amount.
     pub fn get_account_by_customer(
         &self,
         customer_id: &str,
@@ -210,27 +235,67 @@ impl<'a> LoyaltyRepository<'a> {
                 "account id matches more than one row; handle is ambiguous",
             ));
         }
+        // The spendable balance cannot exceed what was ever earned:
+        // writers maintain points <= lifetime_points, so an excess
+        // (judged on the clamped projection, so a negative stored
+        // lifetime counts as zero earned) is un-earned value.
+        if account.points > account.lifetime_points {
+            return Err(LoyaltyError::validation(
+                "points",
+                "points exceed lifetime points earned; balance is unearned",
+            ));
+        }
         // Erasure forfeits the balance: spendable points beside an
         // erased holder bypassed the scrub that zeroes them, so
         // they are not a live balance this door may project. The
-        // holder match is exact (`COLLATE BINARY`, TEXT stored id)
-        // like the account match above, and `erased_at` non-NULL is
-        // the only erased spelling. A zero balance skips the read:
-        // nothing spendable survived, and lifetime accounting is
-        // the erasure's to keep.
+        // holder match is exact (`COLLATE BINARY`) like the account
+        // match above, widened only to the same rendered identity
+        // stored in a non-text type (BLOB/INTEGER/integral REAL),
+        // as the CRM door judges its type-variant tombstones, and
+        // `erased_at` non-NULL is the only erased spelling. No
+        // matching holder row at all is the same refusal one step
+        // further: the balance is orphaned, and the core doors
+        // refuse a missing customer rather than spend it. A zero
+        // balance skips the read: nothing spendable survived, and
+        // lifetime accounting is the erasure's to keep.
         if account.points > 0 {
             // namespace: cross-vertical read customers granted (loyalty judges holder erasure but crm owns the table)
-            let erased = self.ns.read(CRM)?.query_try(
-                "SELECT 1 FROM customers
-                 WHERE typeof(id) = 'text' AND id = ?1 COLLATE BINARY
-                   AND erased_at IS NOT NULL LIMIT 1",
+            let holders = self.ns.read(CRM)?.query_try(
+                "SELECT COUNT(*), COALESCE(SUM(erased_at IS NOT NULL), 0)
+                 FROM customers
+                 WHERE (id = ?1 COLLATE BINARY
+                        OR (typeof(id) <> 'text'
+                            AND CAST(id AS TEXT) = ?1 COLLATE BINARY)
+                        OR (typeof(id) = 'real'
+                            AND id = CAST(id AS INTEGER)
+                            AND CAST(CAST(id AS INTEGER) AS TEXT)
+                                = ?1 COLLATE BINARY))",
                 rusqlite::params![customer_id],
-                |row| -> Result<i64, LoyaltyError> { Ok(row.get(0)?) },
+                |row| -> Result<(i64, i64), LoyaltyError> { Ok((row.get(0)?, row.get(1)?)) },
             )?;
-            if !erased.is_empty() {
+            let (holder_rows, erased_rows) = holders.into_iter().next().unwrap_or((0, 0));
+            if erased_rows > 0 {
                 return Err(LoyaltyError::validation(
                     "customer_id",
                     "customer has been erased; points balance was forfeited",
+                ));
+            }
+            if holder_rows == 0 {
+                return Err(LoyaltyError::NotFound {
+                    entity: "customer",
+                    id: customer_id.to_owned(),
+                });
+            }
+            // Any erased row already refused above, so a count past
+            // one here is duplicate live holders: the identity is
+            // ambiguous, as the CRM door judges it, and the points
+            // must not project for either duplicate.
+            if holder_rows > 1 {
+                return Err(LoyaltyError::validation(
+                    "customer_id",
+                    format!(
+                        "customer id {customer_id} matches more than one holder row; identity is ambiguous"
+                    ),
                 ));
             }
         }

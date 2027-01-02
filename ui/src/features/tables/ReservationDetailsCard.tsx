@@ -1,5 +1,6 @@
 import { type ReactLocalization } from "@fluent/react";
 import type { ReservationDetails } from "./tableReservationDetails";
+import { reservationPartyLabel } from "./reservationPartyLabel";
 
 interface ReservationDetailsCardProps {
   reservation: ReservationDetails;
@@ -24,7 +25,7 @@ export function ReservationDetailsCard({
           {reservation.time && (
             <span className="tables-reservation-time">
               {reservation.time}{" "}
-              {reservation.partySize ? `(${reservation.partySize}p)` : ""}
+              {reservationPartyLabel(reservation.partySize)}
             </span>
           )}
         </div>

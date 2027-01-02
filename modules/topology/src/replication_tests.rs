@@ -2733,3 +2733,290 @@ fn watermark_matches_branch_identity_exactly_not_by_column_collation() {
         5
     );
 }
+
+/// The editor load door keys every node and wire by `id` and
+/// refuses a stored diagram whose elements carry none
+/// (`validate_load_shape`); the semantic gate only judges ids
+/// that are PRESENT, so a signed diagram with an id-less (or
+/// non-object) extra node, or an id-less wire, verified whole,
+/// applied, and advanced the watermark -- after which the live
+/// diagram could no longer load in the editor and the corrected
+/// revision at the same number could only diverge. Refuse whole
+/// at verify, leaving the watermark unmoved so the legitimate
+/// revision still applies.
+#[test]
+fn id_less_diagram_element_refuses_instead_of_bricking_the_live_diagram() {
+    let config = test_config("branch-main", "tenant-1");
+    let legitimate = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+
+    // Each variant is the legitimate signed diagram with one
+    // element the load door cannot key, re-signed so the
+    // signature itself is valid.
+    type DiagramMutation = Box<dyn Fn(&mut Value)>;
+    let variants: Vec<(&str, DiagramMutation)> = vec![
+        (
+            "node without id",
+            Box::new(|envelope: &mut Value| {
+                envelope["nodes"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"type": "hardware", "name": "Printer"}));
+            }),
+        ),
+        (
+            "non-object node",
+            Box::new(|envelope: &mut Value| {
+                envelope["nodes"].as_array_mut().unwrap().push(json!(42));
+            }),
+        ),
+        (
+            "wire without id",
+            Box::new(|envelope: &mut Value| {
+                envelope["wires"][0].as_object_mut().unwrap().remove("id");
+            }),
+        ),
+    ];
+
+    for (label, mutate) in variants {
+        let mut poisoned = legitimate.clone();
+        let mut envelope: Value =
+            serde_json::from_str(poisoned.diagram.as_deref().unwrap()).unwrap();
+        mutate(&mut envelope);
+        let diagram = serde_json::to_string(&envelope).unwrap();
+        poisoned.signature = Some(sign_topology_revision_payload(
+            TEST_KEY,
+            &canonical_topology_revision_payload(
+                "tenant-1",
+                "org-hq",
+                "branch-main",
+                1,
+                None,
+                &diagram,
+            ),
+        ));
+        poisoned.diagram = Some(diagram);
+
+        let mut conn = fresh_conn();
+        let err = apply_single_replicated_revision(&mut conn, &poisoned, &config)
+            .expect_err(&format!("{label}: id-less element must refuse whole"));
+        assert!(
+            matches!(
+                err,
+                TopologyReplicationError::InvalidTopology { revision: 1, .. }
+            ),
+            "{label}: expected InvalidTopology refusal, got {err:?}"
+        );
+        assert_eq!(
+            get_local_topology_watermark(&conn, "branch-main").unwrap(),
+            0,
+            "{label}: refusal must not advance the watermark"
+        );
+
+        let outcome = apply_single_replicated_revision(&mut conn, &legitimate, &config)
+            .unwrap_or_else(|e| panic!("{label}: legitimate revision must still apply: {e:?}"));
+        assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 1 });
+    }
+}
+
+/// The local Apply door is the strict semantic boundary
+/// (`validate_apply_gate` refuses `semantic-contract-required`):
+/// a legacy geometric payload stays readable by the low-level
+/// load helpers but must not publish. The replication door ran
+/// only `validate_semantic_json`, which deliberately returns Ok
+/// for a graph with no semantic fields, and its branch-profile
+/// check skipped when no profile resolved -- so a validly signed
+/// empty or legacy geometric envelope applied whole, overwrote
+/// the live diagram and its runtime plan (routing by nothing),
+/// and advanced the watermark past the corrected revision at the
+/// same number. No legitimate producer mints such a revision:
+/// Apply cannot, and web authoring is semantic by construction.
+/// Refuse whole at verify, leaving the watermark unmoved.
+#[test]
+fn non_semantic_diagram_refuses_instead_of_wiping_the_live_topology() {
+    let config = test_config("branch-main", "tenant-1");
+    let legitimate = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+
+    let variants: Vec<(&str, Value)> = vec![
+        (
+            "empty diagram",
+            json!({
+                "schema_version": 1,
+                "revision": 1,
+                "nodes": [],
+                "wires": []
+            }),
+        ),
+        (
+            "legacy geometric diagram",
+            json!({
+                "schema_version": 1,
+                "revision": 1,
+                "nodes": [
+                    {"id": "store-1", "type": "store", "name": "Main", "x": 0, "y": 0},
+                    {"id": "pos-1", "type": "workspace", "name": "Register 1", "x": 10, "y": 0}
+                ],
+                "wires": [
+                    {
+                        "id": "wire-1",
+                        "from_node_id": "store-1",
+                        "to_node_id": "pos-1",
+                        "direction": "one-way",
+                        "from_port": "right",
+                        "to_port": "left"
+                    }
+                ]
+            }),
+        ),
+    ];
+
+    for (label, envelope) in variants {
+        let mut poisoned = legitimate.clone();
+        let diagram = serde_json::to_string(&envelope).unwrap();
+        poisoned.signature = Some(sign_topology_revision_payload(
+            TEST_KEY,
+            &canonical_topology_revision_payload(
+                "tenant-1",
+                "org-hq",
+                "branch-main",
+                1,
+                None,
+                &diagram,
+            ),
+        ));
+        poisoned.diagram = Some(diagram);
+
+        let mut conn = fresh_conn();
+        let err = apply_single_replicated_revision(&mut conn, &poisoned, &config)
+            .expect_err(&format!("{label}: non-semantic diagram must refuse whole"));
+        assert!(
+            matches!(
+                err,
+                TopologyReplicationError::InvalidTopology { revision: 1, .. }
+            ),
+            "{label}: expected InvalidTopology refusal, got {err:?}"
+        );
+        assert_eq!(
+            get_local_topology_watermark(&conn, "branch-main").unwrap(),
+            0,
+            "{label}: refusal must not advance the watermark"
+        );
+        let setting_key = topology_setting_key(Some("branch-main")).unwrap();
+        assert!(
+            kasirmu_core::Settings::get(&conn, &setting_key)
+                .unwrap()
+                .is_none(),
+            "{label}: refusal must not write the live diagram"
+        );
+
+        let outcome = apply_single_replicated_revision(&mut conn, &legitimate, &config)
+            .unwrap_or_else(|e| panic!("{label}: legitimate revision must still apply: {e:?}"));
+        assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 1 });
+    }
+}
+
+/// Structural twin of the local Apply/save doors
+/// (`validate_diagram_payloads` refuses `duplicate wire id`): the
+/// replication verify ran the load-shape gate (every wire carries
+/// an id) and the semantic gate (duplicate NODE ids, unknown
+/// endpoints, duplicate location wires), but nothing checked
+/// wire-id uniqueness. A validly signed semantic diagram whose
+/// location wire and operation wire share one id applied whole:
+/// the editor keys wires by id, so one wire shadows the other on
+/// load and the next local save silently drops a route, and the
+/// runtime plan carries two routes under one `wire_id`. No
+/// legitimate producer mints duplicate wire ids -- Apply and
+/// save both refuse them. Refuse whole at verify, watermark
+/// unmoved, legitimate revision at the same number still applies.
+#[test]
+fn duplicate_wire_id_refuses_instead_of_shadowing_a_route() {
+    let config = test_config("branch-main", "tenant-1");
+    let legitimate = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+
+    let envelope = json!({
+        "schema_version": 1,
+        "revision": 1,
+        "nodes": [
+            {"id": "branch", "type": "branch-location", "name": "Main Branch",
+             "store_profile_id": "branch-main"},
+            {"id": "pos-1", "type": "workspace", "name": "Register 1",
+             "metadata": {"typeKey": "restaurant-pos"}},
+            {"id": "kds-1", "type": "workspace", "name": "Kitchen",
+             "metadata": {"typeKey": "kds"}}
+        ],
+        "wires": [
+            {"id": "wire-1", "from_node_id": "branch", "to_node_id": "pos-1",
+             "direction": "one-way", "from_port_id": "location-out",
+             "to_port_id": "location-in", "relationship_type": "location"},
+            {"id": "wire-1", "from_node_id": "pos-1", "to_node_id": "kds-1",
+             "direction": "one-way", "from_port_id": "operation-out",
+             "to_port_id": "operation-in", "relationship_type": "generic"}
+        ]
+    });
+    let diagram = serde_json::to_string(&envelope).unwrap();
+    let mut poisoned = legitimate.clone();
+    poisoned.signature = Some(sign_topology_revision_payload(
+        TEST_KEY,
+        &canonical_topology_revision_payload(
+            "tenant-1",
+            "org-hq",
+            "branch-main",
+            1,
+            None,
+            &diagram,
+        ),
+    ));
+    poisoned.diagram = Some(diagram);
+    poisoned.node_count = 3;
+    poisoned.wire_count = 2;
+
+    let mut conn = fresh_conn();
+    let err = apply_single_replicated_revision(&mut conn, &poisoned, &config)
+        .expect_err("duplicate wire id must refuse whole");
+    assert!(
+        matches!(
+            err,
+            TopologyReplicationError::InvalidTopology { revision: 1, .. }
+        ),
+        "expected InvalidTopology refusal, got {err:?}"
+    );
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch-main").unwrap(),
+        0,
+        "refusal must not advance the watermark"
+    );
+    let setting_key = topology_setting_key(Some("branch-main")).unwrap();
+    assert!(
+        kasirmu_core::Settings::get(&conn, &setting_key)
+            .unwrap()
+            .is_none(),
+        "refusal must not write the live diagram"
+    );
+
+    let outcome = apply_single_replicated_revision(&mut conn, &legitimate, &config)
+        .unwrap_or_else(|e| panic!("legitimate revision must still apply: {e:?}"));
+    assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 1 });
+}

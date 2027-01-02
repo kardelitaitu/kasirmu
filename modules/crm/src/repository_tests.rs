@@ -2635,3 +2635,305 @@ fn integral_real_customer_id_never_resolves_or_plants_a_balance() {
         .unwrap();
     assert_eq!(count, 7, "no real spelling may plant a duplicate row");
 }
+
+/// A stored id padded with whitespace is the same rendered identity
+/// wearing a non-canonical spelling, the text twin of the type-variant
+/// rows above: the create door refuses a padded id, so such a row is
+/// legacy/mirrored material, yet it carries loyalty points and lifetime
+/// spend under a spelling no canonical lookup names. Judging only the
+/// exact spelling read the balance-bearing padded row as absent and
+/// invited a duplicate create under one rendered id, an erased padded
+/// tombstone freed its retired id for reuse, and an exact live row
+/// beside a padded twin presented its balance while a second row
+/// claimed the same rendered identity. A padded row naming a different
+/// customer blocks nothing, and a padded caller spelling still reads
+/// absent (exact-id lookup).
+#[test]
+fn padded_customer_id_twin_never_resolves_or_plants_a_balance() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO customers
+             (id, name, loyalty_points, total_spent_minor, currency,
+              notes, created_at, updated_at, erased_at)
+         VALUES
+             (' cust-pad-live ', 'Padded', 900, 12345, 'IDR',
+              '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL),
+             (char(9) || 'cust-pad-erased' || char(10), 'Erased customer', 0, 12345,
+              'IDR', '', '2025-01-01T00:00:00.000Z',
+              '2025-01-01T00:00:00.000Z', '2025-06-01T00:00:00.000Z'),
+             (char(160) || 'cust-pad-beside-erased', 'Erased customer', 0, 0,
+              'IDR', '', '2025-01-01T00:00:00.000Z',
+              '2025-01-01T00:00:00.000Z', '2025-06-01T00:00:00.000Z'),
+             ('cust-pad-beside-erased', 'Sari', 700, 54321, 'IDR',
+              '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL),
+             (' cust-pad-beside-live', 'Padded', 900, 12345, 'IDR',
+              '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL),
+             ('cust-pad-beside-live', 'Dewi', 100, 222, 'IDR',
+              '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL),
+             (' cust-other ', 'Other', 700, 54321, 'IDR',
+              '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL);",
+    )
+    .unwrap();
+    let repo = CrmRepository::new(&conn);
+
+    let err = repo.get_customer("cust-pad-live").unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "id"),
+        "a live padded-id row must refuse on id, never read absent, got {err:?}"
+    );
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo
+        .create_customer_tx(&tx, &make_customer("cust-pad-live", "Twin"))
+        .unwrap_err();
+    assert!(
+        matches!(&err, CrmError::Namespace(inner) if format!("{inner:?}").contains("UNIQUE")),
+        "creating over a live padded-id twin meets the storage conflict, got {err:?}"
+    );
+    drop(tx);
+
+    assert!(
+        repo.get_customer("cust-pad-erased").unwrap().is_none(),
+        "an erased padded-id row alone still reads absent"
+    );
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo
+        .create_customer_tx(&tx, &make_customer("cust-pad-erased", "Reuse"))
+        .unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "id"),
+        "an erased padded-id tombstone retires the id, got {err:?}"
+    );
+    drop(tx);
+
+    for id in ["cust-pad-beside-erased", "cust-pad-beside-live"] {
+        let err = repo.get_customer(id).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "id"),
+            "an exact live row beside a padded twin must refuse on id, \
+             never present the balance, got {err:?} for {id}"
+        );
+    }
+    assert!(
+        repo.get_customer("  cust-pad-live").unwrap().is_none(),
+        "a padded caller spelling still reads absent, never fuzzy-matches"
+    );
+
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &make_customer("cust-fresh-pad", "Dewi"))
+        .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        repo.get_customer("cust-fresh-pad").unwrap().unwrap().name,
+        "Dewi"
+    );
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM customers", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 8, "no padded spelling may plant a duplicate row");
+}
+
+/// A stored id edged with control characters is the same bearing
+/// identity as the exact spelling in a non-canonical form, exactly
+/// like the whitespace-padded twin: the create door refuses any
+/// control-bearing id, so the row is legacy/mirrored material, yet
+/// it carries balances under a spelling no canonical lookup names.
+/// Judging only whitespace padding read the live row as absent and
+/// let create plant a second balance-bearing row under one bearing
+/// identity, and let an erased control-edged tombstone's id be
+/// reused — resurrecting an erased identity. An interior control
+/// stays part of the spelling and bears on nothing.
+#[test]
+fn control_edged_customer_id_twin_never_resolves_or_plants_a_balance() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO customers
+             (id, name, loyalty_points, total_spent_minor, currency,
+              notes, created_at, updated_at, erased_at)
+         VALUES
+             ('cust-ctl-live' || char(27), 'Control', 900, 12345, 'IDR',
+              '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL),
+             (char(27) || 'cust-ctl-erased', 'Erased customer', 0, 12345,
+              'IDR', '', '2025-01-01T00:00:00.000Z',
+              '2025-01-01T00:00:00.000Z', '2025-06-01T00:00:00.000Z'),
+             (char(155) || 'cust-ctl-beside-erased', 'Erased customer', 0, 0,
+              'IDR', '', '2025-01-01T00:00:00.000Z',
+              '2025-01-01T00:00:00.000Z', '2025-06-01T00:00:00.000Z'),
+             ('cust-ctl-beside-erased', 'Sari', 700, 54321, 'IDR',
+              '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL),
+             (' cust-ctl-beside-live' || char(7), 'Control', 900, 12345, 'IDR',
+              '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL),
+             ('cust-ctl-beside-live', 'Dewi', 100, 222, 'IDR',
+              '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL),
+             ('cust' || char(27) || '-ctl-interior', 'Interior', 700, 54321,
+              'IDR', '', '2025-01-01T00:00:00.000Z',
+              '2025-01-01T00:00:00.000Z', NULL);",
+    )
+    .unwrap();
+    let repo = CrmRepository::new(&conn);
+
+    let err = repo.get_customer("cust-ctl-live").unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "id"),
+        "a live control-edged-id row must refuse on id, never read absent, got {err:?}"
+    );
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo
+        .create_customer_tx(&tx, &make_customer("cust-ctl-live", "Twin"))
+        .unwrap_err();
+    assert!(
+        matches!(&err, CrmError::Namespace(inner) if format!("{inner:?}").contains("UNIQUE")),
+        "creating over a live control-edged-id twin meets the storage conflict, got {err:?}"
+    );
+    drop(tx);
+
+    assert!(
+        repo.get_customer("cust-ctl-erased").unwrap().is_none(),
+        "an erased control-edged-id row alone still reads absent"
+    );
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo
+        .create_customer_tx(&tx, &make_customer("cust-ctl-erased", "Reuse"))
+        .unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "id"),
+        "an erased control-edged-id tombstone retires the id, got {err:?}"
+    );
+    drop(tx);
+
+    for id in ["cust-ctl-beside-erased", "cust-ctl-beside-live"] {
+        let err = repo.get_customer(id).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "id"),
+            "an exact live row beside a control-edged twin must refuse on id, \
+             never present the balance, got {err:?} for {id}"
+        );
+    }
+
+    // An interior control is part of the spelling: it bears on no
+    // exact identity, so the exact id still reads absent and plants.
+    assert!(
+        repo.get_customer("cust-ctl-interior").unwrap().is_none(),
+        "an interior-control id must not bear on the exact spelling"
+    );
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &make_customer("cust-ctl-interior", "Dewi"))
+        .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        repo.get_customer("cust-ctl-interior")
+            .unwrap()
+            .unwrap()
+            .name,
+        "Dewi"
+    );
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM customers", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(
+        count, 8,
+        "no control-edged spelling may plant a duplicate row"
+    );
+}
+
+/// A stored id edged with NUL is the same bearing identity as the
+/// exact spelling in a non-canonical form, exactly like the
+/// whitespace- and control-edged twins: the create door refuses any
+/// control-bearing id, so the row is legacy/mirrored material, yet
+/// it carries balances under a spelling no canonical lookup names.
+/// SQLite `TRIM` is NUL-blind (its trim set and subject stop at the
+/// first NUL byte), so the SQL twin predicate alone read the live
+/// row as absent and let create plant a second balance-bearing row
+/// under one bearing identity, and let an erased NUL-edged
+/// tombstone's id be reused — resurrecting an erased identity,
+/// including when NUL mixes with other edge characters. An
+/// interior NUL stays part of the spelling and bears on nothing.
+#[test]
+fn nul_edged_customer_id_twin_never_resolves_or_plants_a_balance() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO customers
+             (id, name, loyalty_points, total_spent_minor, currency,
+              notes, created_at, updated_at, erased_at)
+         VALUES
+             ('cust-nul-live' || char(0), 'Nul', 900, 12345, 'IDR',
+              '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL),
+             (char(0) || 'cust-nul-erased', 'Erased customer', 0, 12345,
+              'IDR', '', '2025-01-01T00:00:00.000Z',
+              '2025-01-01T00:00:00.000Z', '2025-06-01T00:00:00.000Z'),
+             (char(0) || ' cust-nul-beside-erased', 'Erased customer', 0, 0,
+              'IDR', '', '2025-01-01T00:00:00.000Z',
+              '2025-01-01T00:00:00.000Z', '2025-06-01T00:00:00.000Z'),
+             ('cust-nul-beside-erased', 'Sari', 700, 54321, 'IDR',
+              '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL),
+             ('cust-nul-beside-live' || char(0) || ' ', 'Nul', 900, 12345,
+              'IDR', '', '2025-01-01T00:00:00.000Z',
+              '2025-01-01T00:00:00.000Z', NULL),
+             ('cust-nul-beside-live', 'Dewi', 100, 222, 'IDR',
+              '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL),
+             ('cust' || char(0) || '-nul-interior', 'Interior', 700, 54321,
+              'IDR', '', '2025-01-01T00:00:00.000Z',
+              '2025-01-01T00:00:00.000Z', NULL);",
+    )
+    .unwrap();
+    let repo = CrmRepository::new(&conn);
+
+    let err = repo.get_customer("cust-nul-live").unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "id"),
+        "a live NUL-edged-id row must refuse on id, never read absent, got {err:?}"
+    );
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo
+        .create_customer_tx(&tx, &make_customer("cust-nul-live", "Twin"))
+        .unwrap_err();
+    assert!(
+        matches!(&err, CrmError::Namespace(inner) if format!("{inner:?}").contains("UNIQUE")),
+        "creating over a live NUL-edged-id twin meets the storage conflict, got {err:?}"
+    );
+    drop(tx);
+
+    assert!(
+        repo.get_customer("cust-nul-erased").unwrap().is_none(),
+        "an erased NUL-edged-id row alone still reads absent"
+    );
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo
+        .create_customer_tx(&tx, &make_customer("cust-nul-erased", "Reuse"))
+        .unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "id"),
+        "an erased NUL-edged-id tombstone retires the id, got {err:?}"
+    );
+    drop(tx);
+
+    for id in ["cust-nul-beside-erased", "cust-nul-beside-live"] {
+        let err = repo.get_customer(id).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "id"),
+            "an exact live row beside a NUL-edged twin must refuse on id, \
+             never present the balance, got {err:?} for {id}"
+        );
+    }
+
+    // An interior NUL is part of the spelling: it bears on no exact
+    // identity, so the exact id still reads absent and plants.
+    assert!(
+        repo.get_customer("cust-nul-interior").unwrap().is_none(),
+        "an interior-NUL id must not bear on the exact spelling"
+    );
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &make_customer("cust-nul-interior", "Dewi"))
+        .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        repo.get_customer("cust-nul-interior")
+            .unwrap()
+            .unwrap()
+            .name,
+        "Dewi"
+    );
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM customers", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 8, "no NUL-edged spelling may plant a duplicate row");
+}

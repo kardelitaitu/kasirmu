@@ -19,11 +19,43 @@ use crate::error::KitchenError;
 ///
 /// # Errors
 ///
-/// Propagates [`KitchenError::Core`] from the store write.
+/// Returns [`KitchenError::Validation`] when the name, scope or a
+/// station id is invisible-only or invisible-edged, and propagates
+/// [`KitchenError::Core`] from the store write.
 pub fn register(
     conn: &Connection,
     input: RegisterKdsDeviceInput,
 ) -> Result<KdsDevice, KitchenError> {
+    // Invisible supplement, twin of the routing save door: the
+    // store's identity gate refuses blank/padded/control spellings
+    // but cannot see invisible format characters, yet every field
+    // here is matched verbatim downstream — the name by the
+    // unique guard, the scope by list/resolve, station ids by
+    // routing claims. An invisible-edged station registered a
+    // display claiming nothing, after which the stored-device
+    // resolve gate refused every ticket for that station (or the
+    // catch-all broadcast it); an invisible-edged name slipped a
+    // second visually identical display past the unique guard.
+    // Blank spellings keep the store's typed refusal, exactly as
+    // at the save door; interior invisible characters are part of
+    // a spelling and stay legitimate.
+    let invisible = |field: &'static str, value: &str| -> Result<(), KitchenError> {
+        if !value.trim().is_empty()
+            && (foundation::identity::is_blank_identity(value)
+                || crate::routing::has_invisible_edge(value))
+        {
+            return Err(KitchenError::Validation {
+                field,
+                message: format!("{field} must not be invisible-only or invisible-edged"),
+            });
+        }
+        Ok(())
+    };
+    invisible("name", &input.name)?;
+    invisible("restaurant_pos_id", &input.restaurant_pos_id)?;
+    for station_id in &input.station_ids {
+        invisible("station_ids", station_id)?;
+    }
     Ok(Store::new(conn).register_kds_device(input)?)
 }
 

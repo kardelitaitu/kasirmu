@@ -183,7 +183,7 @@ Promoting a stub, in order:
 | `loyalty` | Active | `crm` |
 | `purchasing` | Active (command bodies; hooks log-only) | `inventory` |
 | `promotions` | Stub | `sales` |
-| `giftcards` | Active (command bodies; hooks log-only) | `sales` |
+| `giftcards` | Active (command bodies; hooks log-only; SQL in core/loyalty) | `sales` |
 | `kitchen` | Active (KDS service layer; hooks log-only) | `sales`, `terminal` |
 | `topology` | Active | `settings` |
 

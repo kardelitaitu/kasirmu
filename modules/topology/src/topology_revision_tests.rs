@@ -1677,10 +1677,14 @@ fn s34b_summary_and_pin_wire_shapes_omit_absent_authority() {
 #[test]
 fn s35b_sweep_faults_on_a_corrupt_branch_id_instead_of_skipping_it() {
     // The sweep first enumerates branches that still hold snapshots.
-    // A row whose branch_id no longer converts to text must fault
-    // that enumeration: silently skipping the branch would report
-    // retention done while its snapshots grow forever, and deflating
-    // around it would hide the corruption from the operator.
+    // A row whose branch_id no longer converts to text must surface
+    // as the sweep error: silently skipping the branch would report
+    // retention done while its snapshots grow forever. The refusal
+    // isolates to the corrupt branch, though -- a healthy branch in
+    // the same sweep still deflates (pinned by
+    // sweep_isolates_a_corrupt_branch_id_and_still_deflates_healthy_branches),
+    // because the surfaced error is what keeps the corruption visible,
+    // not wedging every other branch behind it.
     let conn = fresh_conn();
     apply_n_times(&conn, 3);
     conn.execute(
@@ -1697,7 +1701,7 @@ fn s35b_sweep_faults_on_a_corrupt_branch_id_instead_of_skipping_it() {
     assert_eq!(
         restorable_count(&conn, ""),
         2,
-        "the faulted sweep must not deflate the healthy branch either"
+        "within the keep budget nothing deflates; the corrupt row keeps its snapshot"
     );
 }
 
@@ -2230,5 +2234,49 @@ fn unpinning_does_not_warn_of_pruning_the_sweep_refuses_for_duplicate_rows() {
     assert!(
         !is_restorable(&conn, "branch-case", 1),
         "the warned-of sweep drops the past-budget row"
+    );
+}
+
+/// One corrupt branch must not wedge retention for every other
+/// branch (the duplicate-identity refusal already isolates its
+/// branch this way): a row whose `branch_id` no longer converts to
+/// text surfaces as the sweep error, its snapshot is kept, and a
+/// healthy branch in the same sweep still deflates past its budget
+/// instead of growing forever behind the corrupt row.
+#[test]
+fn sweep_isolates_a_corrupt_branch_id_and_still_deflates_healthy_branches() {
+    let conn = fresh_conn();
+    rebuild_revisions_table(&conn, "BINARY", false);
+    insert_revision_row(&conn, "clean-1", "branch-clean", 2);
+    insert_revision_row(&conn, "clean-2", "branch-clean", 1);
+    insert_revision_row(&conn, "corrupt-1", "branch-corrupt", 1);
+    conn.execute(
+        "UPDATE topology_revisions SET branch_id = X'FFFE' WHERE id = 'corrupt-1'",
+        [],
+    )
+    .unwrap();
+
+    let err = cleanup_old_topology_revisions(&conn, 1)
+        .expect_err("a corrupt branch id must surface, not read as retention done");
+    assert!(
+        matches!(err, TopologyError::Db(_)),
+        "corrupt branch id refusal, got {err:?}"
+    );
+    assert_eq!(
+        restorable_count(&conn, "branch-clean"),
+        1,
+        "the healthy branch still deflates past its keep budget"
+    );
+    let corrupt_diagram: Option<String> = conn
+        .query_row(
+            "SELECT diagram FROM topology_revisions WHERE id = 'corrupt-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        corrupt_diagram.as_deref(),
+        Some("{}"),
+        "the corrupt branch keeps its snapshot; only its identity is refused"
     );
 }

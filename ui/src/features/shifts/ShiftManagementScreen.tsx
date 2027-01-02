@@ -1592,6 +1592,19 @@ const [shiftsUnknown, setShiftsUnknown] = useState(false);
       }
     } catch {
       if (!stale()) {
+        // A synchronous throw while building the Promise.all argument (the
+        // call itself, before any promise exists for settleRead to settle)
+        // leaves NEITHER read answered -- including the sibling whose
+        // promise was already created, whose answer is discarded unapplied.
+        // Record both as unknown, exactly as the settled-failure branches
+        // above do, and drop the stale figures the same way: the toast alone
+        // left the no-active banner offering Open Shift and the empty
+        // history claiming no shifts, the two claims the unknown flags
+        // exist to keep this screen from making unanswered.
+        setShifts([]);
+        setShiftsUnknown(true);
+        setActiveShift(null);
+        setActiveShiftUnknown(true);
         addToast({ message: requiredLocalized(l10n, 'shift-load-error'), type: 'error' });
       }
     } finally {

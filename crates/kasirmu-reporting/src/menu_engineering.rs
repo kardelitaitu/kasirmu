@@ -228,7 +228,9 @@ const MENU_ENGINEERING_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, TRIM(sl
          LEFT JOIN products p
                 ON p.id = COALESCE(sl.product_id,
                                    (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = TRIM(sl.sku, char(9, 10, 11, 12, 13, 32)) AND p2.tenant_id = s.tenant_id),
-                                   (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = TRIM(sl.sku, char(9, 10, 11, 12, 13, 32))))
+                                   (SELECT MIN(p2.id) FROM products p2 WHERE TRIM(p2.sku, char(9, 10, 11, 12, 13, 32)) = TRIM(sl.sku, char(9, 10, 11, 12, 13, 32)) AND p2.tenant_id = s.tenant_id),
+                                   (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = TRIM(sl.sku, char(9, 10, 11, 12, 13, 32))),
+                                   (SELECT MIN(p2.id) FROM products p2 WHERE TRIM(p2.sku, char(9, 10, 11, 12, 13, 32)) = TRIM(sl.sku, char(9, 10, 11, 12, 13, 32))))
          WHERE s.status = 'completed'
            AND s.created_at >= ?1 AND s.created_at < ?2
          GROUP BY COALESCE(sl.product_id, p.id, TRIM(sl.sku, char(9, 10, 11, 12, 13, 32))), UPPER(TRIM(sl.currency, char(9, 10, 11, 12, 13, 32))), sl.unit_minor,
@@ -260,7 +262,10 @@ const MENU_ENGINEERING_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, TRIM(sl
 /// The product join repeats the scoped rule the sales query uses: the sale line's
 /// snapshot when present, then the refund tenant's own product for a legacy
 /// line, then one deterministic legacy row — so it resolves the same product
-/// identity the sales aggregate resolved and the refund actually nets.
+/// identity the sales aggregate resolved and the refund actually nets. Both
+/// joins trim the product side too (exact spelling first within each tenant
+/// scope), so a product row carrying the padded stored SKU still resolves
+/// instead of booking cost 0 under the bare SKU identity.
 const REFUNDED_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, TRIM(rl.sku, char(9, 10, 11, 12, 13, 32))) AS product_id,
                 TRIM(rl.sku, char(9, 10, 11, 12, 13, 32)) AS sku,
                 UPPER(TRIM(rl.currency, char(9, 10, 11, 12, 13, 32))) AS currency,
@@ -270,7 +275,7 @@ const REFUNDED_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, TRIM(rl.sku, ch
          FROM refund_lines rl
          JOIN refunds r ON r.id = rl.refund_id
          LEFT JOIN sale_lines sl ON sl.id = rl.sale_line_id
-         LEFT JOIN products p ON p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = TRIM(rl.sku, char(9, 10, 11, 12, 13, 32)) AND p2.tenant_id = r.tenant_id), (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = TRIM(rl.sku, char(9, 10, 11, 12, 13, 32))))
+         LEFT JOIN products p ON p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = TRIM(rl.sku, char(9, 10, 11, 12, 13, 32)) AND p2.tenant_id = r.tenant_id), (SELECT MIN(p2.id) FROM products p2 WHERE TRIM(p2.sku, char(9, 10, 11, 12, 13, 32)) = TRIM(rl.sku, char(9, 10, 11, 12, 13, 32)) AND p2.tenant_id = r.tenant_id), (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = TRIM(rl.sku, char(9, 10, 11, 12, 13, 32))), (SELECT MIN(p2.id) FROM products p2 WHERE TRIM(p2.sku, char(9, 10, 11, 12, 13, 32)) = TRIM(rl.sku, char(9, 10, 11, 12, 13, 32))))
          WHERE r.created_at >= ?1 AND r.created_at < ?2
          GROUP BY COALESCE(sl.product_id, p.id, TRIM(rl.sku, char(9, 10, 11, 12, 13, 32))), UPPER(TRIM(rl.currency, char(9, 10, 11, 12, 13, 32))), TRIM(rl.sku, char(9, 10, 11, 12, 13, 32))";
 

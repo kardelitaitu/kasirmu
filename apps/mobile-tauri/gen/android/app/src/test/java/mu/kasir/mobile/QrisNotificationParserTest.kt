@@ -2111,4 +2111,112 @@ class QrisNotificationParserTest {
         }
     }
 
+
+    @Test
+    fun scheduledSettlementNeverParsesAsPayment() {
+        // Merchant/bank apps also announce a settlement that is only
+        // scheduled: the money is promised for tomorrow (or a named
+        // date), not received yet, but the text carries the same
+        // qris/pembayaran/diterima keywords and round Rp figure as a
+        // settled payment, so it read as money arriving and could
+        // auto-confirm a pending sale before any money is received
+        // -- goods released against a promise that may still fail
+        // or be reversed before the scheduled credit. Refusing is
+        // fail-safe: a settled text that also mentions a schedule
+        // falls back to manual confirmation, while plain settled
+        // forms below still parse.
+        for ((pkg, text) in listOf(
+            "id.dana" to
+                "Pembayaran QRIS Rp 50.000 dijadwalkan masuk besok",
+            "id.dana" to
+                "Pembayaran QRIS Rp 50.000 akan diterima besok",
+            "com.bca" to
+                "Settlement pembayaran QRIS Rp 50.000 terjadwal " +
+                "pada 3 Januari",
+            "ovo.id" to
+                "QRIS payment Rp 50.000 will be settled tomorrow",
+            "ovo.id" to
+                "QRIS payment Rp 50.000 scheduled for settlement " +
+                "tomorrow",
+            "id.dana" to
+                "Dana pembayaran QRIS Rp 50.000 akan dicairkan besok"
+        )) {
+            assertNull(text, QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        for (text in listOf(
+            "Pembayaran QRIS Rp 50.000 berhasil diterima dari BUDI",
+            "Pembayaran QRIS Rp 50.000 diterima sesuai jadwal dari BUDI"
+        )) {
+            val settled = QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            )
+            assertNotNull(text, settled)
+            assertEquals(text, 50000L, requireNotNull(settled).amountMinor)
+        }
+    }
+
+    @Test
+    fun boundQualifiedAmountNeverParsesAsExactPayment() {
+        // A bound or approximate figure ("hingga Rp 50.000" up to,
+        // "minimal/lebih dari Rp 50.000" at least, "sekitar/kurang
+        // lebih Rp 50.000" approximately, "Rp 50.000 atau lebih")
+        // names a limit or an estimate, not the amount that
+        // settled, but it carries the same qris/pembayaran/diterima
+        // keywords and round Rp figure as a settled payment, so it
+        // read as exactly Rp 50.000 arriving and could auto-confirm
+        // a pending sale of that amount against money that may be
+        // less, more, or never paid at all. Refusing is fail-safe:
+        // a settled text that also carries a bound figure falls
+        // back to manual confirmation, while the plain settled
+        // forms below -- including bound words that do not qualify
+        // the figure -- still parse.
+        for ((pkg, text) in listOf(
+            "id.dana" to
+                "Pembayaran QRIS berhasil, dapatkan hingga Rp 50.000",
+            "com.bca" to
+                "Dana masuk lebih dari Rp 50.000 dari BUDI SANTOSO",
+            "id.dana" to
+                "Pembayaran QRIS diterima minimal Rp 50.000",
+            "com.bca" to
+                "QRIS masuk sekitar Rp 50.000 dari BUDI",
+            "id.dana" to
+                "Dana masuk kurang lebih Rp 50.000 dari BUDI",
+            "com.bca" to
+                "Pembayaran QRIS maksimal Rp 50.000 diterima",
+            "id.dana" to
+                "Pembayaran QRIS Rp 50.000 atau lebih diterima",
+            "ovo.id" to
+                "QRIS payment received at least Rp 50.000"
+        )) {
+            assertNull(text, QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        for (text in listOf(
+            "Pembayaran QRIS Rp 50.000 berhasil diterima dari BUDI",
+            "Dana masuk Rp 50.000, lebih cepat dari biasanya",
+            "Pembayaran QRIS Rp 50.000 diterima, minimalisir biaya"
+        )) {
+            val settled = QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            )
+            assertNotNull(text, settled)
+            assertEquals(text, 50000L, requireNotNull(settled).amountMinor)
+        }
+    }
+
 }

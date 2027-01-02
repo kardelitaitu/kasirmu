@@ -21433,10 +21433,34 @@ Focused test passed 1/1. Clean archive pair filtered to `recovery::tests` passed
 
 Open objectives: continue improving test coverage.
 
+## Round 146 — scoped promotion listing reaches the mobile command wrapper (2027-01-02, mobile)
+
+Extended `scoped_promotion_write_path_actually_writes_for_an_owner` in `apps/mobile-tauri/src/commands/promotions_tests.rs` to call `list_promotions_scoped` and assert the newly created promotion appears in the result. This exercises the previously untouched mobile wrapper body while retaining the existing create, read, update, and delete assertions.
+
+Clean archive pair filtered to `commands::promotions::tests` passed 9 tests before and 9 after. `apps/mobile-tauri/src/commands/promotions.rs` moved from 72/89 lines (80.90%) to 82/89 (92.13%), identical denominator, +10 covered lines. Reports: `/Volumes/External/kasirmu-tmp/promotions146-before.json` and `/Volumes/External/kasirmu-tmp/promotions146-after.json`.
+
+Open objectives: continue improving test coverage.
+
 ## Round 142 — exact-expiry lease snapshots are skipped (2027-01-02, mobile)
 
 Added exactly_expired_snapshot_entry_is_skipped_without_seeding_the_tracker to apps/mobile-tauri/src/lan_table_lease_tests.rs. The fixture expires a discovered lease exactly at now_ms, reaching the explicit zero-remaining-TTL guard rather than the already-expired underflow path; it asserts no acquire or release announcement and an empty tracker.
 
 Focused lan_table_lease::tests passed 20/20. The clean baseline report /Volumes/External/kasirmu-tmp/lease142-base.json measured lan_table_lease.rs at 173/174 lines (99.43%); the after report /Volumes/External/kasirmu-tmp/lease142-after.json measured 174/174 (100.0%), identical denominator, +1 covered line.
+
+Open objectives: continue improving test coverage.
+
+## Round 150 — currency info reaches the mobile command shim (2027-01-02, mobile)
+
+Extended `list_currencies_scoped_requires_sales_process_or_settings_read` in `apps/mobile-tauri/src/commands/currencies_shim_tests.rs` to call the unscoped `currency_info` command and assert the USD code and exponent. This covers the actual wrapper delegation that the other shim tests did not execute.
+
+Clean archive pair filtered to `commands::currencies::shim_tests` passed 3 tests before and 3 after. `apps/mobile-tauri/src/commands/currencies.rs` moved from 37/53 lines (69.81%) to 41/53 (77.36%), identical denominator, +4 covered lines; covered functions rose 6/15 to 8/15. Reports: `/Volumes/External/kasirmu-tmp/currency150-before.json` and `/Volumes/External/kasirmu-tmp/currency150-after.json`.
+
+Open objectives: continue improving test coverage.
+
+## Round 151 — feature command wrappers execute through the tablet door (2027-01-02, mobile)
+
+Extended `list_all_features_scoped_refuses_bogus_and_agrees_for_live_session` in `apps/mobile-tauri/src/commands/features_tests.rs` to call the ambient `list_all_features` wrapper and the session-scoped `set_features_bulk` wrapper with an empty key list, asserting both return the same feature catalogue. This covers the two previously untouched executable wrapper bodies without changing feature state.
+
+Clean archive pair filtered to `commands::features::tests` passed 14 tests before and 14 after. `apps/mobile-tauri/src/commands/features.rs` moved from 30/45 lines (66.67%) to 41/45 (91.11%), identical denominator, +11 covered lines; covered functions rose 6/12 to 8/12. Reports: `/Volumes/External/kasirmu-tmp/features151-before.json` and `/Volumes/External/kasirmu-tmp/features151-after.json`.
 
 Open objectives: continue improving test coverage.

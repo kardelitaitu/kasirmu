@@ -19,11 +19,55 @@ use tauri::Manager;
 /// deadline must not wait another hour); session cleanup, memo
 /// expiry and audit retention wait one period so boot is not
 /// competing with sweeps.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FirstTick {
     Immediate,
     AfterPeriod,
 }
+
+/// One periodic daemon's schedule: registry name, period and
+/// first-tick timing. Named consts (rather than literals at each
+/// spawn site) so the roster test can pin the exact schedule
+/// `configure` wires: flipping audit-chain verification or trash
+/// purge to `AfterPeriod`, stretching a period, or dropping a
+/// spawn would silently weaken a protection on a tablet-only
+/// deployment, and the audit-chain tick itself is log-only, so no
+/// database side effect can observe its timing end to end. The
+/// prune launcher (one-shot) and sync daemon (its own loop) are
+/// not periodic here; the roster test pins their registration by
+/// name instead.
+#[derive(Clone, Copy)]
+pub(crate) struct DaemonSchedule {
+    pub(crate) name: &'static str,
+    pub(crate) period: Duration,
+    pub(crate) first: FirstTick,
+}
+
+pub(crate) const SESSION_CLEANUP_SCHEDULE: DaemonSchedule = DaemonSchedule {
+    name: "tablet session cleanup",
+    period: Duration::from_secs(300),
+    first: FirstTick::AfterPeriod,
+};
+pub(crate) const MEMO_EXPIRY_SCHEDULE: DaemonSchedule = DaemonSchedule {
+    name: "tablet memo expiry sweep",
+    period: Duration::from_secs(300),
+    first: FirstTick::AfterPeriod,
+};
+pub(crate) const AUDIT_RETENTION_SCHEDULE: DaemonSchedule = DaemonSchedule {
+    name: "tablet audit retention sweep",
+    period: Duration::from_secs(900),
+    first: FirstTick::AfterPeriod,
+};
+pub(crate) const TRASH_PURGE_SCHEDULE: DaemonSchedule = DaemonSchedule {
+    name: "tablet trash purge sweep",
+    period: Duration::from_secs(3600),
+    first: FirstTick::Immediate,
+};
+pub(crate) const AUDIT_CHAIN_SCHEDULE: DaemonSchedule = DaemonSchedule {
+    name: "tablet audit chain verification",
+    period: Duration::from_secs(3600),
+    first: FirstTick::Immediate,
+};
 
 /// Build a daemon's tick interval.
 ///
@@ -87,9 +131,12 @@ pub(crate) fn configure<R: tauri::Runtime>(
     // in-memory session store.
     {
         let session_store = app.state::<AppState>().session_store.clone();
-        platform_startup::spawn_daemon("tablet session cleanup", async move {
-            let mut interval =
-                daemon_interval(Duration::from_secs(300), FirstTick::AfterPeriod).await;
+        platform_startup::spawn_daemon(SESSION_CLEANUP_SCHEDULE.name, async move {
+            let mut interval = daemon_interval(
+                SESSION_CLEANUP_SCHEDULE.period,
+                SESSION_CLEANUP_SCHEDULE.first,
+            )
+            .await;
             loop {
                 interval.tick().await;
                 let pruned = sweep_expired_sessions(&session_store);
@@ -110,9 +157,9 @@ pub(crate) fn configure<R: tauri::Runtime>(
     // Memo status column truthful and honors the retention window.
     {
         let db = app.state::<AppState>().db.clone();
-        platform_startup::spawn_daemon("tablet memo expiry sweep", async move {
+        platform_startup::spawn_daemon(MEMO_EXPIRY_SCHEDULE.name, async move {
             let mut interval =
-                daemon_interval(Duration::from_secs(300), FirstTick::AfterPeriod).await;
+                daemon_interval(MEMO_EXPIRY_SCHEDULE.period, MEMO_EXPIRY_SCHEDULE.first).await;
             loop {
                 interval.tick().await;
                 let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -158,9 +205,12 @@ pub(crate) fn configure<R: tauri::Runtime>(
     // purge triggered by corrupted data would be irreversible.
     {
         let db = app.state::<AppState>().db.clone();
-        platform_startup::spawn_daemon("tablet audit retention sweep", async move {
-            let mut interval =
-                daemon_interval(Duration::from_secs(900), FirstTick::AfterPeriod).await;
+        platform_startup::spawn_daemon(AUDIT_RETENTION_SCHEDULE.name, async move {
+            let mut interval = daemon_interval(
+                AUDIT_RETENTION_SCHEDULE.period,
+                AUDIT_RETENTION_SCHEDULE.first,
+            )
+            .await;
             loop {
                 interval.tick().await;
                 let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
@@ -198,9 +248,9 @@ pub(crate) fn configure<R: tauri::Runtime>(
     // sweep only logs and retries next tick; it must never brick boot.
     {
         let db = app.state::<AppState>().db.clone();
-        platform_startup::spawn_daemon("tablet trash purge sweep", async move {
+        platform_startup::spawn_daemon(TRASH_PURGE_SCHEDULE.name, async move {
             let mut interval =
-                daemon_interval(Duration::from_secs(3600), FirstTick::Immediate).await;
+                daemon_interval(TRASH_PURGE_SCHEDULE.period, TRASH_PURGE_SCHEDULE.first).await;
             // First tick fires immediately: startup sweep, then hourly.
             loop {
                 interval.tick().await;
@@ -231,9 +281,9 @@ pub(crate) fn configure<R: tauri::Runtime>(
     // means the audit log has been tampered with.
     {
         let db = app.state::<AppState>().db.clone();
-        platform_startup::spawn_daemon("tablet audit chain verification", async move {
+        platform_startup::spawn_daemon(AUDIT_CHAIN_SCHEDULE.name, async move {
             let mut interval =
-                daemon_interval(Duration::from_secs(3600), FirstTick::Immediate).await;
+                daemon_interval(AUDIT_CHAIN_SCHEDULE.period, AUDIT_CHAIN_SCHEDULE.first).await;
             // First tick fires immediately: startup verification, then hourly.
             loop {
                 interval.tick().await;
@@ -291,9 +341,15 @@ pub(crate) fn configure<R: tauri::Runtime>(
     // wakeup handle; Android trim-memory reports land on the
     // daemon's shared memory-pressure gate (threshold 40, halving
     // decay — see `commands::health::notify_memory_pressure`).
+    // `SyncDaemon::start` spawns its own worker loop and returns,
+    // so this launcher is a one-shot like the prune launcher
+    // above: registering it as a daemon marked the healthy sync
+    // loop exited-unexpectedly (and dead) on every boot, masking
+    // a real death in the registry. Worker liveness is the sync
+    // daemon's own status, not this launcher's.
     let sync_db = app_handle.state::<AppState>().db.clone();
     install_sync_wakeup_hook(app_handle.state::<AppState>().sync_daemon.wakeup_handle());
-    platform_startup::spawn_daemon("tablet sync daemon", async move {
+    platform_startup::spawn_once("tablet sync daemon", async move {
         let state = app_handle.state::<AppState>();
         state.sync_daemon.start(sync_db).await;
     });

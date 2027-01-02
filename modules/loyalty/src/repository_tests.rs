@@ -518,11 +518,24 @@ fn account_balance_projection_conserves_and_never_goes_negative_over_full_range(
     }
     let repo = LoyaltyRepository::new(&conn);
     for (i, value) in values.iter().enumerate() {
+        let lifetime = value.checked_neg().unwrap_or(*value);
+        // Opposite signs put half the rows over the earned ceiling:
+        // clamped points above clamped lifetime refuse as unearned,
+        // the rest conserve each column's clamped projection.
+        if (*value).max(0) > lifetime.max(0) {
+            let err = repo
+                .get_account_by_customer(&format!("cust-range-{i}"))
+                .unwrap_err();
+            assert!(
+                matches!(err, LoyaltyError::Validation { field, .. } if field == "points"),
+                "unearned points for stored {value}/{lifetime} must refuse, got {err:?}"
+            );
+            continue;
+        }
         let acct = repo
             .get_account_by_customer(&format!("cust-range-{i}"))
             .unwrap()
             .unwrap_or_else(|| panic!("seeded customer cust-range-{i} must resolve"));
-        let lifetime = value.checked_neg().unwrap_or(*value);
         assert_eq!(acct.points, (*value).max(0), "points for stored {value}");
         assert_eq!(
             acct.lifetime_points,
@@ -2001,6 +2014,7 @@ fn duplicate_identity_rows_refuse_at_both_balance_doors() {
              ('gc-single', 'GC-SINGLE', 7000, 7000, 'IDR', 'active', '', '2025-01-01', '2025-01-01');",
     )
     .unwrap();
+    seed_customer(&conn, "cust-single", "Holder");
     let repo = LoyaltyRepository::new(&conn);
 
     for customer_id in ["cust-dup", "cust-same"] {
@@ -2131,6 +2145,7 @@ fn exact_match_ignores_column_collation_at_both_balance_doors() {
                  ('gc-pad', 'GC-PAD ', 7000, 7000, 'IDR', 'active', '', '2025-01-01', '2025-01-01');"
         ))
         .unwrap();
+        seed_customer(&conn, "cust-Coll", "Holder");
         let repo = LoyaltyRepository::new(&conn);
 
         // Exact spellings still resolve their own balances.
@@ -2236,6 +2251,7 @@ fn numeric_affinity_identity_never_resolves_a_balance() {
         );
     }
 
+    seed_customer(&conn, "cust-text", "Holder");
     let repo = LoyaltyRepository::new(&conn);
     // Neither the issued spelling nor any numeric variant of it may
     // reach the integer-stored row's balance.
@@ -2314,6 +2330,7 @@ fn duplicate_row_id_refuses_at_both_balance_doors() {
              ('gc-lone', 'GC-ID-LONE', 7000, 7000, 'IDR', 'active', '', '2025-01-01', '2025-01-01');",
     )
     .unwrap();
+    seed_customer(&conn, "cust-id-lone", "Holder");
     let repo = LoyaltyRepository::new(&conn);
 
     for customer_id in ["cust-id-a", "cust-id-b"] {
@@ -2486,6 +2503,7 @@ fn duplicate_handle_count_uses_column_equality_at_both_balance_doors() {
             },
         ))
         .unwrap();
+        seed_customer(&conn, "cust-eq-lone", "Holder");
         let repo = LoyaltyRepository::new(&conn);
 
         // Both spellings name a handle the id-keyed writes cannot tell
@@ -2599,4 +2617,262 @@ fn spendable_points_beside_an_erased_holder_refuse_as_forfeited() {
 
     let live = repo.get_account_by_customer("cust-live").unwrap().unwrap();
     assert_eq!(live.points, 500);
+}
+
+// -- Bug: a type-variant erased holder escaped the forfeit check --------
+//
+// The erased-holder refusal above matches the holder with a TEXT-only
+// exact comparison, so an erased row whose id wears a non-text SQLite
+// type -- a BLOB in the TEXT primary key, or an INTEGER / integral REAL
+// in a rebuilt customers table whose id column lost its type name --
+// never matched, and spendable points beside the tombstone projected
+// as a live balance. That is the same rendered identity the CRM door
+// already judges a type variant of (an erased variant retires the
+// identity there); erasure forfeits the points whatever type the
+// tombstone's id is stored as. A live variant holder and a zero
+// balance beside a variant tombstone still project, and a fractional
+// REAL id is a different identity that matches nothing.
+#[test]
+fn type_variant_erased_holder_forfeits_spendable_points() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE customers;
+         CREATE TABLE customers (id, name TEXT, erased_at TEXT);
+         INSERT INTO customers (id, name, erased_at) VALUES
+             (CAST('cust-blob-erased' AS BLOB), 'Blob', '2026-01-01T00:00:00.000Z'),
+             (1234, 'Int', '2026-01-01T00:00:00.000Z'),
+             (5678.0, 'Real', '2026-01-01T00:00:00.000Z'),
+             (CAST('cust-blob-live' AS BLOB), 'Live', NULL),
+             (CAST('cust-blob-zero' AS BLOB), 'Zero', '2026-01-01T00:00:00.000Z'),
+             (9999.5, 'Fraction', '2026-01-01T00:00:00.000Z'),
+             ('9999', 'Fraction Live', NULL);",
+    )
+    .unwrap();
+    // The variant seeds really are stored non-text, or this proves nothing.
+    for (probe, expected) in [
+        ("cust-blob-erased", "blob"),
+        ("1234", "integer"),
+        ("5678", "real"),
+    ] {
+        let stored_type: String = conn
+            .query_row(
+                "SELECT typeof(id) FROM customers WHERE CAST(id AS TEXT) = ?1 \
+                 OR (typeof(id) = 'real' AND CAST(CAST(id AS INTEGER) AS TEXT) = ?1)",
+                rusqlite::params![probe],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            stored_type, expected,
+            "seed for {probe} must store {expected}"
+        );
+    }
+    seed_loyalty_account(&conn, "acct-blob-erased", "cust-blob-erased", 500, 2000);
+    seed_loyalty_account(&conn, "acct-int-erased", "1234", 500, 2000);
+    seed_loyalty_account(&conn, "acct-real-erased", "5678", 500, 2000);
+    seed_loyalty_account(&conn, "acct-blob-live", "cust-blob-live", 500, 2000);
+    seed_loyalty_account(&conn, "acct-blob-zero", "cust-blob-zero", 0, 2000);
+    seed_loyalty_account(&conn, "acct-fraction", "9999", 500, 2000);
+    let repo = LoyaltyRepository::new(&conn);
+
+    for customer_id in ["cust-blob-erased", "1234", "5678"] {
+        let err = repo.get_account_by_customer(customer_id).unwrap_err();
+        assert!(
+            matches!(err, LoyaltyError::Validation { field, .. } if field == "customer_id"),
+            "forfeited points beside a type-variant erased holder {customer_id} \
+             must refuse, got {err:?}"
+        );
+    }
+
+    let live = repo
+        .get_account_by_customer("cust-blob-live")
+        .unwrap()
+        .unwrap();
+    assert_eq!(live.points, 500);
+    let zeroed = repo
+        .get_account_by_customer("cust-blob-zero")
+        .unwrap()
+        .unwrap();
+    assert_eq!(zeroed.points, 0);
+    assert_eq!(zeroed.lifetime_points, 2000);
+    let fraction = repo.get_account_by_customer("9999").unwrap().unwrap();
+    assert_eq!(fraction.points, 500);
+}
+
+// -- Bug: spendable points with no holder row projected as live -------
+//
+// The erased-holder refusal above only fires when a tombstone row
+// exists. An account whose holder row is gone entirely -- hard-deleted
+// or lost in an FK-off restore, the same rebuilt-table premise as the
+// duplicate-row refusals (`customer_id` REFERENCES customers(id)) --
+// projected its points as a spendable balance for a customer who does
+// not exist. The core doors already judge this state: `require_unerased`
+// refuses a missing customer as NotFound before crediting or spending,
+// so this door must not present the orphaned balance as live. Scoped
+// to the spendable balance like the erasure forfeit: a zero balance
+// still projects its lifetime accounting, and a live holder is
+// unaffected.
+#[test]
+fn spendable_points_without_a_holder_row_refuse_as_orphaned() {
+    let conn = fresh();
+    conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+    seed_loyalty_account(&conn, "acct-orphan", "cust-orphan", 500, 2000);
+    seed_loyalty_account(&conn, "acct-orphan-zero", "cust-orphan-zero", 0, 2000);
+    seed_customer(&conn, "cust-held", "Held");
+    seed_loyalty_account(&conn, "acct-held", "cust-held", 500, 2000);
+    let repo = LoyaltyRepository::new(&conn);
+
+    let err = repo.get_account_by_customer("cust-orphan").unwrap_err();
+    assert!(
+        matches!(
+            err,
+            LoyaltyError::NotFound { entity, ref id }
+                if entity == "customer" && id == "cust-orphan"
+        ),
+        "spendable points without a holder row must refuse, got {err:?}"
+    );
+
+    let zeroed = repo
+        .get_account_by_customer("cust-orphan-zero")
+        .unwrap()
+        .unwrap();
+    assert_eq!(zeroed.points, 0);
+    assert_eq!(zeroed.lifetime_points, 2000);
+
+    let held = repo.get_account_by_customer("cust-held").unwrap().unwrap();
+    assert_eq!(held.points, 500);
+}
+
+// -- Bug: spendable points above lifetime-earned projected as live ----
+//
+// Every writer maintains points <= lifetime_points: earn credits both
+// columns by the same amount, redeem debits only points behind a
+// points >= amount guard, refund reversal debits both floored at
+// zero, and erasure zeroes points. A row whose spendable balance
+// exceeds everything the holder ever earned therefore arrived by
+// bypassing those writers (direct write, FK-off restore, partial
+// sync), and the excess is un-earned value this door must not
+// project as spendable -- the same corrupt-balance refusal as the
+// erased/orphaned holder above. The comparison runs on the clamped
+// projection, so a negative stored lifetime (clamped to zero) beside
+// positive points refuses too, while a zero balance still projects
+// its lifetime accounting and equality -- earned, never redeemed --
+// is the legitimate boundary.
+#[test]
+fn spendable_points_above_lifetime_earned_refuse_as_unearned() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-over", "Over");
+    seed_loyalty_account(&conn, "acct-over", "cust-over", 500, 200);
+    seed_customer(&conn, "cust-over-neg", "Over Negative");
+    seed_loyalty_account(&conn, "acct-over-neg", "cust-over-neg", 1, -5);
+    seed_customer(&conn, "cust-equal", "Equal");
+    seed_loyalty_account(&conn, "acct-equal", "cust-equal", 500, 500);
+    seed_customer(&conn, "cust-under", "Under");
+    seed_loyalty_account(&conn, "acct-under", "cust-under", 200, 500);
+    seed_customer(&conn, "cust-zero-over", "Zero Over");
+    seed_loyalty_account(&conn, "acct-zero-over", "cust-zero-over", 0, -5);
+    let repo = LoyaltyRepository::new(&conn);
+
+    for customer_id in ["cust-over", "cust-over-neg"] {
+        let err = repo.get_account_by_customer(customer_id).unwrap_err();
+        assert!(
+            matches!(err, LoyaltyError::Validation { field, .. } if field == "points"),
+            "unearned spendable points for {customer_id} must refuse, got {err:?}"
+        );
+        // Replay refuses identically and the stored row is untouched:
+        // the refusal is a projection verdict, not a repair.
+        let err = repo.get_account_by_customer(customer_id).unwrap_err();
+        assert!(
+            matches!(err, LoyaltyError::Validation { field, .. } if field == "points"),
+            "replayed lookup for {customer_id} must refuse again, got {err:?}"
+        );
+    }
+    let stored: (i64, i64) = conn
+        .query_row(
+            "SELECT points, lifetime_points FROM loyalty_accounts WHERE id = 'acct-over'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(stored, (500, 200), "refusal must not rewrite the row");
+
+    let equal = repo.get_account_by_customer("cust-equal").unwrap().unwrap();
+    assert_eq!(equal.points, 500);
+    assert_eq!(equal.lifetime_points, 500);
+    let under = repo.get_account_by_customer("cust-under").unwrap().unwrap();
+    assert_eq!(under.points, 200);
+    assert_eq!(under.lifetime_points, 500);
+    let zeroed = repo
+        .get_account_by_customer("cust-zero-over")
+        .unwrap()
+        .unwrap();
+    assert_eq!(zeroed.points, 0);
+    assert_eq!(zeroed.lifetime_points, 0);
+}
+
+// -- Bug: spendable points beside duplicate live holders projected ----
+//
+// The holder check above counts matching holder rows but only refuses
+// an erased or a missing holder. Two live rows carrying the same
+// customer id -- the primary key lost in a rebuilt/restored customers
+// table, the same premise as the duplicate-account refusal -- still
+// projected the points as a live balance, although the CRM door
+// refuses that exact state as an ambiguous identity because the rows
+// can disagree on who the holder is. Points presented for an
+// ambiguous holder can be spent for whichever duplicate presents the
+// id. A type-variant twin (TEXT beside BLOB, same rendered identity)
+// is the same ambiguity the erased check already judges. Scoped to
+// the spendable balance like the erasure/orphan refusals: a zero
+// balance beside duplicate holders still projects its lifetime
+// accounting, and a single live holder is unaffected.
+#[test]
+fn spendable_points_beside_duplicate_live_holders_refuse_as_ambiguous() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE customers;
+         CREATE TABLE customers (id, name TEXT, erased_at TEXT);
+         INSERT INTO customers (id, name, erased_at) VALUES
+             ('cust-dup', 'First', NULL),
+             ('cust-dup', 'Second', NULL),
+             ('cust-dup-variant', 'Text', NULL),
+             (CAST('cust-dup-variant' AS BLOB), 'Blob', NULL),
+             ('cust-dup-zero', 'Zero First', NULL),
+             ('cust-dup-zero', 'Zero Second', NULL),
+             ('cust-single', 'Single', NULL);",
+    )
+    .unwrap();
+    seed_loyalty_account(&conn, "acct-dup", "cust-dup", 500, 2000);
+    seed_loyalty_account(&conn, "acct-dup-variant", "cust-dup-variant", 500, 2000);
+    seed_loyalty_account(&conn, "acct-dup-zero", "cust-dup-zero", 0, 2000);
+    seed_loyalty_account(&conn, "acct-single", "cust-single", 500, 2000);
+    let repo = LoyaltyRepository::new(&conn);
+
+    for customer_id in ["cust-dup", "cust-dup-variant"] {
+        let err = repo.get_account_by_customer(customer_id).unwrap_err();
+        assert!(
+            matches!(err, LoyaltyError::Validation { field, .. } if field == "customer_id"),
+            "spendable points beside duplicate live holders {customer_id} \
+             must refuse, got {err:?}"
+        );
+        // Replay refuses identically: a projection verdict, not a repair.
+        let err = repo.get_account_by_customer(customer_id).unwrap_err();
+        assert!(
+            matches!(err, LoyaltyError::Validation { field, .. } if field == "customer_id"),
+            "replayed lookup for {customer_id} must refuse again, got {err:?}"
+        );
+    }
+
+    let zeroed = repo
+        .get_account_by_customer("cust-dup-zero")
+        .unwrap()
+        .unwrap();
+    assert_eq!(zeroed.points, 0);
+    assert_eq!(zeroed.lifetime_points, 2000);
+    let single = repo
+        .get_account_by_customer("cust-single")
+        .unwrap()
+        .unwrap();
+    assert_eq!(single.points, 500);
 }

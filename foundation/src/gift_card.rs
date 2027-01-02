@@ -181,8 +181,8 @@ pub fn validate_issue_input(input: &IssueGiftCardInput) -> Result<String, GiftCa
     // is an effectively blank credential, a visible number carrying
     // a control character is untypeable at the exact redemption
     // lookup (and ESC material echoes into terminals/printers), and
-    // an invisible format character mints a visually identical twin
-    // beside the plain spelling. Refuse all three at mint; lookup
+    // a character from the invisible format class mints a visually
+    // identical twin beside the plain spelling. Refuse all three at mint; lookup
     // doors stay exact so already-issued cards still resolve.
     let card_number = input.card_number.trim();
     if crate::identity::is_blank_identity(card_number) {
@@ -192,12 +192,9 @@ pub fn validate_issue_input(input: &IssueGiftCardInput) -> Result<String, GiftCa
         ));
     }
     if crate::identity::classify_identity_allowing_whitespace(card_number).is_err()
-        || card_number.chars().any(|c| {
-            matches!(
-                c,
-                '\u{00ad}' | '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}'
-            )
-        })
+        || card_number
+            .chars()
+            .any(crate::identity::is_invisible_format_char)
     {
         return Err(GiftCardRefusal::validation(
             "card_number",
@@ -243,12 +240,25 @@ pub fn validate_issue_input(input: &IssueGiftCardInput) -> Result<String, GiftCa
 }
 
 /// Validate a redemption amount: stored value only ever leaves by a
-/// positive amount.
+/// positive amount, and one tender leg is bounded by the same money
+/// ceiling as the minting doors (issue/top-up) — a balance inflated
+/// past the ceiling in ceiling-sized pieces (or carried in on a
+/// corrupt/synced row) redeems in ceiling-sized legs, never one
+/// oversized leg. The replay and due doors compose this door, so an
+/// oversized debit is refused on retry too.
 pub fn validate_redeem_amount(amount_minor: i64) -> Result<(), GiftCardRefusal> {
     if amount_minor <= 0 {
         return Err(GiftCardRefusal::validation(
             "amount_minor",
             "redemption amount must be positive",
+        ));
+    }
+    if !minor_within_ceiling(amount_minor) {
+        return Err(GiftCardRefusal::validation(
+            "amount_minor",
+            format!(
+                "redemption amount {amount_minor} exceeds the maximum of {MAX_MINOR_UNITS} minor units"
+            ),
         ));
     }
     Ok(())

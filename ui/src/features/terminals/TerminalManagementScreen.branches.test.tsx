@@ -837,3 +837,39 @@ describe('TerminalManagementScreen dismissal while a write is in flight', () => 
     expect(api.remove).not.toHaveBeenCalled();
   });
 });
+
+describe('TerminalManagementScreen override toggle when only the refetch fails', () => {
+  it('keeps the landed flip and reports the read, not a refused update', async () => {
+    // The write and the reconciliation read are two different claims.
+    // When the write lands and only the refetch fails, rolling the
+    // switch back advertises the state the backend no longer holds,
+    // and "Failed to update" tells the operator the flip was refused
+    // when it was stored. The honest report is the failed read, with
+    // the landed value still showing.
+    api.overrides
+      .mockResolvedValueOnce([
+        { feature: 'cloud-sync', enabled: false, terminalId: 't-1' },
+      ])
+      .mockRejectedValue(new Error('ipc down'));
+    renderScreen();
+    await openEdit();
+    const toggle = await waitFor(() => {
+      const el = document.querySelector('#toggle-cloud-sync') as HTMLInputElement;
+      expect(el).not.toBeNull();
+      expect(el.disabled).toBe(false);
+      return el;
+    });
+    expect(toggle.checked).toBe(false);
+
+    await userEvent.click(toggle);
+
+    await waitFor(() =>
+      expect(api.setOverride).toHaveBeenCalledWith('tok-1', 't-1', 'cloud-sync', true),
+    );
+    expect(
+      await screen.findByText('Failed to load feature overrides'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Failed to update feature override')).toBeNull();
+    expect(toggle.checked).toBe(true);
+  });
+});

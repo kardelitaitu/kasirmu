@@ -28,7 +28,8 @@ impl SettingsService {
     /// asks platform-core's predicate through kasirmu-core), and the
     /// write door also refuses manager-owned, device-identity,
     /// peer-named hazard, token-revocation-record, audit-owned
-    /// security-state, sync-clock-counter, and feature-flag keys,
+    /// security-state, sync-clock-counter, feature-flag, and
+    /// updater-owned keys,
     /// and asks the canonical typed-value/bounds and table-capacity
     /// gates.
     /// Still absent:

@@ -9,6 +9,7 @@ import { PrintTableBillAction } from './PrintTableBillAction';
 import { TableTransferActions } from './TableTransferActions';
 import { TableEditDeleteActions } from './TableEditDeleteActions';
 import { CloseTableDetailAction } from './CloseTableDetailAction';
+import { canDeleteTable } from './tableStatusMutation';
 
 interface TableDetailActionsProps {
   table: Table;
@@ -45,7 +46,7 @@ export function TableDetailActions({ table, hasActiveBill, pending, printingBill
       {table.status === 'available' && <QuickSeatSelector pending={pending} onSeat={onQuickSeat} />}
       {hasActiveBill && printBillEnabled !== false && <PrintTableBillAction printing={printingBill} onPrint={onPrintBill} />}
       {hasActiveBill && tableTransferEnabled !== false && <TableTransferActions onMove={onMoveTable} onMerge={onMergeTable} />}
-      <TableEditDeleteActions canDelete={!hasActiveBill && table.status !== 'occupied'} onEdit={onEditTable} onDelete={onDeleteTable} />
+      <TableEditDeleteActions canDelete={canDeleteTable(hasActiveBill, table.status)} onEdit={onEditTable} onDelete={onDeleteTable} />
     </>}
     <CloseTableDetailAction onClose={onClose} />
   </div>;

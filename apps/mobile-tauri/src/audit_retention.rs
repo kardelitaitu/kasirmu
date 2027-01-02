@@ -1,8 +1,8 @@
 //! The audit retention sweep's tier gate, kept out of
 //! `setup_daemons` so it is testable in isolation. The desktop twin is
-//! `audit_retention_tier` in `apps/desktop-tauri/src/setup_daemons.rs`
-//! (pinned in 0130e406e); keep the two decisions identical -- the
-//! lifecycle-coherence check below still needs mirroring there.
+//! `audit_retention_tier` in `apps/desktop-tauri/src/setup_daemons.rs`;
+//! keep the two decisions identical, lifecycle-coherence check
+//! included.
 
 /// Resolve the tier the audit retention sweep may purge under, or
 /// `None` to skip the tick entirely.

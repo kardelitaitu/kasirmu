@@ -1488,3 +1488,246 @@ fn get_product_refuses_control_bearing_stored_brand_rack_location_and_unit() {
     assert_eq!(p.unit.as_deref(), Some("kg"));
     assert_eq!(p.notes.as_deref(), Some("line one\nline two"));
 }
+
+/// Stored product stamps forwarded verbatim: `created_at`,
+/// `updated_at`, and `price_updated_at` are TEXT with no CHECK, so a
+/// restored/imported row can carry a garbled or control-bearing
+/// spelling no producer door mints (every writer stamps UTC
+/// millisecond RFC 3339, and the sync snapshot door bounds and
+/// canonicalises). Forwarding it hands back a sellable product
+/// whose stamps sort lexicographically among real instants, parse
+/// as NaN in date consumers (the stale-price warning reads
+/// `price_updated_at`), and can forge log lines. Refuse by field
+/// name without echoing the stored value; an offset spelling of a
+/// real instant canonicalises to the UTC-millisecond form, and
+/// the legacy blank `price_updated_at` stays absent.
+#[test]
+fn get_product_refuses_garbled_stored_stamps_and_canonicalises_offsets() {
+    let conn = fresh();
+    let repo = InventoryRepository::new(&conn);
+
+    for (field, bad) in [
+        ("created_at", "not-a-timestamp"),
+        ("created_at", "2025-01-01 00:00:00"),
+        ("updated_at", "2025-13-01T00:00:00.000Z"),
+        ("price_updated_at", "garbage\u{1b}p"),
+        ("price_updated_at", "2016-12-31T23:59:60Z"),
+        ("created_at", "9999-12-31T23:00:00-02:00"),
+    ] {
+        let id = format!("p-stamp-{field}-{}", bad.len());
+        seed_product(
+            &conn,
+            &id,
+            &format!("STAMP-{field}-{}", bad.len()),
+            "Widget",
+            1500,
+            "USD",
+        );
+        conn.execute(
+            &format!("UPDATE products SET {field} = ?1 WHERE id = ?2"),
+            rusqlite::params![bad, id],
+        )
+        .unwrap();
+        let err = repo
+            .get_product(&id)
+            .expect_err("a garbled stored stamp must refuse");
+        assert!(
+            matches!(&err, InventoryError::Validation { field: f, message } if *f == field && !message.contains(bad)),
+            "{field}={bad:?}: refusal must name {field} without echoing it, got: {err:?}"
+        );
+    }
+
+    seed_product(&conn, "p-stamp-ok", "STAMP-OK-1", "Widget", 1500, "USD");
+    conn.execute(
+        "UPDATE products SET created_at = '2025-01-01T07:00:00+07:00',
+             updated_at = '2025-01-02T03:04:05Z', price_updated_at = ''
+         WHERE id = 'p-stamp-ok'",
+        [],
+    )
+    .unwrap();
+    let p = repo
+        .get_product("p-stamp-ok")
+        .unwrap()
+        .expect("offset and second-precision stamps are real instants");
+    assert_eq!(p.created_at, "2025-01-01T00:00:00.000Z");
+    assert_eq!(p.updated_at, "2025-01-02T03:04:05.000Z");
+    assert_eq!(p.price_updated_at, "");
+}
+
+/// Type-variant twin of the duplicate-id refusal above: the
+/// duplicate check only sees rows the text equality returns, so a
+/// second row claiming the same id under another SQLite storage
+/// type — a BLOB carrying the id bytes, or an integer/real whose
+/// cast spelling is the id — sat beside the text row unseen in a
+/// restored/imported table rebuilt without column affinity, and
+/// the lookup presented the text row's price while its twin
+/// claimed the same identity at a different price (the terminal
+/// and CRM exact-id doors already refuse this shape). Refuse as
+/// ambiguous identity; a type-variant row with no text twin still
+/// resolves for no spelling, and a singly-claimed product on the
+/// same rebuilt schema still resolves.
+#[test]
+fn get_product_refuses_type_variant_id_rows() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE products;
+         CREATE TABLE products (
+             id, sku TEXT NOT NULL,
+             name TEXT NOT NULL, price_minor INTEGER NOT NULL,
+             currency TEXT NOT NULL, category_id TEXT, barcode TEXT,
+             created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+             price_updated_at TEXT NOT NULL DEFAULT '2025-01-01T00:00:00.000Z',
+             track_serial INTEGER NOT NULL DEFAULT 0, product_type TEXT,
+             version INTEGER NOT NULL DEFAULT 1,
+             cost_minor INTEGER NOT NULL DEFAULT 0,
+             brand TEXT, rack_location TEXT, notes TEXT, unit TEXT,
+             is_active INTEGER NOT NULL DEFAULT 1,
+             default_supplier_id TEXT,
+             popularity_score REAL NOT NULL DEFAULT 0, image_hash TEXT
+         );",
+    )
+    .unwrap();
+    // `id_literal` is a SQL literal fragment so each twin is stored
+    // under its own storage type; every other column is identical
+    // except the SKU and the price the twin would sell at.
+    let insert = |id_literal: &str, sku: &str, price: i64| {
+        conn.execute_batch(&format!(
+            "INSERT INTO products (id, sku, name, price_minor, currency, product_type, created_at, updated_at)
+             VALUES ({id_literal}, '{sku}', 'Widget', {price}, 'USD', 'retail',
+                     '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');"
+        ))
+        .unwrap();
+    };
+    insert("'p-blob'", "BLOB-LIVE", 1500);
+    insert("x'702d626c6f62'", "BLOB-TWIN", 9999);
+    insert("'12345'", "NUM-LIVE", 1500);
+    insert("12345", "NUM-TWIN", 9999);
+    insert("'678.0'", "REAL-LIVE", 1500);
+    insert("678.0", "REAL-TWIN", 9999);
+    insert("'p-single'", "SINGLE-1", 700);
+    insert("x'702d6465636f79'", "DECOY-BLOB", 9999);
+    insert("99999", "DECOY-NUM", 9999);
+    insert("555.0", "DECOY-REAL", 9999);
+
+    // Setup proof, so the test cannot pass vacuously: the twins
+    // really are stored under other types, and plain text equality
+    // really does return only the text row for each claimed id.
+    for (sku, stored_type) in [
+        ("BLOB-TWIN", "blob"),
+        ("NUM-TWIN", "integer"),
+        ("REAL-TWIN", "real"),
+    ] {
+        let got: String = conn
+            .query_row(
+                "SELECT typeof(id) FROM products WHERE sku = ?1",
+                rusqlite::params![sku],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(got, stored_type, "{sku} must be stored as {stored_type}");
+    }
+    for id in ["p-blob", "12345", "678.0"] {
+        let text_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM products WHERE id = ?1",
+                rusqlite::params![id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(text_rows, 1, "text equality must miss the {id} twin");
+    }
+
+    let repo = InventoryRepository::new(&conn);
+    for id in ["p-blob", "12345", "678.0"] {
+        let err = repo
+            .get_product(id)
+            .expect_err("a type-variant second id row must refuse, not pick a price");
+        assert!(
+            matches!(&err, InventoryError::Validation { field, .. } if *field == "id"),
+            "{id}: the refusal must be a typed Validation naming id, got: {err:?}"
+        );
+    }
+
+    let single = repo.get_product("p-single").unwrap().unwrap();
+    assert_eq!(single.price.minor_units, 700);
+    for spelling in ["p-decoy", "99999", "555.0"] {
+        assert!(
+            repo.get_product(spelling).unwrap().is_none(),
+            "a lone type-variant id must resolve for no spelling: {spelling}"
+        );
+    }
+}
+
+/// Barcode-claimant twin of the duplicate-id refusal above:
+/// `uq_products_barcode` makes the barcode a global scanner
+/// identity, and the catalog batch door
+/// (`map_products_to_dtos`) already refuses two entries sharing
+/// one barcode, but this single-product door forwarded its row
+/// even when a second row claimed the same barcode at a
+/// different price. A restored/imported table rebuilt without
+/// the unique index can carry that pair; the scanner lookup
+/// (`query_row` on `barcode = ?`) then resolves whichever row
+/// it scans first, so the charged price and the stock deducted
+/// can differ from the product this door presented. A padded
+/// twin spelling collides the same way once this mapper trims
+/// it through `Barcode::new`. Refuse by field name; a distinct
+/// neighbouring barcode and absent barcodes (which many
+/// products legitimately share) keep resolving.
+#[test]
+fn get_product_refuses_a_barcode_claimed_by_another_row() {
+    let conn = fresh();
+    seed_product(&conn, "p-bar", "SKU-BAR-1", "Widget", 1500, "USD");
+    seed_product(&conn, "p-bar-twin", "SKU-BAR-2", "Widget Twin", 9999, "USD");
+    seed_product(&conn, "p-bar-neighbour", "SKU-BAR-3", "Gadget", 700, "USD");
+    seed_product(&conn, "p-no-bar", "SKU-NO-BAR", "Plain", 300, "USD");
+    seed_product(&conn, "p-no-bar-2", "SKU-NO-BAR-2", "Plain Two", 400, "USD");
+    conn.execute_batch(
+        "UPDATE products SET barcode = 'BAR-1' WHERE id = 'p-bar';
+         UPDATE products SET barcode = 'BAR-2' WHERE id = 'p-bar-twin';
+         UPDATE products SET barcode = 'BAR-3' WHERE id = 'p-bar-neighbour';
+         ALTER TABLE products RENAME TO products_full;
+         CREATE TABLE products AS SELECT * FROM products_full;",
+    )
+    .expect("rebuild products without the barcode unique index");
+    let repo = InventoryRepository::new(&conn);
+
+    // Sanity: singly-claimed and absent barcodes resolve in the
+    // rebuilt table, so the refusal below is about the second
+    // claimant, not the rebuild shape.
+    assert_eq!(
+        repo.get_product("p-bar")
+            .unwrap()
+            .unwrap()
+            .price
+            .minor_units,
+        1500
+    );
+    assert!(repo.get_product("p-no-bar").unwrap().is_some());
+    assert!(repo.get_product("p-no-bar-2").unwrap().is_some());
+
+    for twin_barcode in ["BAR-1", " BAR-1 "] {
+        conn.execute(
+            "UPDATE products SET barcode = ?1 WHERE id = 'p-bar-twin'",
+            rusqlite::params![twin_barcode],
+        )
+        .unwrap();
+        let err = repo
+            .get_product("p-bar")
+            .expect_err("a barcode claimed by another row must refuse, not pick a price");
+        assert!(
+            matches!(&err, InventoryError::Validation { field, .. } if *field == "barcode"),
+            "twin barcode {twin_barcode:?}: the refusal must be a typed Validation naming barcode, got: {err:?}"
+        );
+    }
+
+    // A distinct neighbouring barcode is unaffected.
+    assert_eq!(
+        repo.get_product("p-bar-neighbour")
+            .unwrap()
+            .unwrap()
+            .price
+            .minor_units,
+        700
+    );
+}

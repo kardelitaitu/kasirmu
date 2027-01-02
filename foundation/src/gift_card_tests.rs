@@ -143,7 +143,11 @@ fn amount_validation_messages() {
     let (field, message) = validation(validate_top_up_amount(MAX_MINOR_UNITS + 1).unwrap_err());
     assert_eq!(field, "amount_minor");
     assert!(message.starts_with("top-up amount "), "{message}");
+    let (field, message) = validation(validate_redeem_amount(MAX_MINOR_UNITS + 1).unwrap_err());
+    assert_eq!(field, "amount_minor");
+    assert!(message.starts_with("redemption amount "), "{message}");
     assert!(validate_redeem_amount(1).is_ok());
+    assert!(validate_redeem_amount(MAX_MINOR_UNITS).is_ok());
     assert!(validate_top_up_amount(MAX_MINOR_UNITS).is_ok());
 }
 
@@ -476,13 +480,13 @@ proptest! {
                 overflow = true;
             }
         }
-        if amount <= 0 {
+        if amount <= 0 || amount > MAX_MINOR_UNITS {
             prop_assert!(
                 matches!(
                     result,
                     Err(GiftCardRefusal::Validation { field: "amount_minor", .. })
                 ),
-                "non-positive amount refuses first: {result:?}"
+                "non-positive or past-ceiling amount refuses first: {result:?}"
             );
             return Ok(());
         }
@@ -502,6 +506,10 @@ proptest! {
         match result {
             Ok(got) => {
                 prop_assert!(amount > 0, "accepted amount must be positive");
+                prop_assert!(
+                    amount <= MAX_MINOR_UNITS,
+                    "accepted amount within the money ceiling"
+                );
                 prop_assert!(due > 0, "accepted due must be positive");
                 prop_assert!(i128::from(amount) <= due, "amount within due");
                 prop_assert_eq!(i128::from(got), due, "due is ceiling minus tendered");
@@ -551,15 +559,21 @@ proptest! {
     }
 
     /// Replay conservation over the full i64 domain: a replay is
-    /// honoured exactly when it repeats the original positive
-    /// redemption, and never panics negating the stored delta.
+    /// honoured exactly when it repeats the original positive,
+    /// within-ceiling redemption, and never panics negating the
+    /// stored delta.
     #[test]
     fn replay_amount_matches_exactly_without_panic(
         existing in any::<i64>(),
         amount in any::<i64>(),
     ) {
         let ok = validate_replay_amount(existing, amount, "s1", "IDR").is_ok();
-        prop_assert_eq!(ok, amount > 0 && i128::from(existing) == -i128::from(amount));
+        prop_assert_eq!(
+            ok,
+            amount > 0
+                && amount <= MAX_MINOR_UNITS
+                && i128::from(existing) == -i128::from(amount)
+        );
     }
 }
 

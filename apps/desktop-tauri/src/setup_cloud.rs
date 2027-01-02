@@ -102,7 +102,13 @@ pub(crate) fn configure<R: tauri::Runtime>(app: &mut tauri::App<R>) {
         commands::sync::settings_changed_sink(app.state::<AppState>().bridge_ctx().emitter.clone());
     let sqlite_sink = settings_sink.clone();
     let pg_sink = settings_sink.clone();
-    platform_startup::spawn_daemon("sync daemon", async move {
+    // `start_with_sink` spawns its own worker loop and returns, so
+    // this launcher is a one-shot: registering it as a daemon marked
+    // the healthy sync loop exited-unexpectedly (and dead) on every
+    // boot, masking a real death in the registry (mobile twin fixed
+    // in 6096581c03). Worker liveness is the sync daemon's own
+    // status, not this launcher's.
+    platform_startup::spawn_once("sync daemon", async move {
         let state = app_handle.state::<AppState>();
         state.sync_daemon.start_with_sink(db, sqlite_sink).await;
     });
@@ -115,7 +121,9 @@ pub(crate) fn configure<R: tauri::Runtime>(app: &mut tauri::App<R>) {
     // control the same instance.
     let pg_db = app.state::<AppState>().db.clone();
     let pg_app_handle = app.handle().clone();
-    platform_startup::spawn_daemon("pg sync daemon", async move {
+    // Same one-shot launcher shape as the SQLite sync daemon above:
+    // `start_with_sink` spawns the PG worker loop and returns.
+    platform_startup::spawn_once("pg sync daemon", async move {
         let state = pg_app_handle.state::<AppState>();
         state.pg_sync_daemon.start_with_sink(pg_db, pg_sink).await;
     });

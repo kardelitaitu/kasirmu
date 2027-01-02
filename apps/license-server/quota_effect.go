@@ -53,19 +53,28 @@ type tenantOverQuota struct {
 // the tenant is running, so counting it would report a tenant as over quota for
 // a device an operator had already locked out.
 func findTenantsOverPosQuota(app core.App) []tenantOverQuota {
+	// Latest first: renewal saves the replacement row before expiring
+	// the old one (renew.go), so a crash between the writes leaves two
+	// ACTIVE rows for one tenant. Every other reader resolves that
+	// state by latest starts_at; only that row carries the current
+	// cap. Iterating every active row flagged an upgraded tenant
+	// against its stale pre-upgrade cap and reported a tenant over
+	// both caps twice.
 	subs, err := app.FindRecordsByFilter("subscriptions",
-		"status = 'active'", "", 0, 0)
+		"status = 'active'", "-starts_at", 0, 0)
 	if err != nil {
 		log.Printf("quota-effect: subscription query failed: %v", err)
 		return nil
 	}
 
 	out := make([]tenantOverQuota, 0)
+	seen := make(map[string]bool)
 	for _, sub := range subs {
 		tenantID := sub.GetString("tenant_id")
-		if tenantID == "" {
+		if tenantID == "" || seen[tenantID] {
 			continue
 		}
+		seen[tenantID] = true
 		cap := sub.GetInt("max_pos_instances")
 		if cap <= 0 {
 			// Unlimited on this axis; nothing to exceed.
