@@ -1701,14 +1701,39 @@ export default function NodeTopologyEditor({
     // Prune dangling node ids and the wire selection in one reducer pass:
     // a primary that no longer exists is cleared, multi-selection members
     // that vanished are dropped, and a wire that was deleted is deselected.
-    const validNodeIds = new Set(nodeMap.keys());
-    const validWireId = wires.some((w) => w.id === selectedWireId) ? selectedWireId : null;
-    pruneSelection(validNodeIds, validWireId);
+    // The prune names the dangling ids THIS render proved gone — never a
+    // valid set — and dispatches only when one exists: this passive
+    // effect can flush after a discrete event (a wire click between the
+    // load commit and the flush) has queued a fresh selection, and a
+    // valid-set prune from this stale closure cleared that selection
+    // while the click's direction cycle still landed.
+    const danglingNodeIds = new Set(
+      [...selectedNodeIds].filter((id) => !nodeMap.has(id)),
+    );
+    if (selectedNodeId !== null && !nodeMap.has(selectedNodeId)) {
+      danglingNodeIds.add(selectedNodeId);
+    }
+    const danglingWireId = selectedWireId !== null
+      && !wires.some((w) => w.id === selectedWireId)
+      ? selectedWireId
+      : null;
+    if (danglingNodeIds.size > 0 || danglingWireId !== null) {
+      pruneSelection(danglingNodeIds, danglingWireId);
+    }
     // A hovered node/wire that vanished (preset load, workspace reload,
     // batch delete, undo/redo) must drop its hover too — React never fires
     // mouseleave on unmount, so a stale id would keep hoverConnections
     // non-null and dim every remaining card and wire until the next hover.
-    pruneHover(validNodeIds, new Set(wires.map((w) => w.id)));
+    const danglingHoverNodeId = hoveredNodeId !== null && !nodeMap.has(hoveredNodeId)
+      ? hoveredNodeId
+      : null;
+    const danglingHoverWireId = hoveredWireId !== null
+      && !wires.some((w) => w.id === hoveredWireId)
+      ? hoveredWireId
+      : null;
+    if (danglingHoverNodeId !== null || danglingHoverWireId !== null) {
+      pruneHover(danglingHoverNodeId, danglingHoverWireId);
+    }
     // A picker whose target node vanished (preset load, workspace reload,
     // batch delete) must close — otherwise its keyboard guard would keep
     // swallowing canvas shortcuts even though the popover is unrenderable.
@@ -1717,7 +1742,7 @@ export default function NodeTopologyEditor({
     if (relationshipPicker && !nodeMap.has(relationshipPicker.toNodeId)) {
       cancelConnection();
     }
-  }, [selectedNodeId, selectedWireId, nodeMap, wires, relationshipPicker, pruneSelection, cancelConnection, pruneHover]);
+  }, [selectedNodeId, selectedNodeIds, selectedWireId, hoveredNodeId, hoveredWireId, nodeMap, wires, relationshipPicker, pruneSelection, cancelConnection, pruneHover]);
 
   const popUndo = useCallback(() => {
     const stack = historyRef.current;

@@ -77,67 +77,77 @@ describe('useTopologyEditorHover', () => {
     expect(hook.result.current.wireId).toBeNull();
   });
 
-  it('pruneHover removes invalid node id', () => {
+  it('pruneHover removes the dangling node id', () => {
     act(() => {
       hook.result.current.hoverNode('n1');
     });
 
     act(() => {
-      hook.result.current.pruneHover(new Set(['n2']), new Set());
+      hook.result.current.pruneHover('n1', null);
     });
 
     expect(hook.result.current.nodeId).toBeNull();
     expect(hook.result.current.wireId).toBeNull();
   });
 
-  it('pruneHover keeps valid node id', () => {
+  it('pruneHover keeps a node id that is not dangling', () => {
     act(() => {
       hook.result.current.hoverNode('n1');
     });
 
     act(() => {
-      hook.result.current.pruneHover(new Set(['n1', 'n2']), new Set());
+      hook.result.current.pruneHover('n-gone', null);
     });
 
     expect(hook.result.current.nodeId).toBe('n1');
   });
 
-  it('pruneHover removes invalid wire id', () => {
+  it('pruneHover removes the dangling wire id', () => {
     act(() => {
       hook.result.current.hoverWire('w1');
     });
 
     act(() => {
-      hook.result.current.pruneHover(new Set(), new Set(['w2']));
+      hook.result.current.pruneHover(null, 'w1');
     });
 
     expect(hook.result.current.wireId).toBeNull();
   });
 
-  it('pruneHover keeps valid wire id', () => {
+  it('pruneHover keeps a wire id that is not dangling', () => {
     act(() => {
       hook.result.current.hoverWire('w1');
     });
 
     act(() => {
-      hook.result.current.pruneHover(new Set(), new Set(['w1', 'w2']));
+      hook.result.current.pruneHover(null, 'w-gone');
     });
 
     expect(hook.result.current.wireId).toBe('w1');
   });
 
-  it('pruneHover removes both when both invalid', () => {
+  it('pruneHover removes the dangling wire after the node hover was replaced', () => {
     act(() => {
       hook.result.current.hoverNode('n1');
       hook.result.current.hoverWire('w1');
     });
 
     act(() => {
-      hook.result.current.pruneHover(new Set(['n2']), new Set(['w2']));
+      hook.result.current.pruneHover('n1', 'w1');
     });
 
     expect(hook.result.current.nodeId).toBeNull();
     expect(hook.result.current.wireId).toBeNull();
+  });
+
+  it('a stale pruneHover cannot clear a hover made after its snapshot', () => {
+    act(() => {
+      hook.result.current.hoverWire('w-fresh');
+    });
+    act(() => {
+      hook.result.current.pruneHover('n-gone', 'w-gone');
+    });
+    expect(hook.result.current.wireId).toBe('w-fresh');
   });
 
   it('hoverNode replaces existing node hover', () => {
@@ -214,53 +224,53 @@ describe('topologyHoverReducer (unit)', () => {
     expect(state).toEqual({ nodeId: null, wireId: null });
   });
 
-  it('prune keeps valid node and wire', () => {
+  it('prune keeps a node and wire that are not dangling', () => {
     const withBoth: TopologyHoverState = { nodeId: 'n1', wireId: 'w1' };
     const state = topologyHoverReducer(withBoth, {
       type: 'prune',
-      validNodeIds: new Set(['n1', 'n2']),
-      validWireIds: new Set(['w1', 'w2']),
+      danglingNodeId: null,
+      danglingWireId: null,
     });
     expect(state).toEqual({ nodeId: 'n1', wireId: 'w1' });
   });
 
-  it('prune removes invalid node', () => {
+  it('prune removes the dangling node only', () => {
     const withNode: TopologyHoverState = { nodeId: 'n1', wireId: 'w1' };
     const state = topologyHoverReducer(withNode, {
       type: 'prune',
-      validNodeIds: new Set(['n2']),
-      validWireIds: new Set(['w1']),
+      danglingNodeId: 'n1',
+      danglingWireId: null,
     });
     expect(state).toEqual({ nodeId: null, wireId: 'w1' });
   });
 
-  it('prune removes invalid wire', () => {
+  it('prune removes the dangling wire only', () => {
     const withBoth: TopologyHoverState = { nodeId: 'n1', wireId: 'w1' };
     const state = topologyHoverReducer(withBoth, {
       type: 'prune',
-      validNodeIds: new Set(['n1']),
-      validWireIds: new Set(['w2']),
+      danglingNodeId: null,
+      danglingWireId: 'w1',
     });
     expect(state).toEqual({ nodeId: 'n1', wireId: null });
   });
 
-  it('prune removes both when both invalid', () => {
+  it('prune removes both when both are dangling', () => {
     const withBoth: TopologyHoverState = { nodeId: 'n1', wireId: 'w1' };
     const state = topologyHoverReducer(withBoth, {
       type: 'prune',
-      validNodeIds: new Set(['n2']),
-      validWireIds: new Set(['w2']),
+      danglingNodeId: 'n1',
+      danglingWireId: 'w1',
     });
     expect(state).toEqual({ nodeId: null, wireId: null });
   });
 
-  it('prune returns same state if nothing changed', () => {
+  it('prune returns same state if nothing it names is hovered', () => {
     const withBoth: TopologyHoverState = { nodeId: 'n1', wireId: 'w1' };
     const state = topologyHoverReducer(withBoth, {
       type: 'prune',
-      validNodeIds: new Set(['n1']),
-      validWireIds: new Set(['w1']),
+      danglingNodeId: 'n-gone',
+      danglingWireId: 'w-gone',
     });
-    expect(state).toEqual(withBoth);
+    expect(state).toBe(withBoth);
   });
 });
