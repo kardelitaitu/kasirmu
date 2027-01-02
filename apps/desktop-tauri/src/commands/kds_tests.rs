@@ -2010,3 +2010,54 @@ fn status_bumped_by_is_judged_in_the_builder() {
         }
     }
 }
+
+/// The status builder judges `occurred_at` itself: it is a
+/// required stamp with no absent spelling, recall peers refuse
+/// an unbelievable one whole (it is the stale-recall guard input)
+/// and ready consumers order replays against the snapshot
+/// `generated_at` as text, so a blank, padded, garbled,
+/// pre-floor, or far-future stamp must publish nothing rather
+/// than a frame refused or misordered there while the local
+/// transition answers Ok. A believable stamp publishes in the
+/// canonical spelling, not an offset spelling that sorts on the
+/// wrong side. The producer minting `Utc::now` first does not
+/// excuse the seam, exactly as with `bumped_by` above.
+#[test]
+fn status_occurred_at_is_judged_in_the_builder() {
+    for status in ["ready", "preparing", "pending"] {
+        match kds_status_event(
+            &carried_order(status),
+            Some(vec![]),
+            None,
+            "2027-01-02T13:46:00+07:00".to_string(),
+        ) {
+            Some(KdsSyncEvent::OrderReady(e)) => {
+                assert_eq!(e.occurred_at, "2027-01-02T06:46:00.000Z")
+            }
+            Some(KdsSyncEvent::Recalled(e)) => {
+                assert_eq!(e.occurred_at, "2027-01-02T06:46:00.000Z")
+            }
+            other => panic!("{status} with a believable stamp still publishes: {other:?}"),
+        }
+        for occurred_at in [
+            "",
+            "   ",
+            "not-a-timestamp",
+            " 2027-01-02T06:46:00Z ",
+            "2027-01-02T06:46:00Z\u{7}",
+            "1970-01-01T00:00:00Z",
+            "2999-01-01T00:00:00Z",
+        ] {
+            assert!(
+                kds_status_event(
+                    &carried_order(status),
+                    Some(vec![]),
+                    None,
+                    occurred_at.to_string(),
+                )
+                .is_none(),
+                "{status} occurred_at {occurred_at:?} must publish no frame"
+            );
+        }
+    }
+}

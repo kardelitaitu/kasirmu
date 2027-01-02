@@ -134,7 +134,14 @@ fn carried_optional_identity(value: &Option<String>) -> Option<Option<String>> {
 /// on the wrong side. `bumped_by` is judged here too, like the
 /// line-bump builder: padding publishes trimmed and a blank or
 /// garbled claim absent, rather than verbatim into a frame the
-/// identity-binding gate refuses whole.
+/// identity-binding gate refuses whole. So is `occurred_at`,
+/// with the required-stamp outcome: it has no absent spelling,
+/// recall peers refuse an unbelievable one whole (it is the
+/// stale-recall guard input) and ready replays order against
+/// the snapshot `generated_at` as text, so a blank, padded,
+/// garbled, pre-floor, or far-future stamp publishes nothing
+/// and a believable one publishes canonical, not an offset
+/// spelling that sorts on the wrong side.
 fn kds_status_event(
     order: &KdsOrder,
     stations: Option<Vec<String>>,
@@ -144,6 +151,7 @@ fn kds_status_event(
     let kds_order_id = carried_identity(&order.id)?;
     let sale_id = carried_identity(&order.sale_id)?;
     let stations = carried_stations(stations)?;
+    let occurred_at = foundation::timestamp::bounded_stamp(&occurred_at).ok()?;
     Some(match order.status.as_str() {
         "ready" => KdsSyncEvent::OrderReady(KdsOrderReady {
             kds_order_id,
