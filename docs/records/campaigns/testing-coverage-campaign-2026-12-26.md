@@ -21433,6 +21433,14 @@ Focused test passed 1/1. Clean archive pair filtered to `recovery::tests` passed
 
 Open objectives: continue improving test coverage.
 
+## Round 146 — scoped promotion listing reaches the mobile command wrapper (2027-01-02, mobile)
+
+Extended `scoped_promotion_write_path_actually_writes_for_an_owner` in `apps/mobile-tauri/src/commands/promotions_tests.rs` to call `list_promotions_scoped` and assert the newly created promotion appears in the result. This exercises the previously untouched mobile wrapper body while retaining the existing create, read, update, and delete assertions.
+
+Clean archive pair filtered to `commands::promotions::tests` passed 9 tests before and 9 after. `apps/mobile-tauri/src/commands/promotions.rs` moved from 72/89 lines (80.90%) to 82/89 (92.13%), identical denominator, +10 covered lines. Reports: `/Volumes/External/kasirmu-tmp/promotions146-before.json` and `/Volumes/External/kasirmu-tmp/promotions146-after.json`.
+
+Open objectives: continue improving test coverage.
+
 ## Round 142 — exact-expiry lease snapshots are skipped (2027-01-02, mobile)
 
 Added exactly_expired_snapshot_entry_is_skipped_without_seeding_the_tracker to apps/mobile-tauri/src/lan_table_lease_tests.rs. The fixture expires a discovered lease exactly at now_ms, reaching the explicit zero-remaining-TTL guard rather than the already-expired underflow path; it asserts no acquire or release announcement and an empty tracker.
