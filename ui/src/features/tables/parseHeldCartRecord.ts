@@ -22,6 +22,16 @@ export interface SeatedCartRecord {
   phone?: string;
 }
 
+export function walkInCartRecord(tableNumber: string, partySize: number): {
+  lines: never[];
+  customerName: string;
+  tableNumber: string;
+  partySize: number;
+} {
+  const customerName = `Walk-in [${partySize}p]`;
+  return { lines: [], customerName, tableNumber, partySize };
+}
+
 export function seatedCartRecord(
   lines: unknown[],
   customerName: string,

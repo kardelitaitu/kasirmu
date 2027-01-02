@@ -42,7 +42,7 @@ import { SelectedTableArrangeInspector } from './SelectedTableArrangeInspector';
 import { TableLoadError } from './TableLoadError';
 import { FloorplanTableCard } from './FloorplanTableCard';
 import { TableDetailActions } from './TableDetailActions';
-import { combinedGuestCount, heldCartLines, parseHeldCartRecord, seatedCartRecord } from './parseHeldCartRecord';
+import { combinedGuestCount, heldCartLines, parseHeldCartRecord, seatedCartRecord, walkInCartRecord } from './parseHeldCartRecord';
 import { reservationCartData } from './tableReservationDetails';
 import { useSectionListState } from './useSectionListState';
 import { useSelectedReservationDetails } from './useSelectedReservationDetails';
@@ -1368,10 +1368,11 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       pendingRef.current = table.id;
       setPendingId(table.id);
       try {
-        const customerName = `Walk-in [${partySize}p]`;
+        const walkInPayload = walkInCartRecord(table.name, partySize);
+        const customerName = walkInPayload.customerName;
         await holdCartScoped(sessionToken, {
           label: tableBillLabel(table.name, customerName),
-          cart_data: JSON.stringify({ lines: [], customerName, tableNumber: table.name, partySize }),
+          cart_data: JSON.stringify(walkInPayload),
           item_count: 0,
           total_minor: 0,
           currency: storeCurrency,
