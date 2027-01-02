@@ -206,3 +206,41 @@ fn audit_retention_tier_paused_paid_row_skips_the_sweep() {
 
     assert_eq!(audit_retention_tier(&store), None);
 }
+
+#[test]
+#[allow(deprecated)] // OneTime is the legacy row under test
+fn audit_retention_tier_legacy_one_time_row_needs_active_to_purge() {
+    // OneTime is the other purge-all tier: like Free it carries no
+    // audit-retention window, but it is not Free, so the gate must
+    // key the coherence check on the missing window, not on the
+    // Free variant. A legacy one_time row the server has moved to
+    // grace_period still holds whatever the merchant bought; its
+    // effective tier stays OneTime in grace, so a gate that only
+    // demanded Active for Free would fall into the windowed branch,
+    // see Grace granting entitlements, and purge the whole log.
+    // The same row genuinely active purges as OneTime, as the
+    // schedule demands. The sentinel stamp verifies a one_time row
+    // in every profile (its tier_key reports free), so both halves
+    // hold in debug and release alike.
+    for (status, expected) in [
+        ("active", Some(kasirmu_core::SubscriptionTier::OneTime)),
+        ("grace_period", None),
+    ] {
+        let conn = provisioned_db();
+        conn.execute(
+            "UPDATE tenant_subscription
+                 SET tier_key = 'one_time', status = ?1,
+                     expires_at = '2999-01-01T00:00:00Z'
+                 WHERE tenant_id = 'default'",
+            rusqlite::params![status],
+        )
+        .unwrap();
+        let store = kasirmu_core::db::Store::new(&conn);
+
+        assert_eq!(
+            audit_retention_tier(&store),
+            expected,
+            "one_time row with status {status:?} must purge only while active"
+        );
+    }
+}
