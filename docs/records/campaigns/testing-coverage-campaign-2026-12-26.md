@@ -21373,3 +21373,7 @@ A clean same-filter pair over `commands::promotions::tests` passed 8 tests befor
 ## Mobile browser URL validation refusal (round 127)
 
 Added `open_in_browser_refuses_a_non_https_url_before_native_opener` to `apps/mobile-tauri/src/commands/browser_tests.rs`. The focused test passed and proves URL validation rejects an HTTP URL before native opener access. A clean same-filter pair over `commands::browser::tests` passed 2 tests before and 3 after; `apps/mobile-tauri/src/commands/browser.rs` moved from 8/37 (21.62%) to 15/37 (40.54%), identical denominator, +7 covered lines. Reports: `/Volumes/External/kasirmu-tmp/browser127-before.json` and `/Volumes/External/kasirmu-tmp/browser127-after.json`.
+
+## Mobile offline retry rejects a poisoned store lock (round 128)
+
+Added `retry_refuses_a_poisoned_store_lock_before_pushing` to `apps/mobile-tauri/src/commands/offline_tests.rs`. A worker thread poisons the store mutex; the retry command returns `AppError::Internal` naming the store DB lock before reaching the HTTP phase. Focused test passed. Clean same-filter pair for `commands::offline::tests` passed 31 tests before and 32 after; `apps/mobile-tauri/src/commands/offline.rs` moved from 225/251 (89.64%) to 226/251 (90.04%), same denominator, +1 line. Reports: `/Volumes/External/kasirmu-tmp/offline128-before.json` and `/Volumes/External/kasirmu-tmp/offline128-after.json`.
