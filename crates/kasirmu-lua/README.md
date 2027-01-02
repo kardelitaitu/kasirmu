@@ -30,7 +30,7 @@ crate (seven of them: `discount_bulk.lua`, `tax_overrides.lua`,
 nested `example-discount/` form.
 
 `LuaRuntime::load_dir(dir)` takes the directory as an argument and sorts by file name before loading each
-`.lua` file (extension match is case-insensitive — `.LUA`/`.Lua` load too, never silently skipped behind a successful load) — it does not default to a path, so the caller names the directory. In production the caller
+`.lua` file (extension match is case-insensitive — `.LUA`/`.Lua` load too, never silently skipped behind a successful load; an absent directory loads nothing, while a present-but-broken one — a dangling symlink, an unreadable entry — errors instead of silently loading zero or fewer scripts) — it does not default to a path, so the caller names the directory. In production the caller
 is `kasirmu-plugin`'s `PluginManager`, which loads a plugin's scripts through its manifest rather than
 from a fixed tree.
 

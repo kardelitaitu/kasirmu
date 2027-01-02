@@ -5148,6 +5148,50 @@ fn load_dir_loads_case_variant_lua_extensions() {
     );
 }
 
+/// A present-but-broken script directory must not read as an
+/// absent one: `load_dir` used `Path::exists`, which follows
+/// symlinks, so a dangling-symlink root (the plugin folder was
+/// moved or its volume unmounted) reported `Ok(())` with zero
+/// scripts loaded -- every hook silently absent while the load
+/// reports success, the same silent plugin loss the case-variant
+/// extension fix closed one level down. An absent directory stays
+/// a healthy no-scripts install (`load_dir_skips_missing_dir`),
+/// and a symlink to a real directory still loads through it.
+#[cfg(unix)]
+#[test]
+fn load_dir_refuses_dangling_symlink_root() {
+    let base = std::env::temp_dir().join(format!(
+        "kasirmu-lua-load-dir-symlink-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("real")).unwrap();
+    std::fs::write(
+        base.join("real").join("a.lua"),
+        "function validate_order() return { 'via symlink' } end",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(base.join("real"), base.join("linked")).unwrap();
+    std::os::unix::fs::symlink(base.join("gone"), base.join("dangling")).unwrap();
+
+    let lua = runtime();
+    let dangling = lua.load_dir(base.join("dangling"));
+    let linked = lua.load_dir(base.join("linked"));
+    let validate = lua.validate_order(&[], 0, "USD");
+    let _ = std::fs::remove_dir_all(&base);
+
+    assert!(
+        matches!(dangling, Err(LuaError::Load(_))),
+        "a dangling-symlink script dir is a broken install, not an absent one, got {dangling:?}"
+    );
+    linked.unwrap();
+    assert_eq!(
+        validate.unwrap(),
+        vec!["via symlink".to_string()],
+        "a symlink to a real script dir must still load through it"
+    );
+}
+
 /// A deadline breach raised at a guarded stdlib door must poison
 /// the invocation exactly as a counting-hook breach does: the
 /// module doc promises the abort unwinds through any nesting of

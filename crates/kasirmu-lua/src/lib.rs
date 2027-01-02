@@ -1383,6 +1383,11 @@ impl LuaRuntime {
     /// `Ok(())` would leave its hooks absent while the load
     /// reports success.
     ///
+    /// An absent directory is a healthy no-scripts install and
+    /// loads nothing; a present-but-broken one (a dangling
+    /// symlink, an unreadable entry) errors instead of silently
+    /// loading zero or fewer scripts behind an `Ok(())`.
+    ///
     /// All-or-nothing w.r.t. top-level definitions: if any file
     /// fails, globals are restored to their pre-`load_dir` state,
     /// so an earlier file's hooks do not stay live behind an `Err`.
@@ -1395,12 +1400,28 @@ impl LuaRuntime {
     /// [`load_str`](LuaRuntime::load_str).
     pub fn load_dir(&self, dir: impl AsRef<Path>) -> Result<(), LuaError> {
         let dir = dir.as_ref();
-        if !dir.exists() {
-            return Ok(());
+        // Absent is a healthy no-scripts install; present but
+        // broken is not. `Path::exists` follows symlinks, so a
+        // dangling-symlink root read as absent and reported
+        // `Ok(())` with zero scripts loaded -- every hook
+        // silently absent behind a successful load. Judge the
+        // entry itself (`symlink_metadata`): only a genuinely
+        // absent path is the healthy case, anything else that
+        // cannot be read (dangling target, unreadable parent)
+        // errors from `read_dir` below or here.
+        match std::fs::symlink_metadata(dir) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(LuaError::Load(format!("read dir {dir:?}: {e}"))),
         }
+        // Entry errors propagate for the same reason: silently
+        // skipping an unreadable entry is a script that never
+        // loads behind an `Ok(())`.
         let mut entries: Vec<_> = std::fs::read_dir(dir)
             .map_err(|e| LuaError::Load(format!("read dir {dir:?}: {e}")))?
-            .filter_map(|e| e.ok())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| LuaError::Load(format!("read dir {dir:?}: {e}")))?
+            .into_iter()
             .filter(|e| {
                 e.path()
                     .extension()
