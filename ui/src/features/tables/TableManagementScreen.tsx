@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { requiredLocalized } from '@/components';
 import { Button } from '@/components/Button';
-import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { SectionDeleteConfirmation } from './SectionDeleteConfirmation';
 import { SectionTabs } from './SectionTabs';
 import { TableStatusLegend } from './TableStatusLegend';
 import { FloorplanState } from './FloorplanState';
@@ -2186,13 +2186,10 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
       {reserveModal && <ReservationModal reservation={reserveModal} reserving={reservingTable} l10n={l10n} onChange={(next) => setReserveModal({ ...next, phone: next.phone ?? '', partySize: next.partySize ?? 1, time: next.time ?? '', notes: next.notes ?? '' })} onSubmit={handleConfirmReservation} onClose={() => setReserveModal(null)} />}
 
-      {/* Consent for the destructive section delete. Replaces the `window.confirm()`
-          this handler used to raise: themed, localized through the app's own bundles,
-          and NON-BLOCKING, so the till stays responsive while the operator decides.
-          `tables-delete-section-confirm` is the message the OS dialog used to carry,
-          reused verbatim so the wording the operator already knows is unchanged. */}
-      <ConfirmDialog
-        open={pendingSectionDelete !== null}
+      <SectionDeleteConfirmation
+        sectionName={pendingSectionDelete}
+        deleting={deletingSection}
+        l10n={l10n}
         onCancel={() => setPendingSectionDelete(null)}
         onConfirm={async () => {
           const target = pendingSectionDelete;
@@ -2206,12 +2203,6 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
             }
           }
         }}
-        title={requiredLocalized(l10n, 'tables-delete-section')}
-        message={requiredLocalized(l10n, 'tables-delete-section-confirm', {
-          section: pendingSectionDelete ?? '',
-        })}
-        variant="danger"
-        loading={deletingSection}
       />
     </div>
   );
