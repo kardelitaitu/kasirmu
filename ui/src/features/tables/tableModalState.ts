@@ -16,3 +16,20 @@ export interface TableReservationModalState {
   time: string;
   notes: string;
 }
+
+type ReservationModalStateInput = Pick<TableReservationModalState, 'table' | 'guestName'> & {
+  phone?: string | undefined;
+  partySize?: number | undefined;
+  time?: string | undefined;
+  notes?: string | undefined;
+};
+
+export function normalizeReservationModalState(next: ReservationModalStateInput): TableReservationModalState {
+  return {
+    ...next,
+    phone: next.phone ?? '',
+    partySize: next.partySize ?? 1,
+    time: next.time ?? '',
+    notes: next.notes ?? '',
+  };
+}

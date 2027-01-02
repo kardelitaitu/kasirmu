@@ -53,7 +53,7 @@ import {
   sizeForTableShape,
 } from './tableGeometry';
 import { useTableFeatureSettings } from './useTableFeatureSettings';
-import type { TableModalState, TableReservationModalState } from './tableModalState';
+import { normalizeReservationModalState, type TableModalState, type TableReservationModalState } from './tableModalState';
 import { useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useOptionalSettings } from '@/contexts/SettingsContext';
@@ -1953,7 +1953,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
       {mergeTableModal && <MergeTableModal source={mergeTableModal} tables={activeTableList} getBill={getTableBill} selectedId={selectedMergeDestTableId} merging={mergingTable} l10n={l10n} onSelect={setSelectedMergeDestTableId} onConfirm={() => void handleConfirmMergeTable()} onClose={() => setMergeTableModal(null)} />}
 
-      {reserveModal && <ReservationModal reservation={reserveModal} reserving={reservingTable} l10n={l10n} onChange={(next) => setReserveModal({ ...next, phone: next.phone ?? '', partySize: next.partySize ?? 1, time: next.time ?? '', notes: next.notes ?? '' })} onSubmit={handleConfirmReservation} onClose={() => setReserveModal(null)} />}
+      {reserveModal && <ReservationModal reservation={reserveModal} reserving={reservingTable} l10n={l10n} onChange={(next) => setReserveModal(normalizeReservationModalState(next))} onSubmit={handleConfirmReservation} onClose={() => setReserveModal(null)} />}
 
       <SectionDeleteConfirmation
         sectionName={pendingSectionDelete}
