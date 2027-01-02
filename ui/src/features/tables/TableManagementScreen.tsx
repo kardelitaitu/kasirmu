@@ -18,6 +18,7 @@ import { DeleteTableConfirmation } from './DeleteTableConfirmation';
 import { QuickSeatSelector } from './QuickSeatSelector';
 import { ReserveTableAction } from './ReserveTableAction';
 import { AssignTableToOrderAction } from './AssignTableToOrderAction';
+import { SeatReservedGuestsAction } from './SeatReservedGuestsAction';
 import { useSectionListState } from './useSectionListState';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -2308,20 +2309,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
               {onSelectTable && <AssignTableToOrderAction hasActiveBill={Boolean(activeBill)} onSelect={() => { onSelectTable(selected.name); closeDetail(); }} />}
               {!showReleaseConfirm && !showDeleteConfirm && (
                 <>
-                  {selected.status === 'reserved' && (
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      className="tables-primary-action-btn"
-                      data-testid="tables-seat-guests-btn"
-                      state={pendingId === selected.id ? 'processing' : 'ready'}
-                      onClick={() => void handleSeatReservedGuests(selected)}
-                    >
-                      <Localized id="tables-seat-guests">
-                        <span>Seat Guests</span>
-                      </Localized>
-                    </Button>
-                  )}
+                  {selected.status === 'reserved' && <SeatReservedGuestsAction pending={pendingId === selected.id} onSeat={() => void handleSeatReservedGuests(selected)} />}
+
                   <Button
                     variant={selected.status === 'occupied' ? 'danger' : selected.status === 'reserved' ? 'ghost' : 'primary'}
                     size="sm"
