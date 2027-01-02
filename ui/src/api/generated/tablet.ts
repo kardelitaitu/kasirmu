@@ -2199,8 +2199,10 @@ export const commands = {
 	 *  on BOTH the session store and the caller-supplied bound store — the
 	 *  signed binding steers boot into that store, so the session-store
 	 *  gate alone cannot answer for another store — and only then is the
-	 *  named terminal read. This door used to read the terminal first and
-	 *  gate with the plain non-scope-aware helper afterwards, so a scoped
+	 *  named terminal read, and the named instance must belong to the bound
+	 *  store before anything is signed or persisted. This door used to read
+	 *  the terminal first and gate with the plain non-scope-aware helper
+	 *  afterwards, so a scoped
 	 *  editor could bind the device into a store outside their assignment
 	 *  and any session holder could probe terminal existence ahead of the
 	 *  gate. Global assignments and legacy users without an assignment
@@ -5837,11 +5839,12 @@ export type EodReport_Deserialize = {
 	/**  Breakdown of receivable collections by tender method (e.g. cash, bank_transfer). */
 	receivable_breakdown?: PaymentBreakdown[],
 	/**
-	 *  One slice per currency traded on the business day, largest first.
+	 *  One slice per currency traded on the business day, largest
+	 *  amount first (by magnitude; a negative total carries money).
 	 * 
 	 *  `total_sales`, `total_revenue`, `payment_breakdown` and both discount
 	 *  figures describe [`Self::currency`] ONLY — the slice that carries the
-	 *  day's largest amount. A store that traded in two currencies that day
+	 *  day's largest amount by magnitude. A store that traded in two currencies that day
 	 *  finds the other slices here; the figures are never added together,
 	 *  because a sum of different currencies is a number true in none of them
 	 *  (EOD-MIXED-CURRENCY-SUM-01). `void_count`/`void_total` stay store-wide:
@@ -5885,11 +5888,12 @@ export type EodReport_Serialize = {
 	/**  Breakdown of receivable collections by tender method (e.g. cash, bank_transfer). */
 	receivable_breakdown: PaymentBreakdown[],
 	/**
-	 *  One slice per currency traded on the business day, largest first.
+	 *  One slice per currency traded on the business day, largest
+	 *  amount first (by magnitude; a negative total carries money).
 	 * 
 	 *  `total_sales`, `total_revenue`, `payment_breakdown` and both discount
 	 *  figures describe [`Self::currency`] ONLY — the slice that carries the
-	 *  day's largest amount. A store that traded in two currencies that day
+	 *  day's largest amount by magnitude. A store that traded in two currencies that day
 	 *  finds the other slices here; the figures are never added together,
 	 *  because a sum of different currencies is a number true in none of them
 	 *  (EOD-MIXED-CURRENCY-SUM-01). `void_count`/`void_total` stay store-wide:

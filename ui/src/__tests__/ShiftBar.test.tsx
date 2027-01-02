@@ -712,6 +712,30 @@ it('shows start form when no active shift exists', async () => {
     }
   });
 
+  // A garbled or empty started_at (corrupt row, partial sync) parses to NaN,
+  // and Math.max(0, NaN) is NaN -- so the elapsed clock rendered the literal
+  // text "NaN:NaN:NaN" in the shift bar, ticking every second. An unknown
+  // start must read as unknown, not as a number and not as just-started.
+  it.each(['', 'not-a-timestamp'])(
+    'shows an unknown elapsed time for an unparseable started_at (%j)',
+    async (startedAt) => {
+      vi.useFakeTimers();
+      try {
+        mockGetActiveShift.mockResolvedValue({ ...activeShift, started_at: startedAt });
+        renderWithProvidersSync(<ShiftBar />, inventoryFtl);
+        await act(async () => { await Promise.resolve(); });
+        expect(screen.getByText(/--:--:--/)).toBeInTheDocument();
+        expect(screen.queryByText(/NaN/)).toBeNull();
+
+        act(() => { vi.advanceTimersByTime(3000); });
+        expect(screen.getByText(/--:--:--/)).toBeInTheDocument();
+        expect(screen.queryByText(/NaN/)).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   // The summary read runs BEFORE the close write, so a refused read must
   // leave the shift open: closing first and discovering the summary is
   // unavailable afterwards would strand the operator with a closed shift

@@ -180,6 +180,96 @@ impl<E> DiscoveredTablesOutcome<E> {
     }
 }
 
+/// Whether one discovery-snapshot table row may reach the store.
+///
+/// Core's snapshot apply judges only name, capacity, geometry, and
+/// status: it stores `active_sale_id` verbatim and, for a blank `id`,
+/// mints a fresh UUID -- so a garbled row wedged the floor plan to a
+/// sale no terminal holds, and every reconnect snapshot carrying a
+/// blank id created another phantom table. The live table-status
+/// arm already refuses the garbled sale link whole
+/// (`table_status_may_apply`); the snapshot is the same wire from
+/// the same peer, so its rows are judged the same way here, before
+/// the store. An absent sale link (a free table) stays legitimate.
+///
+/// The stamps are judged the same way the desktop producer judges
+/// them before publishing (`table_discovery_plausible`): core stores
+/// a present `updated_at` verbatim as the row's freshness and falls
+/// back to text order when it does not parse, so a garbled stamp
+/// sorting after every RFC-3339 year ("zzzz..."), or a far-future
+/// one, applied and then beat every legitimate later edit and
+/// status transition, freezing the floor plan on that frame's
+/// status and sale link. Blank stamps stay the legacy spelling of
+/// absent, which core treats as create-only.
+///
+/// The fields core does judge are judged here too, for the opposite
+/// reason: core validates name, capacity, geometry, and status for
+/// the whole batch before any write, so one row failing those
+/// checks rejected every clean row beside it -- and the same
+/// poisoned row rides every reconnect snapshot, so the floor plan
+/// never landed at all. Mirroring core's bounds per row refuses
+/// only the bad row; core-accepted boundary values (capacity 0,
+/// geometry at 0/100, the 2% minimum size) stay legitimate.
+pub(crate) fn discovered_table_may_apply(table: &kasirmu_core::Table) -> bool {
+    !table.name.trim().is_empty()
+        && table.capacity >= 0
+        && kasirmu_core::TableStatus::from_str(&table.status).is_some()
+        && [table.pos_x, table.pos_y, table.width, table.height]
+            .iter()
+            .all(|value| value.is_finite() && (0.0..=100.0).contains(value))
+        && table.width >= 2.0
+        && table.height >= 2.0
+        && foundation::identity::validate_identity_exact("table_id", &table.id).is_ok()
+        && foundation::identity::validate_optional_identity_exact(
+            "active_sale_id",
+            table.active_sale_id.as_deref(),
+        )
+        .is_ok()
+        && foundation::timestamp::bounded_stamps(&[
+            ("created_at", Some(table.created_at.as_str())),
+            ("updated_at", Some(table.updated_at.as_str())),
+        ])
+        .is_ok()
+}
+
+/// The snapshot rows that may reach the store, in snapshot order.
+/// Refusal is per row, like the KDS queue snapshot: one garbled
+/// row must not block the rest of the floor plan from landing.
+///
+/// A table id carried twice among the applyable rows refuses
+/// every copy, the KDS queue snapshot's duplicate verdict: the
+/// snapshot is one capture of a primary-keyed table, so a repeat
+/// is wire drift or a forged batch, and core -- applying rows
+/// sequentially against the evolving local row -- has no sound
+/// winner for it. Equal-stamp copies are first-wins, so occupied
+/// with a sale link vs free would be decided by wire order
+/// alone, and an unstamped first copy creates the row stamped
+/// "now", after which its stamped twin loses the freshness
+/// comparison. Refusing every copy keeps whatever the floor
+/// plan already holds; unambiguous rows still land. A copy
+/// already refused per row does not incriminate its clean twin:
+/// duplication is judged among applyable rows only.
+pub(crate) fn applyable_discovered_tables(
+    tables: &[kasirmu_core::Table],
+) -> Vec<kasirmu_core::Table> {
+    let applyable: Vec<&kasirmu_core::Table> = tables
+        .iter()
+        .filter(|table| discovered_table_may_apply(table))
+        .collect();
+    let mut seen = std::collections::HashSet::with_capacity(applyable.len());
+    let mut duplicated = std::collections::HashSet::new();
+    for table in &applyable {
+        if !seen.insert(table.id.as_str()) {
+            duplicated.insert(table.id.as_str());
+        }
+    }
+    applyable
+        .into_iter()
+        .filter(|table| !duplicated.contains(table.id.as_str()))
+        .cloned()
+        .collect()
+}
+
 #[cfg(test)]
 #[path = "lan_discovery_tests.rs"]
 mod tests;

@@ -1979,6 +1979,698 @@ async fn lifecycle_doors_refuse_served_store_outside_assignment_branches() {
     );
 }
 
+/// A loopback lifecycle door that waits on the op lock must be
+/// branch-gated against the store served when it ACTS, not the
+/// store served when it was called (the LAN twin fixed for
+/// `update_config_door`): a store switch landing while the door
+/// waits must not let a branch-scoped editor change the port,
+/// toggle, or rotate the secret of the API now serving a branch
+/// outside their assignment. Status and mint take the same lock:
+/// status names the served store and mint credentials it, so a
+/// switch landing between gate and act must not leak or credential
+/// the foreign branch either.
+#[tokio::test]
+async fn loopback_doors_regate_against_served_store_after_op_lock_wait() {
+    use std::task::{Context, Poll};
+
+    fn assert_pending<F: std::future::Future>(door: &mut std::pin::Pin<Box<F>>) {
+        let waker = std::task::Waker::noop();
+        assert!(
+            matches!(
+                door.as_mut().poll(&mut Context::from_waker(waker)),
+                Poll::Pending
+            ),
+            "door did not wait on the op lock"
+        );
+    }
+
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_ENABLED, "0").unwrap();
+        persist_setting(&db, local_api::SETTINGS_PORT, "4010").unwrap();
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-1").unwrap();
+    }
+    let before = door_snapshot(&state).await;
+    let dir = || -> Result<PathBuf, AppError> { Ok(PathBuf::new()) };
+
+    // Port change gated on store-1, switched to store-b mid-wait.
+    let op = state.local_api_op.lock().await;
+    let mut door = Box::pin(set_port_door(&state, "branch-token", 4021, dir));
+    assert_pending(&mut door);
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-b").unwrap();
+    }
+    drop(op); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let result = door.await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "port change gated against the pre-switch store landed on store-b: {result:?}"
+    );
+
+    // Toggle, same shape.
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-1").unwrap();
+    }
+    let op = state.local_api_op.lock().await;
+    let mut door = Box::pin(set_enabled_door(&state, "branch-token", false, dir));
+    assert_pending(&mut door);
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-b").unwrap();
+    }
+    drop(op); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let result = door.await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "toggle gated against the pre-switch store landed on store-b: {result:?}"
+    );
+
+    // Secret rotation, same shape: the secret must not rotate.
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-1").unwrap();
+    }
+    let op = state.local_api_op.lock().await;
+    let mut door = Box::pin(rotate_secret_door(&state, "branch-token", dir));
+    assert_pending(&mut door);
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-b").unwrap();
+    }
+    drop(op); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let result = door.await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "rotation gated against the pre-switch store landed on store-b: {result:?}"
+    );
+
+    // Status read, same shape.
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-1").unwrap();
+    }
+    let op = state.local_api_op.lock().await;
+    let mut door = Box::pin(local_api_status_scoped("branch-token".into(), app.state()));
+    assert_pending(&mut door);
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-b").unwrap();
+    }
+    drop(op); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let result = door.await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "status gated against the pre-switch store read store-b: {result:?}"
+    );
+
+    // Token mint, same shape.
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-1").unwrap();
+    }
+    let op = state.local_api_op.lock().await;
+    let mut door = Box::pin(local_api_mint_token_scoped(
+        "branch-token".into(),
+        "foreign".into(),
+        None,
+        None,
+        Some(true),
+        app.state(),
+    ));
+    assert_pending(&mut door);
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-b").unwrap();
+    }
+    drop(op); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let result = door.await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "mint gated against the pre-switch store credentialed store-b: {result:?}"
+    );
+
+    // Nothing mutated across the refused doors (store selection is
+    // the switch itself, excluded from the comparison).
+    let after = door_snapshot(&state).await;
+    assert_eq!(
+        (after.0, after.1, after.3),
+        (before.0, before.1, before.3),
+        "a refused door mutated enabled/port/secret"
+    );
+}
+
+/// The empty reset is gated on the primary it resolves to at gate
+/// time, but the switch re-resolves the primary when it acts: a
+/// primary reassignment landing between the two (the locations
+/// door takes no lifecycle op lock) must not let a branch-scoped
+/// editor point the API at the foreign branch that became primary
+/// after their gate judged their own. The image-dir closure runs
+/// in exactly that gate-to-act gap, so it flips the primary there.
+#[tokio::test]
+async fn set_store_empty_reset_refuses_when_primary_moves_after_gate() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    // Control: primary is store-1, the branch editor's own branch,
+    // so the empty reset is legitimate and persists the reset.
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-1").unwrap();
+    }
+    let dir = || -> Result<PathBuf, AppError> { Ok(PathBuf::new()) };
+    let s = set_store_door(&state, "branch-token", "", dir)
+        .await
+        .unwrap();
+    assert_eq!(s.store_id, "store-1");
+    assert_eq!(door_snapshot(&state).await.2.as_deref(), Some(""));
+
+    // Same reset, but the primary moves to store-b after the gate
+    // judged store-1: the switch must refuse whole, leaving the
+    // persisted selection naming the editor's own branch.
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "store-1").unwrap();
+    }
+    let db = state.db.clone();
+    let flip_primary = move || -> Result<PathBuf, AppError> {
+        std::thread::spawn(move || {
+            let conn = db.blocking_lock();
+            conn.execute_batch(
+                "UPDATE locations SET is_primary = 0;
+                 UPDATE locations SET is_primary = 1 WHERE id = 'store-b';",
+            )
+            .unwrap();
+        })
+        .join()
+        .unwrap();
+        Ok(PathBuf::new())
+    };
+    let result = set_store_door(&state, "branch-token", "", flip_primary).await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "empty reset gated on store-1 switched the API to the new primary store-b: {result:?}"
+    );
+    assert_eq!(
+        door_snapshot(&state).await.2.as_deref(),
+        Some("store-1"),
+        "a refused reset must not persist the primary-following selection"
+    );
+}
+
+/// A stopped enable is gated on the store it will serve (the
+/// primary, when no selection is persisted), but the start
+/// re-resolves that store when it acts: a primary reassignment
+/// landing between gate and start (the locations door takes no
+/// lifecycle op lock) must not let a branch-scoped editor expose
+/// the foreign branch that became primary after their gate judged
+/// their own — the set_store empty-reset twin. The image-dir
+/// closure runs in exactly that gate-to-act gap, so it flips the
+/// primary there.
+#[tokio::test]
+async fn stopped_enable_refuses_when_primary_moves_after_gate() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe); // skipcq: RS-E1021 -- no Drop impl, but dropping closes the probe socket and frees the port
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_ENABLED, "0").unwrap();
+        persist_setting(&db, local_api::SETTINGS_PORT, &port.to_string()).unwrap();
+        persist_setting(&db, local_api::SETTINGS_STORE, "").unwrap();
+    }
+    // Control: primary is store-1, the branch editor's own branch,
+    // so enabling the stopped API is legitimate and serves store-1.
+    let dir = || -> Result<PathBuf, AppError> { Ok(PathBuf::new()) };
+    let s = set_enabled_door(&state, "branch-token", true, dir)
+        .await
+        .unwrap();
+    assert!(s.running);
+    assert_eq!(s.store_id, "store-1");
+    set_enabled_door(&state, "branch-token", false, dir)
+        .await
+        .unwrap();
+
+    // Same enable, but the primary moves to store-b after the gate
+    // judged store-1: the start must refuse whole, leaving the API
+    // stopped and the enabled intent off.
+    let db = state.db.clone();
+    let flip_primary = move || -> Result<PathBuf, AppError> {
+        std::thread::spawn(move || {
+            let conn = db.blocking_lock();
+            conn.execute_batch(
+                "UPDATE locations SET is_primary = 0;
+                 UPDATE locations SET is_primary = 1 WHERE id = 'store-b';",
+            )
+            .unwrap();
+        })
+        .join()
+        .unwrap();
+        Ok(PathBuf::new())
+    };
+    let result = set_enabled_door(&state, "branch-token", true, flip_primary).await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "stopped enable gated on store-1 exposed the new primary store-b: {result:?}"
+    );
+    assert!(
+        state.local_api.lock().await.is_none(),
+        "a refused enable must not leave a server running"
+    );
+    assert_eq!(
+        door_snapshot(&state).await.0.as_deref(),
+        Some("0"),
+        "a refused enable must not persist the enabled intent"
+    );
+}
+
+/// Secret rotation is gated on the served store, but the act
+/// re-resolves that store when it restarts the listeners: a primary
+/// reassignment landing between gate and act (the locations door
+/// takes no lifecycle op lock) must not let a branch-scoped editor
+/// rotate the credential of — and restart the API onto — the
+/// foreign branch that became primary after their gate judged
+/// their own, revoking its named keys along the way. The image-dir
+/// closure runs in exactly that gate-to-act gap, so it flips the
+/// primary there (the stopped-enable / LAN-rotation twin).
+#[tokio::test]
+async fn rotate_secret_refuses_when_primary_moves_after_gate() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_ENABLED, "0").unwrap();
+        persist_setting(&db, local_api::SETTINGS_STORE, "").unwrap();
+    }
+    // Control: primary is store-1, the branch editor's own branch,
+    // so rotating the stopped API's secret is legitimate.
+    let dir = || -> Result<PathBuf, AppError> { Ok(PathBuf::new()) };
+    let secret_before = door_snapshot(&state).await.3;
+    rotate_secret_door(&state, "branch-token", dir)
+        .await
+        .unwrap();
+    let secret_after_control = door_snapshot(&state).await.3;
+    assert_ne!(
+        secret_after_control, secret_before,
+        "own-branch rotation must actually rotate"
+    );
+
+    // Same rotation, but the primary moves to store-b after the
+    // gate judged store-1: the rotation must refuse whole, leaving
+    // the secret (and every named key it protects) untouched.
+    let db = state.db.clone();
+    let flip_primary = move || -> Result<PathBuf, AppError> {
+        std::thread::spawn(move || {
+            let conn = db.blocking_lock();
+            conn.execute_batch(
+                "UPDATE locations SET is_primary = 0;
+                 UPDATE locations SET is_primary = 1 WHERE id = 'store-b';",
+            )
+            .unwrap();
+        })
+        .join()
+        .unwrap();
+        Ok(PathBuf::new())
+    };
+    let result = rotate_secret_door(&state, "branch-token", flip_primary).await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "rotation gated on store-1 rotated the new primary store-b credential: {result:?}"
+    );
+    assert_eq!(
+        door_snapshot(&state).await.3,
+        secret_after_control,
+        "a refused rotation must not change the secret"
+    );
+}
+
+/// Minting is gated on the served store, but the token carries no
+/// store binding: it credentials whichever store the API serves
+/// when presented, including after a restart onto a reassigned
+/// primary. A primary reassignment landing between gate and mint
+/// (the locations door takes no lifecycle op lock, so the op lock
+/// the mint door holds cannot stop it) must not let a
+/// branch-scoped editor walk away with a full-access token gated
+/// on their own branch that now credentials the foreign branch —
+/// the rotate-secret twin. The mint door has no image-dir closure
+/// to flip the primary in the gate-to-act gap, so the flip lands
+/// before the act helper runs, carrying the gate's store-1 verdict
+/// exactly as the door would pass it.
+#[tokio::test]
+async fn mint_token_refuses_when_primary_moves_after_gate() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_STORE, "").unwrap();
+    }
+    // Control: primary is store-1, the branch editor's own branch,
+    // so a mint gated on store-1 is legitimate.
+    let minted = run_mint_token_locked(&state, "own", Some(1), None, Some("store-1"))
+        .await
+        .unwrap();
+    assert!(!minted.token.is_empty());
+    let secret_after_control = door_snapshot(&state).await.3;
+
+    // Same mint, but the primary moved to store-b after the gate
+    // judged store-1: issuance must refuse whole.
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "UPDATE locations SET is_primary = 0;
+             UPDATE locations SET is_primary = 1 WHERE id = 'store-b';",
+        )
+        .unwrap();
+    }
+    let result = run_mint_token_locked(&state, "foreign", Some(1), None, Some("store-1")).await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "mint gated on store-1 issued a token credentialing the new primary store-b: {result:?}"
+    );
+    assert_eq!(
+        door_snapshot(&state).await.3,
+        secret_after_control,
+        "a refused mint must not touch the secret"
+    );
+    // A mint whose gate judged the store now served still issues:
+    // the refusal is the moved primary, not a broken mint.
+    run_mint_token_locked(&state, "current", Some(1), None, Some("store-b"))
+        .await
+        .unwrap();
+}
+
+/// Status is gated on the served store, but the snapshot
+/// re-resolves that store when it reads: while stopped with no
+/// persisted selection, `build_status` falls back to the primary,
+/// so a primary reassignment landing between gate and read (the
+/// locations door takes no lifecycle op lock, so the op lock the
+/// status door holds cannot stop it) must not let a branch-scoped
+/// reader gated on their own branch learn the foreign branch now
+/// served, its port, or its base URL — the mint twin. The status
+/// door has no image-dir closure to flip the primary in the
+/// gate-to-read gap, so the flip lands before the read helper
+/// runs, carrying the gate's store-1 verdict exactly as the door
+/// would pass it. A running server still reports the store it
+/// actually serves even after the primary moves: that store is
+/// the one the gate judged, so the read stays legitimate.
+#[tokio::test]
+async fn status_refuses_when_primary_moves_after_gate() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe); // skipcq: RS-E1021 -- no Drop impl, but dropping closes the probe socket and frees the port
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_ENABLED, "0").unwrap();
+        persist_setting(&db, local_api::SETTINGS_PORT, &port.to_string()).unwrap();
+        persist_setting(&db, local_api::SETTINGS_STORE, "").unwrap();
+    }
+    // Control: primary is store-1, the branch reader's own branch,
+    // so a status read gated on store-1 is legitimate.
+    let s = run_status_locked(&state, Some("store-1")).await.unwrap();
+    assert!(!s.running);
+    assert_eq!(s.store_id, "store-1");
+    assert_eq!(s.port, port);
+
+    // Same read, but the primary moved to store-b after the gate
+    // judged store-1: the snapshot must refuse whole rather than
+    // naming the foreign branch.
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "UPDATE locations SET is_primary = 0;
+             UPDATE locations SET is_primary = 1 WHERE id = 'store-b';",
+        )
+        .unwrap();
+    }
+    let result = run_status_locked(&state, Some("store-1")).await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "status gated on store-1 read the new primary store-b: {result:?}"
+    );
+    // A read whose gate judged the store now served still reads:
+    // the refusal is the moved primary, not a broken status.
+    let s = run_status_locked(&state, Some("store-b")).await.unwrap();
+    assert_eq!(s.store_id, "store-b");
+
+    // Running diverged: restore store-1 as primary, start serving
+    // it, then move the primary again. The handle still serves
+    // store-1 — the store the gate judges — so its status (with
+    // base URL) stays readable by the store-1 branch reader.
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "UPDATE locations SET is_primary = 0;
+             UPDATE locations SET is_primary = 1 WHERE id = 'store-1';",
+        )
+        .unwrap();
+    }
+    let dir = || -> Result<PathBuf, AppError> { Ok(PathBuf::new()) };
+    let s = set_enabled_door(&state, "branch-token", true, dir)
+        .await
+        .unwrap();
+    assert!(s.running);
+    assert_eq!(s.store_id, "store-1");
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "UPDATE locations SET is_primary = 0;
+             UPDATE locations SET is_primary = 1 WHERE id = 'store-b';",
+        )
+        .unwrap();
+    }
+    let s = run_status_locked(&state, Some("store-1")).await.unwrap();
+    assert!(s.running);
+    assert_eq!(s.store_id, "store-1");
+    assert!(s.base_url.is_some());
+    stop_running(&state).await;
+}
+
+/// A running port change restarts the server, and the restart
+/// re-resolves the served store: a primary reassignment landing
+/// between gate and act (the locations door takes no lifecycle op
+/// lock) must not let a branch-scoped editor restart the API onto
+/// the foreign branch that became primary after their gate judged
+/// their own — the rotate-secret twin. The image-dir closure runs
+/// in exactly that gate-to-act gap, so it flips the primary there.
+#[tokio::test]
+async fn set_port_refuses_when_primary_moves_after_gate() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let free_port = || {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        probe.local_addr().unwrap().port()
+    };
+    let (port, control_port, moved_port) = (free_port(), free_port(), free_port());
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_ENABLED, "0").unwrap();
+        persist_setting(&db, local_api::SETTINGS_PORT, &port.to_string()).unwrap();
+        persist_setting(&db, local_api::SETTINGS_STORE, "").unwrap();
+    }
+    let dir = || -> Result<PathBuf, AppError> { Ok(PathBuf::new()) };
+    let s = set_enabled_door(&state, "branch-token", true, dir)
+        .await
+        .unwrap();
+    assert_eq!(s.store_id, "store-1");
+
+    // Control: primary is store-1, the branch editor's own branch,
+    // so moving the running server's port is legitimate.
+    let s = set_port_door(&state, "branch-token", control_port, dir)
+        .await
+        .unwrap();
+    assert!(s.running);
+    assert_eq!(s.store_id, "store-1");
+    assert_eq!(s.port, control_port);
+
+    // Same port change, but the primary moves to store-b after the
+    // gate judged store-1: the restart must refuse whole, leaving
+    // the old server serving store-1 on the control port and the
+    // persisted port untouched.
+    let db = state.db.clone();
+    let flip_primary = move || -> Result<PathBuf, AppError> {
+        std::thread::spawn(move || {
+            let conn = db.blocking_lock();
+            conn.execute_batch(
+                "UPDATE locations SET is_primary = 0;
+                 UPDATE locations SET is_primary = 1 WHERE id = 'store-b';",
+            )
+            .unwrap();
+        })
+        .join()
+        .unwrap();
+        Ok(PathBuf::new())
+    };
+    let result = set_port_door(&state, "branch-token", moved_port, flip_primary).await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "port change gated on store-1 restarted the API onto the new primary store-b: {result:?}"
+    );
+    let s = build_status(&state).await.unwrap();
+    assert!(s.running, "a refused port change must keep the server up");
+    assert_eq!(s.store_id, "store-1");
+    assert_eq!(
+        s.port, control_port,
+        "a refused port change must not persist the new port"
+    );
+    set_enabled_door(&state, "branch-token", false, dir)
+        .await
+        .unwrap();
+}
+
+/// The stopped lifecycle doors act on the store the API will serve
+/// on enable/boot (the primary, when no selection is persisted),
+/// but only the exposing transitions re-judged it: a stopped port
+/// change and a disable persisted device intent and returned a
+/// status naming whichever branch was primary when they finished.
+/// A primary reassignment landing between gate and act (the
+/// locations door takes no lifecycle op lock) must refuse whole,
+/// before the intent persists — the rotate-secret twin. The
+/// image-dir closure runs in exactly that gate-to-act gap, so it
+/// flips the primary there.
+#[tokio::test]
+async fn stopped_port_and_disable_refuse_when_primary_moves_after_gate() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_ENABLED, "0").unwrap();
+        persist_setting(&db, local_api::SETTINGS_PORT, "4010").unwrap();
+        persist_setting(&db, local_api::SETTINGS_STORE, "").unwrap();
+    }
+    let dir = || -> Result<PathBuf, AppError> { Ok(PathBuf::new()) };
+    let flip_primary = |state: &AppState| {
+        let db = state.db.clone();
+        move || -> Result<PathBuf, AppError> {
+            std::thread::spawn(move || {
+                let conn = db.blocking_lock();
+                conn.execute_batch(
+                    "UPDATE locations SET is_primary = 0;
+                     UPDATE locations SET is_primary = 1 WHERE id = 'store-b';",
+                )
+                .unwrap();
+            })
+            .join()
+            .unwrap();
+            Ok(PathBuf::new())
+        }
+    };
+
+    // Control: primary is store-1, the branch editor's own branch,
+    // so a stopped port change is legitimate.
+    let s = set_port_door(&state, "branch-token", 4021, dir)
+        .await
+        .unwrap();
+    assert_eq!(s.store_id, "store-1");
+    assert_eq!(s.port, 4021);
+
+    // Same port change, but the primary moves to store-b after the
+    // gate judged store-1: refuse whole, persisted port untouched.
+    let result = set_port_door(&state, "branch-token", 4022, flip_primary(&state)).await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "stopped port change gated on store-1 persisted for the new primary store-b: {result:?}"
+    );
+    assert_eq!(
+        door_snapshot(&state).await.1.as_deref(),
+        Some("4021"),
+        "a refused port change must not persist the new port"
+    );
+
+    // Restore store-1 as primary with the enabled intent on (server
+    // stopped): disabling is legitimate on the editor's own branch.
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "UPDATE locations SET is_primary = 0;
+             UPDATE locations SET is_primary = 1 WHERE id = 'store-1';",
+        )
+        .unwrap();
+        persist_setting(&db, local_api::SETTINGS_ENABLED, "1").unwrap();
+    }
+    let s = set_enabled_door(&state, "branch-token", false, dir)
+        .await
+        .unwrap();
+    assert!(!s.enabled);
+    assert_eq!(s.store_id, "store-1");
+
+    // Same disable, but the primary moves after the gate: refuse
+    // whole, leaving the enabled intent describing the new primary
+    // exactly as its own branch left it.
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_ENABLED, "1").unwrap();
+    }
+    let result = set_enabled_door(&state, "branch-token", false, flip_primary(&state)).await;
+    assert!(
+        matches!(result, Err(AppError::PermissionDenied(_))),
+        "disable gated on store-1 turned off the new primary store-b: {result:?}"
+    );
+    assert_eq!(
+        door_snapshot(&state).await.0.as_deref(),
+        Some("1"),
+        "a refused disable must not persist the enabled intent"
+    );
+}
+
+/// Disabling a running server whose primary moved after it started
+/// is legitimate — the gate judges the store actually served — but
+/// the returned snapshot re-resolves the served store after the
+/// stop, when the stopped fallback names the moved primary. The
+/// mutation stands, so the door must neither refuse after the fact
+/// (that would lie about the state it just created) nor name the
+/// foreign branch: the returned status is bound to the store the
+/// door acted on.
+#[tokio::test]
+async fn disable_running_server_returns_status_bound_to_served_store() {
+    let app = key_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port();
+    drop(probe); // skipcq: RS-E1021 -- no Drop impl, but dropping closes the probe socket and frees the port
+    {
+        let db = state.db.lock().await;
+        persist_setting(&db, local_api::SETTINGS_ENABLED, "0").unwrap();
+        persist_setting(&db, local_api::SETTINGS_PORT, &port.to_string()).unwrap();
+        persist_setting(&db, local_api::SETTINGS_STORE, "").unwrap();
+    }
+    let dir = || -> Result<PathBuf, AppError> { Ok(PathBuf::new()) };
+    let s = set_enabled_door(&state, "branch-token", true, dir)
+        .await
+        .unwrap();
+    assert!(s.running);
+    assert_eq!(s.store_id, "store-1");
+
+    // The primary moves while store-1 is served; the branch editor
+    // may still stop their own branch's server.
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "UPDATE locations SET is_primary = 0;
+             UPDATE locations SET is_primary = 1 WHERE id = 'store-b';",
+        )
+        .unwrap();
+    }
+    let s = set_enabled_door(&state, "branch-token", false, dir)
+        .await
+        .unwrap();
+    assert!(!s.enabled);
+    assert!(!s.running);
+    assert!(s.base_url.is_none());
+    assert_eq!(
+        s.store_id, "store-1",
+        "the returned status must stay bound to the served store the gate judged"
+    );
+    // The flip really landed: an unbound snapshot now names the new
+    // primary as the next-serve store, which is exactly what the
+    // bound return must not leak to the store-1 branch editor.
+    assert_eq!(build_status(&state).await.unwrap().store_id, "store-b");
+}
+
 /// Status names the served store and its loopback port/base URL, so
 /// it is a read of THAT store, not just the session store: a
 /// branch-scoped `settings:read` holder assigned to store-1 must not

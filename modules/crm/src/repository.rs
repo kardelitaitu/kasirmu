@@ -129,6 +129,56 @@ fn stored_balance(
     }
 }
 
+/// Whether a customer identity (id or display name) is effectively
+/// blank: built only from characters that render as nothing.
+///
+/// `foundation::validate_identity_exact` refuses blank, padded and
+/// control-bearing ids, but format characters are neither whitespace
+/// nor controls in Rust, so an id of zero-width/BOM/bidi/braille-blank
+/// characters alone planted a customer that renders blank in every
+/// list while carrying loyalty points and lifetime spend, resolvable
+/// by whoever presents that effectively blank spelling. The loyalty
+/// and terminal doors already refuse this class at their balance and
+/// identity lookups; the doors that plant and project the same
+/// balance apply the same supplement over
+/// `foundation::identity::is_blank_identity`. A visible character
+/// alongside format characters stays a real, byte-exact identity.
+/// When the foundation set is widened to cover these, this supplement
+/// can go.
+fn is_blank_customer_identity(identity: &str) -> bool {
+    fn renders_as_nothing(c: char) -> bool {
+        matches!(
+            c,
+            '\u{034f}'
+                | '\u{061c}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{17b4}'
+                | '\u{17b5}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200e}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2061}'..='\u{2064}'
+                | '\u{2066}'..='\u{206f}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}'
+                | '\u{ffa0}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{e0001}'
+                | '\u{e0020}'..='\u{e007f}'
+                | '\u{e0100}'..='\u{e01ef}'
+        )
+    }
+    let stripped: String = identity
+        .chars()
+        .filter(|c| !renders_as_nothing(*c))
+        .collect();
+    foundation::identity::is_blank_identity(&stripped)
+}
+
 impl<'a> CrmRepository<'a> {
     /// Create a new `CrmRepository` over the module's own namespace.
     pub fn new(conn: &'a Connection) -> Self {
@@ -148,10 +198,26 @@ impl<'a> CrmRepository<'a> {
     /// (list, search, update, loyalty projection) already treats the
     /// tombstone as retired. Returning the scrubbed row here would let a
     /// caller re-attach activity to an identity that was erased.
+    ///
+    /// The id comparison pins `COLLATE BINARY` explicitly, the twin of
+    /// the terminal lookup: the match must not loosen to whatever
+    /// collation a rebuilt/restored table declares, or a case-variant
+    /// spelling (`COLLATE NOCASE`) or a padded spelling (`COLLATE
+    /// RTRIM`) would resolve the row — loyalty points and lifetime
+    /// spend included — that the exact spelling alone may name.
+    ///
+    /// More than one live row carrying the id refuses as an ambiguous
+    /// identity, the twin of the terminal lookup: the id column is
+    /// the primary key, so duplicates mean the table was
+    /// rebuilt/restored outside the writers, and the rows can
+    /// disagree on the loyalty points and lifetime spend — answering
+    /// with whichever row scans first would present one customer's
+    /// balance as the other's. The query reads at most two rows,
+    /// which is all the ambiguity verdict needs.
     pub fn get_customer(&self, id: &str) -> Result<Option<Customer>, CrmError> {
         let rows = self.ns.own().query_try(
             "SELECT id, name, email, phone, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at
-             FROM customers WHERE id = ?1 AND erased_at IS NULL",
+             FROM customers WHERE id = ?1 COLLATE BINARY AND erased_at IS NULL LIMIT 2",
             rusqlite::params![id],
             |row| -> Result<Customer, CrmError> {
                 // A non-text stored contact (a BLOB in a TEXT column)
@@ -188,6 +254,13 @@ impl<'a> CrmRepository<'a> {
                 foundation::validate_identity_exact("id", &customer_id).map_err(|err| {
                     CrmError::validation(err.field, format!("customer {}", err.message))
                 })?;
+                if is_blank_customer_identity(&customer_id) {
+                    return Err(CrmError::validation(
+                        "id",
+                        "customer id must not be blank or contain only invisible characters"
+                            .to_owned(),
+                    ));
+                }
                 // The name is the identity the balances below attach to,
                 // so a stored blank or overlong name must not project as
                 // a customer no door can plant or re-save: the create
@@ -202,6 +275,22 @@ impl<'a> CrmRepository<'a> {
                     return Err(CrmError::validation(
                         "name",
                         format!("customer {customer_id} carries a blank stored name"),
+                    ));
+                }
+                // An invisible-only name is the same blank identity
+                // with a spelling the trim cannot see: it renders as
+                // nothing beside the balances below, indistinguishable
+                // from every other blank-rendering customer, exactly
+                // as an invisible-only id does above. The terminal
+                // door refuses an invisible-only stored name the same
+                // way; a visible character alongside format characters
+                // stays a real name.
+                if is_blank_customer_identity(name) {
+                    return Err(CrmError::validation(
+                        "name",
+                        format!(
+                            "customer {customer_id} carries a stored name of only invisible characters"
+                        ),
                     ));
                 }
                 if name.chars().count() > 255 {
@@ -289,6 +378,12 @@ impl<'a> CrmRepository<'a> {
                 })
             },
         )?;
+        if rows.len() > 1 {
+            return Err(CrmError::validation(
+                "id",
+                format!("customer id {id} matches more than one row; identity is ambiguous"),
+            ));
+        }
         Ok(rows.into_iter().next())
     }
 
@@ -327,11 +422,26 @@ impl<'a> CrmRepository<'a> {
         // code or refused — never verbatim garbage.
         foundation::validate_identity_exact("id", &customer.id)
             .map_err(|err| CrmError::validation(err.field, format!("customer {}", err.message)))?;
+        if is_blank_customer_identity(&customer.id) {
+            return Err(CrmError::validation(
+                "id",
+                "customer id must not be blank or contain only invisible characters",
+            ));
+        }
         let name = customer.name.trim();
         if name.is_empty() {
             return Err(CrmError::validation(
                 "name",
                 "customer name must not be empty",
+            ));
+        }
+        // An invisible-only name plants the blank-rendering identity
+        // the read door refuses above: a balance-bearing customer no
+        // list or search result can tell from another blank row.
+        if is_blank_customer_identity(name) {
+            return Err(CrmError::validation(
+                "name",
+                "customer name must not contain only invisible characters",
             ));
         }
         if name.chars().count() > 255 {
@@ -408,12 +518,26 @@ impl<'a> CrmRepository<'a> {
         // caller's transaction; a tombstone planted concurrently after
         // it still refuses at the primary key, so no interleaving
         // resurrects the erased customer.
+        // The comparison pins `COLLATE BINARY` like the read door: a
+        // case-variant of an erased id is a different identity, so it
+        // must not earn the erased-id refusal under a rebuilt table's
+        // `COLLATE NOCASE` — it meets the storage conflict a live
+        // duplicate meets, and no spelling plants over the tombstone.
+        // Read the stamp as a raw value, not `Option<String>`: type
+        // affinity lets a BLOB/INTEGER/REAL sit in this TEXT column,
+        // and NULL is the only live spelling, so any non-NULL value
+        // is a tombstone. Decoding as text would surface that stored
+        // corruption as a transient database error a caller retries
+        // forever, instead of the permanent refusal below.
         let erased = ns.own().query(
-            "SELECT erased_at FROM customers WHERE id = ?1",
+            "SELECT erased_at FROM customers WHERE id = ?1 COLLATE BINARY",
             rusqlite::params![customer.id],
-            |row| row.get::<_, Option<String>>(0),
+            |row| row.get::<_, rusqlite::types::Value>(0),
         )?;
-        if matches!(erased.first(), Some(Some(_))) {
+        if matches!(
+            erased.first(),
+            Some(value) if !matches!(value, rusqlite::types::Value::Null)
+        ) {
             return Err(CrmError::validation(
                 "id",
                 format!(

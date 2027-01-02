@@ -21,12 +21,13 @@ use tokio::sync::{Mutex, Notify, RwLock, watch};
 use kasirmu_core::db::Store;
 use kasirmu_core::events::SettingsUpdated;
 use kasirmu_core::offline::OfflineQueueItem;
+#[cfg(test)]
 use kasirmu_core::settings::Settings;
 
 use crate::daemon::{HasRunningFlag, RunningFlagGuard, SettingsChangedSink, SyncIdleReason};
 use crate::pg_transport::PgTransport;
 use crate::queue::SyncQueue;
-use crate::{SyncError, SyncResult, import_snapshot};
+use crate::{SyncResult, import_snapshot};
 
 /// Default interval between PG sync cycles (60 seconds — PG sync is
 /// typically less time-sensitive than HTTP sync).
@@ -98,6 +99,16 @@ impl HasRunningFlag for PgDaemonStatus {
 /// A reference to a shared DB connection, used by the daemon to create
 /// temporary [`Store`] instances inside `spawn_blocking` closures.
 pub type DbConnection = Arc<Mutex<rusqlite::Connection>>;
+
+/// The tick's phases, split out of this file: `run_tick` below owns
+/// the phase order, `tick` owns each phase.
+#[path = "pg_daemon_tick.rs"]
+mod tick;
+
+use tick::{
+    TickStatusUpdate, build_pg_transport, finish_tick_status, pull_pg_updates, push_pg_pending,
+    read_dead_letter_count, read_pending_count, read_tick,
+};
 
 /// A background task that periodically syncs the local offline queue with a
 /// remote PostgreSQL database.
@@ -270,297 +281,21 @@ impl PgSyncDaemon {
         transport_override: Option<&PgTransport>,
     ) {
         // Phase 1: Read PG settings + pending items from local DB (blocking)
-        let db_clone = db.clone();
-        let (pg_config, pending, pull_since, pull_cursor, idle_reason, read_error) =
-            match tokio::task::spawn_blocking(move || {
-                let conn = db_clone.blocking_lock();
-                let store = Store::new(&conn);
-
-                // An unreadable enabled flag is NOT a deliberate OFF:
-                // `.unwrap_or(false)` reported the explicit PgSyncDisabled
-                // idle state for a settings-table failure, clean and
-                // error-free while the backlog grew. Propagate like every
-                // other settings read below (and like the HTTP lane's
-                // sync_enabled read).
-                let enabled = Settings::is_pg_sync_enabled(&conn)
-                    .map_err(|e| format!("could not read pg_sync.enabled: {e}"))?;
-                // A queue read that failed must NOT collapse into an empty push
-                // list: `pending.is_empty()` gates the whole push phase below, so
-                // a failed read would skip the push and report a clean cycle while
-                // the durable backlog kept growing — indistinguishable from a
-                // healthy idle terminal. Propagate so it reaches `read_error`.
-                let pending = store
-                    .list_pending_offline_for_push_bounded(crate::daemon::DEFAULT_MAX_OUTBOX_BATCH_ITEMS)
-                    .map_err(|e| {
-                        format!("could not read the offline queue; refusing to report an empty push list: {e}")
-                    })?;
-                // SYNC-01 parity: the durable pull anchor (since + composite
-                // cursor) survives restarts and advances only after a page
-                // applied — never re-derive it from the local queue's synced
-                // timestamps (pulled remote items do not move those).
-                //
-                // An unreadable anchor must NOT default to `(None, None)`: that
-                // is the SAME state an operator rewind requests, so a read
-                // failure would silently force a full re-pull of the entire
-                // history every cycle. Propagate it to `read_error` instead.
-                let pull_state = store.get_sync_pull_state().map_err(|e| {
-                    format!("could not read the durable pull anchor; refusing to replay all history: {e}")
-                })?;
-                let pull_since = pull_state.since.clone();
-                let pull_cursor = pull_state.cursor.clone();
-
-                // Build the transport whenever PG sync is ENABLED — not only
-                // when there are pending items — so a pull-only terminal (a
-                // pure consumer of another terminal's rows on a shared remote
-                // PG) still pulls every cycle. Previously the pull phase was
-                // unreachable on push-idle cycles, which would have starved
-                // relay terminals of remote updates.
-                let pg_config = if enabled {
-                    // These three carried `.unwrap_or_default().unwrap_or_default()`,
-                    // which collapses BOTH the `Result` error and the `None` into
-                    // `""` -- the same shape the password fix below documents: a
-                    // read failure is not an unset value, and an empty host/db/user
-                    // is presented to PostgreSQL as a blank connection target rather
-                    // than as the integrity failure it is. `Ok(None)` stays the ONE
-                    // legitimate absence and still becomes an empty string, because
-                    // that is what the transport expects for "not configured".
-                    //
-                    // Propagated with `?` like the two reads above, into the same
-                    // `read_error` channel.
-                    let host = Settings::get_pg_sync_host(&conn)
-                        .map_err(|e| format!("could not read pg_sync.host: {e}"))?
-                        .unwrap_or_default()
-                        .trim()
-                        .to_owned();
-                    // The port keeps its literal default, which is what an absent
-                    // or cleared setting already means. A PRESENT value that is
-                    // not a usable port is a different fact: it used to reach
-                    // the transport construction as `parse().unwrap_or(5432)`,
-                    // silently connecting to 5432 -- possibly a different
-                    // PostgreSQL than the operator configured -- and reporting
-                    // whatever that target answered as this sync's outcome.
-                    // The bridge producer validates 1-65535 (trimmed) and
-                    // stores trimmed, so an unusable stored value is
-                    // legacy/corrupt/direct-written; refuse it naming the
-                    // setting, like the missing-target refusal below. Trimming
-                    // here mirrors the producer's validator, so a padded
-                    // legacy value still means the port it names.
-                    let port_raw = Settings::get_pg_sync_port(&conn)
-                        .map_err(|e| format!("could not read pg_sync.port: {e}"))?;
-                    let port: u16 = match port_raw.as_deref().map(str::trim) {
-                        None | Some("") => 5432,
-                        Some(raw) => match raw.parse::<u16>() {
-                            Ok(parsed) if parsed > 0 => parsed,
-                            _ => {
-                                return Err(format!(
-                                    "pg_sync.port {raw:?} is not a usable port (1-65535); refusing to connect to a guessed target"
-                                ));
-                            }
-                        },
-                    };
-                    let dbname = Settings::get_pg_sync_dbname(&conn)
-                        .map_err(|e| format!("could not read pg_sync.dbname: {e}"))?
-                        .unwrap_or_default()
-                        .trim()
-                        .to_owned();
-                    let user = Settings::get_pg_sync_user(&conn)
-                        .map_err(|e| format!("could not read pg_sync.user: {e}"))?
-                        .unwrap_or_default()
-                        .trim()
-                        .to_owned();
-                    // A decrypt failure is NOT "no password set". The typed
-                    // getter fails closed on a value with ciphertext shape that
-                    // decrypts under no derivation; collapsing that into an
-                    // EMPTY password presented an integrity failure to
-                    // PostgreSQL as a blank credential -- which a
-                    // trust-authenticated or passwordless role would accept,
-                    // syncing under an identity the operator never proved.
-                    // Propagated like every neighbouring read: the cycle
-                    // refuses by name and attempts no transport. `Ok(None)`
-                    // stays the one legitimate absence (no password set).
-                    let password = Settings::get_pg_sync_password(&conn)
-                        .map_err(|e| format!("could not read pg_sync.password: {e}"))?
-                        .unwrap_or_default();
-                    // TLS enforcement: when pg_sync.require_tls is set, the
-                    // transport refuses plaintext connections (fail-closed
-                    // for cloud PostgreSQL). Defaults to plaintext to match
-                    // the historical NoTls transport.
-                    // Propagates for the same reason as the reads above, and with a
-                    // sharper consequence: `.unwrap_or(false)` turned a read FAILURE
-                    // into "TLS not required", i.e. it silently DOWNGRADED the
-                    // transport to plaintext -- the opposite of the fail-closed
-                    // intent this setting exists for.
-                    let require_tls = Settings::get_pg_sync_require_tls(&conn)
-                        .map_err(|e| format!("could not read pg_sync.require_tls: {e}"))?;
-                    // The transport scopes every query to this tenant, so a
-                    // shared multi-tenant database never leaks another
-                    // tenant's rows to this terminal. Falls back to the
-                    // local queue's tenant when the license setting is
-                    // absent (pre-license installs).
-                    // Propagated, not defaulted: `.unwrap_or_default()` here turned a
-                    // read failure into "no tenant", which fell through the `or_else`
-                    // to the local queue's tenant and then to `"default"`. On a
-                    // shared multi-tenant remote that is a cross-tenant read, which
-                    // is exactly what the scoping passed to the transport prevents.
-                    // Trimmed, not just non-empty (HTTP-lane parity): a
-                    // whitespace-only licence tenant would scope the
-                    // transport and the pull guard to a blank tenant, so
-                    // real rows mismatch into quarantine while the anchor
-                    // advances. It falls through like the empty value; a
-                    // padded value means the tenant it names.
-                    let tenant_id: String = Settings::get(&conn, "license.tenant_id")
-                        .map_err(|e| format!("could not read license.tenant_id: {e}"))?
-                        .map(|s| s.trim().to_owned())
-                        .filter(|s| !s.is_empty())
-                        .or_else(|| {
-                            pending
-                                .first()
-                                .map(|i| i.tenant_id.trim().to_owned())
-                                .filter(|s| !s.is_empty())
-                        })
-                        .unwrap_or_else(|| "default".into());
-                    // C3 S5: this install's own identity, read here in the
-                    // existing blocking config phase (alongside the tenant
-                    // read above) rather than as a query on the pull path.
-                    // The pull then excludes rows this terminal pushed, so a
-                    // terminal is never handed back its own work — the
-                    // server-side half of the self-origin gate, which matters
-                    // because the daemons apply against this global database
-                    // while checkout wrote a per-store one.
-                    //
-                    // `None` is the UNPAIRED INSTALL: no filter, every tenant
-                    // row returned, exactly today's behaviour. A lookup error
-                    // also degrades to None here — the filter is defence in
-                    // depth behind the per-effect receipt, so a failed read
-                    // must not stop the daemon from syncing at all.
-                    let sync_terminal_id = Settings::get_sync_terminal_id(&conn)
-                        .ok()
-                        .flatten()
-                        .filter(|s| !s.is_empty());
-
-                    // The three target fields are trimmed above, as the
-                    // bridge producer trims before storing: a whitespace-only
-                    // stored value is therefore the empty/missing field it
-                    // names, not a blank connection target whose connect
-                    // failure names no setting, and a padded legacy value
-                    // still means the target it names.
-                    //
-                    // An ENABLED install with an incomplete target must not
-                    // collapse into "disabled": `None` below makes the tick a
-                    // clean idle cycle (last_error None, nothing attempted), so
-                    // an operator sees sync "on" while nothing ever syncs.
-                    // Report the missing fields instead.
-                    let mut missing = Vec::new();
-                    if host.is_empty() {
-                        missing.push("pg_sync.host");
-                    }
-                    if dbname.is_empty() {
-                        missing.push("pg_sync.dbname");
-                    }
-                    if user.is_empty() {
-                        missing.push("pg_sync.user");
-                    }
-                    if !missing.is_empty() {
-                        return Err(format!(
-                            "pg sync is enabled but {} is not configured; refusing to report a clean idle cycle",
-                            missing.join(" / ")
-                        ));
-                    }
-                    Some((
-                        host,
-                        port,
-                        dbname,
-                        user,
-                        password,
-                        tenant_id,
-                        require_tls,
-                        sync_terminal_id,
-                    ))
-                } else {
-                    None
-                };
-
-                // Disabled is the one deliberate idle state; enabled
-                // with an incomplete target already returned `Err`
-                // above, so it can never reach here as an idle cycle.
-                let idle_reason = if enabled {
-                    None
-                } else {
-                    Some(SyncIdleReason::PgSyncDisabled)
-                };
-                Ok::<_, String>((pg_config, pending, pull_since, pull_cursor, idle_reason))
-            })
-            .await
-            {
-                Ok(Ok((cfg, pending, since, cursor, idle))) => {
-                    (cfg, pending, since, cursor, idle, None)
-                }
-                // The queue read failed inside the blocking closure. Report it as
-                // the cycle's read error so `last_error` shows a failed read rather
-                // than a clean, idle-looking tick.
-                Ok(Err(msg)) => {
-                    tracing::error!(error = %msg, "pg sync daemon read phase failed");
-                    (None, Vec::new(), None, None, None, Some(msg))
-                }
-                Err(join_err) => {
-                    let msg = format!("pg sync config read panicked: {join_err}");
-                    tracing::error!(error = %msg, "pg sync daemon read phase failed");
-                    (None, Vec::new(), None, None, None, Some(msg))
-                }
-            };
+        let mut read = read_tick(db).await;
 
         // Phase 2: Do async PG sync if configured
         let mut pushed = 0usize;
         let mut pulled = 0usize;
         let mut sync_error: Option<String> = None;
-        // The tenant this tick's PULL is scoped to; `None` on an unpaired install.
-        let mut pull_tenant: Option<String> = None;
-
-        // A construction failure is NOT "sync disabled": `.ok()` used to swallow
-        // it, so an enabled install with an unusable target skipped every cycle
-        // and reported a clean tick (last_error None) while its backlog grew.
-        // Propagate it into the cycle's error, the way the read failures above do.
-        let pg_transport = match pg_config.as_ref() {
-            None => None,
-            Some((
-                host,
-                port,
-                dbname,
-                user,
-                password,
-                tenant_id,
-                require_tls,
-                sync_terminal_id,
-            )) => {
-                // Already validated in the read phase: no parse, no guessed
-                // 5432 fallback at construction time.
-                let port_u16: u16 = *port;
-                pull_tenant = Some(tenant_id.clone());
-                match PgTransport::new_with_tls(
-                    host,
-                    port_u16,
-                    dbname,
-                    user,
-                    password,
-                    tenant_id,
-                    *require_tls,
-                ) {
-                    // An unpaired install carries None → the pull stays unfiltered.
-                    Ok(transport) => Some(transport.with_terminal_id(sync_terminal_id.clone())),
-                    Err(e) => {
-                        sync_error = Some(format!("pg sync transport construction failed: {e}"));
-                        None
-                    }
-                }
-            }
-        };
+        let (pg_transport, pull_tenant) =
+            build_pg_transport(read.pg_config.as_ref(), &mut sync_error);
 
         // The override is gated on a built config, mirroring the HTTP
         // lane: disabled or enabled-but-incomplete means NO transport
         // is attempted, harness included — an override that ran
         // anyway would push/pull in exactly the states whose contract
         // is "attempt nothing", and the pin for that could not exist.
-        let transport: Option<&PgTransport> = if pg_config.is_some() {
+        let transport: Option<&PgTransport> = if read.pg_config.is_some() {
             transport_override.or(pg_transport.as_ref())
         } else {
             None
@@ -568,470 +303,42 @@ impl PgSyncDaemon {
 
         if let Some(transport) = transport {
             // Phase 3: push pending items (no-op when nothing is pending).
-            if !pending.is_empty() {
-                match transport.push_items(&pending).await {
-                    Ok(results) => {
-                        pushed = results.len(); // Phase 3: Apply push results to local DB (blocking)
-                        let db_clone = db.clone();
-                        let outcome = tokio::task::spawn_blocking(move || {
-                            let conn = db_clone.blocking_lock();
-                            let store = Store::new(&conn);
-                            let queue = SyncQueue::new();
-                            apply_push_outcomes(&queue, &store, &pending, &results)
-                        })
-                        .await;
-
-                        match outcome {
-                            // An apply write failure is the cycle's
-                            // error, not a log line behind a clean
-                            // status (HTTP-lane parity).
-                            Ok(Some(msg)) => {
-                                if sync_error.is_none() {
-                                    sync_error = Some(msg);
-                                }
-                            }
-                            Ok(None) => {}
-                            Err(e) => {
-                                sync_error = Some(format!("apply push phase: {e}"));
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        sync_error = Some(e.to_string());
-                    }
-                }
-            }
-
+            pushed = push_pg_pending(
+                db,
+                transport,
+                std::mem::take(&mut read.pending),
+                &mut sync_error,
+            )
+            .await;
             // Phase 4: Pull remote updates and apply them locally.
-            // SYNC-01 parity: the `since` anchor + composite `(created_at,
-            // id)` cursor come from the durable `sync_pull_state` row, each
-            // item applies atomically with the idempotency ledger, and the
-            // anchor advances only after the page applied — so a replaying
-            // remote queue can never re-apply a mutation, and a poison item
-            // dead-letters instead of erroring forever. Pages loop while the
-            // remote returns a next cursor (P-3 pagination). The pull runs on
-            // every enabled cycle, independent of whether anything was
-            // pending to push.
-            // The anchor this tick CAPTURED, kept apart from the loop's
-            // advancing copy: if the tick-end summary rebuild fails, the
-            // durable anchor must go back to THIS pair so the next tick
-            // re-pulls the movement pages and retries the rebuild.
-            // Restoring the loop's advanced copy would be a no-op write
-            // that strands the stale summary (harness-pinned).
-            let tick_start_since = pull_since.clone();
-            let tick_start_cursor = pull_cursor.clone();
-            let mut pull_since = pull_since;
-            let mut pull_cursor = pull_cursor;
-            // O-H18: tick-scoped, not page-scoped. The ADR #6 summary rebuild
-            // is an aggregate over the ENTIRE delta ledger, so running it per
-            // page (as this loop used to) cost O(pages × all movements) for
-            // one tick's backlog. Instead each applied page reports whether it
-            // carried a `stock.movement`, this flag OR-folds those reports,
-            // and the rebuild runs at most ONCE after the loop — when every
-            // page of the tick has landed, exactly as correctness requires.
-            //
-            // Deliberately survives an error/early `break` below: the
-            // movements that DID apply are still in the ledger and still
-            // missing from `stock_summary`, so the rebuild after the loop runs
-            // over a partial tick too — partial correctness beats none. Where
-            // the loop broke on a retryable item the anchor was retained, so
-            // the next tick re-pulls that page at no extra cost; where it broke
-            // on a transport error the page did not apply at all, so there is
-            // nothing outstanding. A FAILED rebuild is the one case that must
-            // block forward progress, and it does: see after the loop, which
-            // puts the anchor back.
-            let mut tick_carried_movements = false;
-            // SYNC-09: whether a mid-pull operator rewind was seen this tick. A rewound
-            // tick never restores the in-memory anchor on a rebuild failure (that would
-            // clobber the rewind) — see rebuild_failure_restore.
-            let mut rewound_mid_pull = false;
-            // Every cursor this tick has stood on, seeded with the
-            // durable resume point: a `next_cursor` naming any of
-            // them again is a cycle, not progress (engine parity,
-            // see `crate::cursor_revisited`).
-            let mut seen_cursors: std::collections::HashSet<String> =
-                pull_cursor.iter().cloned().collect();
-            loop {
-                match transport
-                    .pull_updates(pull_since.as_deref(), pull_cursor.as_deref())
-                    .await
-                {
-                    Ok(pull_resp) => {
-                        pulled += pull_resp.items.len();
-                        let next_cursor = pull_resp.next_cursor;
-                        if pull_resp.items.is_empty() {
-                            // HTTP-lane parity: an empty page carrying a
-                            // next_cursor can never advance the anchor
-                            // (the producer only emits a cursor when a
-                            // full page overflowed), so breaking clean
-                            // re-pulls the same empty page every cycle —
-                            // a silent pull livelock. Surface it; the
-                            // anchor is retained either way.
-                            if next_cursor.is_some() && sync_error.is_none() {
-                                sync_error = Some(
-                                    "empty pull page carried a next_cursor; refusing to report a clean cycle while the pull anchor cannot advance"
-                                        .into(),
-                                );
-                            }
-                            break;
-                        }
-                        let db_clone = db.clone();
-                        let items = pull_resp.items;
-                        // SYNC-APPLY-IGNORES-ITEM-TENANT-01: the tenant this page was
-                        // requested for, carried into the blocking apply so the applier
-                        // can refuse a row claiming another one.
-                        let pull_tenant = pull_tenant.clone();
-                        // Cloned, not moved: the tick-end summary rebuild below
-                        // restores this value if it fails, so the loop must
-                        // still own the anchor after handing it to the closure.
-                        let prev_since = pull_since.clone();
-                        let prev_cursor = pull_cursor.clone();
-                        // The closure needs the cursor to persist it with the
-                        // anchor; the outer loop re-owns the original for the
-                        // next pull iteration.
-                        let next_cursor_for_persist = next_cursor.clone();
-                        let settings_sink = settings_sink.clone();
-                        let outcome = tokio::task::spawn_blocking(move || {
-                            let conn = db_clone.blocking_lock();
-                            let store = Store::new(&conn);
-                            // None = retryable failure: the durable anchor is
-                            // retained and pagination stops so the next cycle
-                            // re-pulls the same page (`?` early-returns None
-                            // from the closure).
-                            //
-                            // The second half of the tuple is the page's
-                            // ADR #6 report: it carried a `stock.movement`,
-                            // so the derived `stock_summary` is now stale for
-                            // this tick. Only the per-page outcome is read
-                            // here; the rebuild itself happens once, outside
-                            // this loop (O-H18).
-                            let (new_since, page_carried_movements) = apply_pulled_page(
-                                &store,
-                                &items,
-                                prev_since.as_deref(),
-                                pull_tenant.as_deref(),
-                                &settings_sink,
-                            )?;
-                            // SYNC-09: re-read the DURABLE pull state before
-                            // advancing (parity with the SQLite daemon). An
-                            // operator rewind (`requeue_remote_failure` sets
-                            // since = NULL) can land while this page was in
-                            // flight; writing new_since blindly would clobber
-                            // it and the requeued item would never be
-                            // re-fetched. Skip the write when the durable
-                            // (since, cursor) no longer matches what this tick
-                            // captured — full-state comparison, so a
-                            // concurrent writer moving the anchor can never
-                            // be overwritten with our now-stale value. Both
-                            // the read and the (skipped) write hold the same
-                            // `blocking_lock()`, so nothing can interleave.
-                            // Fail-SAFE, not fail-blind: a failed re-read yields
-                            // `(None, None)`, which will not match the captured
-                            // `(prev_since, prev_cursor)` (unless both were already
-                            // `None`, the first-sync case), so `rewound` is true and
-                            // we retain the anchor without advancing. The worst case
-                            // is a spurious 'rewind detected'; it can never overwrite
-                            // a live anchor with a stale one. Contrast the anchor READ
-                            // at the top of the tick, which must error.
-                            let durable = store.get_sync_pull_state().unwrap_or_default();
-                            let rewound = anchor_moved(
-                                durable.since.as_deref(),
-                                durable.cursor.as_deref(),
-                                prev_since.as_deref(),
-                                prev_cursor.as_deref(),
-                            );
-                            let mut anchor_error = None;
-                            if rewound {
-                                tracing::warn!(
-                                    "pg sync daemon: operator rewind detected mid-pull — retaining rewound anchor for full re-pull"
-                                );
-                                // Pagination may still continue in-memory: the
-                                // retained NULL anchor makes the NEXT tick a
-                                // full re-pull (ledger absorbs the replay).
-                            } else if let Err(e) = store.set_sync_pull_state(
-                                Some(&new_since),
-                                next_cursor_for_persist.as_deref(),
-                            ) {
-                                tracing::error!(
-                                    error = %e,
-                                    "pg sync daemon: failed to persist pull anchor"
-                                );
-                                // HTTP-lane parity (its anchor_error): a
-                                // failed anchor persist is the cycle's
-                                // error, not a log line behind a clean
-                                // status. The page already applied and
-                                // the ledger absorbs the re-pull, but the
-                                // durable anchor still points at the old
-                                // watermark, so a clean report would hide
-                                // a pull that can never make progress.
-                                anchor_error =
-                                    Some(format!("persist pg pull anchor: {e}"));
-                            }
-                            Some((
-                                new_since,
-                                page_carried_movements,
-                                rewound,
-                                anchor_error,
-                            ))
-                        })
-                        .await;
-                        match outcome {
-                            Ok(Some((
-                                new_since,
-                                page_carried_movements,
-                                page_rewound,
-                                page_anchor_error,
-                            ))) => {
-                                tick_carried_movements |= page_carried_movements;
-                                rewound_mid_pull |= page_rewound;
-                                if sync_error.is_none() {
-                                    sync_error = page_anchor_error;
-                                }
-                                pull_since = Some(new_since);
-                                pull_cursor = next_cursor;
-                                if pull_cursor.is_none() {
-                                    break;
-                                }
-                                // Same forward-progress guard as the engine:
-                                // a cursor this tick already stood on —
-                                // the one just sent, or an earlier one in
-                                // a longer A -> B -> A cycle — would
-                                // re-fetch applied pages for ever in one
-                                // tick.
-                                if crate::cursor_revisited(
-                                    &mut seen_cursors,
-                                    pull_cursor.as_deref(),
-                                ) {
-                                    tracing::error!(
-                                        cursor = ?pull_cursor,
-                                        "pg sync daemon: server returned a non-advancing cursor — stopping the pull instead of re-fetching the same page forever"
-                                    );
-                                    // HTTP-daemon parity: stopping alone
-                                    // reported a clean cycle while every
-                                    // later tick re-pulled this page and
-                                    // rows beyond it never arrived. The
-                                    // page applied and its anchor/cursor
-                                    // persisted above; an earlier anchor
-                                    // error keeps precedence.
-                                    if sync_error.is_none() {
-                                        sync_error = Some(
-                                            "pull page returned a non-advancing cursor; refusing to report a clean cycle while the pull cannot advance"
-                                                .into(),
-                                        );
-                                    }
-                                    break;
-                                }
-                            }
-                            // Retryable failure — retain anchor, stop paginating.
-                            Ok(None) => break,
-                            Err(e) => {
-                                if sync_error.is_none() {
-                                    sync_error = Some(format!("apply pull phase: {e}"));
-                                }
-                                break;
-                            }
-                        }
-                    }
-                    Err(SyncError::AnchorExpired { oldest_available }) => {
-                        tracing::warn!(
-                            oldest_available = ?oldest_available,
-                            "pg sync anchor expired — fetching snapshot to recover"
-                        );
-                        match transport.fetch_snapshot().await {
-                            Ok(snapshot) => {
-                                let db_clone = db.clone();
-                                let anchor = oldest_available.clone();
-                                let recovery = tokio::task::spawn_blocking(move || {
-                                    let conn = db_clone.blocking_lock();
-                                    let store = Store::new(&conn);
-                                    recover_pg_snapshot(&store, &snapshot, anchor.as_deref())
-                                })
-                                .await;
-                                match recovery {
-                                    Ok(Ok(imported)) => {
-                                        tracing::info!(
-                                            imported,
-                                            "pg snapshot imported after anchor expiry"
-                                        );
-                                    }
-                                    Ok(Err(e)) => {
-                                        if sync_error.is_none() {
-                                            sync_error =
-                                                Some(format!("snapshot recovery failed: {e}"));
-                                        }
-                                    }
-                                    Err(e) => {
-                                        if sync_error.is_none() {
-                                            sync_error =
-                                                Some(format!("snapshot recovery panicked: {e}"));
-                                        }
-                                    }
-                                }
-                            }
-                            Err(e) => {
-                                if sync_error.is_none() {
-                                    sync_error =
-                                        Some(format!("snapshot recovery fetch failed: {e}"));
-                                }
-                            }
-                        }
-                        break;
-                    }
-                    Err(e) => {
-                        if sync_error.is_none() {
-                            sync_error = Some(format!("pull phase: {e}"));
-                        }
-                        break;
-                    }
-                }
-            }
-
-            // O-H18 / ADR #6: the ONE rebuild for this whole tick.
-            //
-            // Why here and why exactly once: every page that applied has
-            // already committed its ledger row and advanced its anchor, and a
-            // single `rebuild_stock_summary()` is an aggregate over the whole
-            // ledger — so one call after the last page is equivalent to one
-            // call after each page, minus the multiplicative cost. Nothing
-            // between the pages can make an earlier rebuild necessary: the
-            // apply path never reads `stock_summary`, and this loop is the only
-            // writer during the phase.
-            //
-            // The flag is the TICK's, not the last page's: a backlog whose
-            // final page carries no movement, or a tick that broke out early on
-            // an error after a movement page, still rebuilds. Skipping it there
-            // would advance the anchor over a stale on-hand cache — the data
-            // bug, not a missed optimisation.
-            //
-            // FAILURE: the rebuild is attempted regardless of `sync_error`.
-            // Movements applied before an error are real, so the summary is
-            // rebuilt from whatever reached the ledger (partial correctness
-            // beats none). If the rebuild FAILS, the durable anchor is restored
-            // to the value this tick captured — the pages committed ledger rows
-            // and advanced the anchor inside their own transactions, so the
-            // anchor is the only thing left that can force a retry. Restoring
-            // it to the start of the tick (not to the last good page) is
-            // deliberate: it is the coarse, always-safe choice. The re-pull
-            // costs at most one tick's pages and the idempotency ledger absorbs
-            // the replay, so the next tick retries both the failed page(s) and
-            // the derived-state rebuild — the same contract the per-page code
-            // had ("a rebuild failure retains the anchor").
-            let (restore_since, restore_cursor) = rebuild_failure_restore(
-                rewound_mid_pull,
-                tick_start_since.as_deref(),
-                tick_start_cursor.as_deref(),
-            );
-            if tick_carried_movements
-                && let Some(failure) =
-                    rebuild_tick_summary(db, restore_since.as_deref(), restore_cursor.as_deref())
-                        .await
-            {
-                if rewound_mid_pull {
-                    tracing::warn!(
-                        "pg sync daemon: stock summary rebuild failed after an operator rewind — the rewind (NULL anchor) is retained; the next tick re-pulls everything"
-                    );
-                }
-                let msg = failure.message();
-                match failure {
-                    TickRebuild::Restored => tracing::warn!(
-                        since = ?restore_since,
-                        cursor = ?restore_cursor,
-                        "pg sync daemon: stock summary rebuild failed — pull anchor restored so the next tick retries the rebuild"
-                    ),
-                    TickRebuild::RestoreFailed(_) => tracing::error!(
-                        error = msg,
-                        "pg sync daemon: stock summary rebuild failed AND the anchor restore failed; the next tick's summary rebuild must still run to heal the cache"
-                    ),
-                }
-                if sync_error.is_none() {
-                    sync_error = Some(msg);
-                }
-            }
+            pulled = pull_pg_updates(
+                db,
+                transport,
+                settings_sink,
+                read.pull_since.take(),
+                read.pull_cursor.take(),
+                pull_tenant,
+                &mut sync_error,
+            )
+            .await;
         }
 
-        // Get pending count. A read that fails reports PENDING_COUNT_UNKNOWN
-        // rather than 0: `pg_sync_status` feeds the operator's "is my backlog
-        // draining?" indicator, so answering 0 for a dropped table / poisoned
-        // lock / panicked worker tells a broken terminal its queue is empty.
-        // The two failure points are logged distinctly (the HTTP status path
-        // does the same for its four).
-        let db_clone = db.clone();
-        let pending_count = match tokio::task::spawn_blocking(move || {
-            let conn = db_clone.blocking_lock();
-            let store = Store::new(&conn);
-            store.pending_offline_count()
-        })
-        .await
-        {
-            Ok(Ok(count)) => count,
-            Ok(Err(e)) => {
-                tracing::warn!(
-                    error = %e,
-                    "pg sync status: could not read the offline queue depth; reporting unknown"
-                );
-                PENDING_COUNT_UNKNOWN
-            }
-            Err(e) => {
-                tracing::warn!(
-                    error = %e,
-                    "pg sync status: the queue-depth read panicked; reporting unknown"
-                );
-                PENDING_COUNT_UNKNOWN
-            }
-        };
+        let pending_count = read_pending_count(db).await;
+        let dead_letter_count = read_dead_letter_count(db).await;
 
-        // Get dead-letter count. Same sentinel logic as pending_count: -1 means
-        // the read failed, not that there are no dead letters. A manager badge
-        // that reads -1 as 0 would silently hide quarantined items from the
-        // operator on every tick where the read fails.
-        let db_clone = db.clone();
-        let dead_letter_count = match tokio::task::spawn_blocking(move || {
-            let conn = db_clone.blocking_lock();
-            let store = Store::new(&conn);
-            store.count_dead_lettered_remote_failures()
-        })
-        .await
-        {
-            Ok(Ok(count)) => count,
-            Ok(Err(e)) => {
-                tracing::warn!(
-                    error = %e,
-                    "pg sync status: could not read dead-letter count; reporting unknown"
-                );
-                PENDING_COUNT_UNKNOWN
-            }
-            Err(e) => {
-                tracing::warn!(
-                    error = %e,
-                    "pg sync status: dead-letter count read panicked; reporting unknown"
-                );
-                PENDING_COUNT_UNKNOWN
-            }
-        };
-
-        // Update daemon status
-        let mut s = daemon_status.write().await;
-        s.last_sync_at =
-            Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
-        s.pending_count = pending_count;
-        s.dead_letter_count = dead_letter_count;
-        s.last_pushed = pushed;
-        s.last_pulled = pulled;
-        // If the read phase panicked, surface that error in the status.
-        s.last_error = sync_error.clone().or_else(|| read_error.clone());
-        // Idle and error are mutually exclusive states: a cycle that
-        // failed (or was refused) never also claims it idled by choice.
-        s.idle_reason = if s.last_error.is_some() {
-            None
-        } else {
-            idle_reason
-        };
-
-        if sync_error.is_some() {
-            tracing::error!(error = ?sync_error, "pg sync cycle failed");
-        } else {
-            tracing::info!(pushed, pulled, "pg sync cycle completed");
-        }
+        finish_tick_status(
+            daemon_status,
+            TickStatusUpdate {
+                pushed,
+                pulled,
+                pending_count,
+                dead_letter_count,
+                sync_error,
+                read_error: read.read_error,
+                idle_reason: read.idle_reason,
+            },
+        )
+        .await;
     }
 
     /// Gracefully stop the background PG sync daemon.

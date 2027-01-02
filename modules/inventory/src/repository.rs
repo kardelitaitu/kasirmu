@@ -53,7 +53,15 @@ impl<'a> InventoryRepository<'a> {
     /// an existing product that it does not exist. Same refusal
     /// shape as the sale-line SKU guards in the core checkout; interior
     /// plain space stays allowed so a stored legacy id carrying one
-    /// can still exact-match.
+    /// can still exact-match. A stored row whose fields fall outside
+    /// every producer door's grammar (negative/over-ceiling price or
+    /// cost, blank/overlong/control-bearing name, overlong SKU,
+    /// control-bearing barcode, non-positive version, non-boolean flags, an
+    /// `image_hash` outside the 16-lowercase-hex Hash16 grammar,
+    /// or a blank/padded/control-bearing `category_id` /
+    /// `default_supplier_id` reference)
+    /// likewise refuses rather than reading back as a sellable
+    /// product.
     pub fn get_product(&self, id: &str) -> Result<Option<Product>, InventoryError> {
         if id.trim().is_empty() || id.trim() != id || id.chars().any(char::is_control) {
             return Err(InventoryError::validation(
@@ -179,6 +187,23 @@ impl<'a> InventoryRepository<'a> {
                 ),
             ));
         }
+        // Control-bearing-name guard, twin of the stored-barcode
+        // guard below: the name is printed verbatim on receipts
+        // and rendered on the POS grid, so an ESC byte in it is a
+        // printer command (ESC p kicks the cash drawer) and a
+        // newline forges an extra receipt line. No legitimate
+        // catalog name carries a control character -- every
+        // producer door trims the name it stores -- but
+        // `products.name` is unconstrained TEXT, so a restored or
+        // imported row can. Refuse by field name without echoing
+        // the stored value; non-ASCII letters and interior plain
+        // space stay legitimate.
+        if name.chars().any(char::is_control) {
+            return Err(InventoryError::validation(
+                "name",
+                "stored product name must not contain control characters; refusing to forward a name receipts print verbatim",
+            ));
+        }
 
         // A stored barcode `Barcode::new` rejects for control
         // characters must refuse, not read as absent
@@ -228,6 +253,67 @@ impl<'a> InventoryRepository<'a> {
             "InventoryRepository::get_product",
         );
 
+        // Stored image-hash guard, twin of the DTO door's slot-hash
+        // guard in `product_dto`: the only writer parses every hash
+        // through `Hash16` (exactly 16 lowercase hex) before
+        // mirroring it into `products.image_hash`, because consumers
+        // interpolate the hash into `{hash}.webp` filesystem paths
+        // and image URLs. The column is unconstrained TEXT with no
+        // CHECK, so a restored or imported row can carry a
+        // traversal-shaped, uppercase, truncated, or blank hash;
+        // forwarding it hands the caller a product whose image path
+        // escapes the image cache. An absent (NULL) hash stays
+        // legitimate. The hash itself is not echoed: it is
+        // caller-controlled and may carry control characters into
+        // logs. `image_hash` is index 21 (see the note in the
+        // struct literal below).
+        let image_hash: Option<String> = row.get(21)?;
+        if let Some(hash) = &image_hash
+            && !kasirmu_core::db::Hash16::is_valid(hash)
+        {
+            return Err(InventoryError::validation(
+                "image_hash",
+                "stored image hash must be 16 lowercase hex characters; refusing to forward a hash consumers interpolate into image paths",
+            ));
+        }
+
+        // Stored reference-identity guard: `category_id` and
+        // `default_supplier_id` are matched exactly downstream --
+        // the category join and the category-tax resolver key on
+        // `category_id` verbatim (a miss silently falls through
+        // to the default tax rate and drops KDS category
+        // routing), and supplier lookup keys on
+        // `default_supplier_id` verbatim. Both columns are FKs,
+        // so a blank, padded, or control-bearing spelling can
+        // only arrive via a restored/imported row written with
+        // FKs off; forwarding it hands back a sellable product
+        // whose category tax and supplier silently resolve to
+        // nothing. Refuse by field name without echoing the
+        // stored value; absent (NULL) and canonical references
+        // (including a legacy interior-space spelling) stay
+        // legitimate.
+        let category_id: Option<String> = row.get(5)?;
+        if foundation::validate_optional_identity_exact("category_id", category_id.as_deref())
+            .is_err()
+        {
+            return Err(InventoryError::validation(
+                "category_id",
+                "stored category id must not be blank, padded, or contain control characters; refusing to forward a reference no exact-match lookup can resolve",
+            ));
+        }
+        let default_supplier_id: Option<String> = row.get(19)?;
+        if foundation::validate_optional_identity_exact(
+            "default_supplier_id",
+            default_supplier_id.as_deref(),
+        )
+        .is_err()
+        {
+            return Err(InventoryError::validation(
+                "default_supplier_id",
+                "stored default supplier id must not be blank, padded, or contain control characters; refusing to forward a reference no exact-match lookup can resolve",
+            ));
+        }
+
         Ok(Product {
             id: row.get(0)?,
             sku,
@@ -236,7 +322,7 @@ impl<'a> InventoryRepository<'a> {
                 minor_units: price_minor,
                 currency,
             },
-            category_id: row.get(5)?,
+            category_id,
             barcode,
             created_at: row.get(7)?,
             updated_at: row.get(8)?,
@@ -347,8 +433,8 @@ impl<'a> InventoryRepository<'a> {
                     ));
                 }
             },
-            default_supplier_id: row.get(19)?,
-            image_hash: row.get(21)?,
+            default_supplier_id,
+            image_hash,
         })
     }
 

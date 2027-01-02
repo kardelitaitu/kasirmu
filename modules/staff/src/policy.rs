@@ -68,6 +68,16 @@ pub fn require_permission_for_user(
 }
 
 /// Build the wire DTO for one staff member with a pre-resolved role name.
+///
+/// `role_id` is the EFFECTIVE role — the assignment row when one
+/// exists, `users.role_id` for a legacy row without one — the same
+/// resolution authorization and every staff guard use
+/// (`effective_role_id`). Rendering the users spelling alone showed
+/// a divergent account authorization treats as Owner as Lite (and an
+/// assignment-demoted account as still Owner), and an edit saved
+/// from that DTO re-wrote the displayed spelling over the effective
+/// role. A caller pre-resolving `role_name` must resolve it for this
+/// same effective id.
 pub fn to_staff_dto_with_role_name(
     user: &User,
     role_name: String,
@@ -84,7 +94,7 @@ pub fn to_staff_dto_with_role_name(
         // The live paths never produce a trashed row; the trash read stamps
         // this after the fact.
         deleted_at: None,
-        role_id: user.role_id.clone(),
+        role_id: assignment.map_or_else(|| user.role_id.clone(), |a| a.role_id.clone()),
         role_name,
         is_active: user.is_active,
         national_id_masked: profile
@@ -109,9 +119,10 @@ pub fn to_staff_dto(
     profile: Option<&UserProfile>,
     assignment: Option<&Assignment>,
 ) -> StaffMemberDto {
+    let effective_role_id = assignment.map_or(user.role_id.as_str(), |a| a.role_id.as_str());
     let role_name = roles
         .iter()
-        .find(|r| r.id == user.role_id)
+        .find(|r| r.id == effective_role_id)
         .map(|r| r.name.clone())
         .unwrap_or_default();
     to_staff_dto_with_role_name(user, role_name, profile, assignment)
@@ -613,8 +624,17 @@ pub fn enforce_role_assignment_policy(
                 .assignment_for_user(target_id)?
                 .is_some_and(|a| a.role_id == kasirmu_core::builtin_roles::OWNER);
             if target.role_id == kasirmu_core::builtin_roles::OWNER || assignment_owner {
-                let active_owners = count_effective_active_owners(store)?;
-                if active_owners <= 1 {
+                let effective_owners = effective_active_owner_ids(store)?;
+                // Block when this write would leave zero effective
+                // Owners: the target is the sole one, or there is
+                // none already and the target is an owner-spelled
+                // recovery account. Removing a non-effective
+                // owner spelling (scoped, phantom) while an
+                // effective Owner remains is not frozen.
+                if effective_owners.is_empty()
+                    || (effective_owners.len() == 1
+                        && effective_owners.iter().any(|id| id == target_id))
+                {
                     return Err(StaffPolicyError::PermissionDenied(
                         "cannot deactivate or demote the last active Owner".into(),
                     ));
@@ -664,32 +684,79 @@ pub fn enforce_role_assignment_policy(
     Ok(())
 }
 
-/// Active Owners under the role resolution authorization uses:
-/// the assignment row when one exists, `users.role_id` for a
-/// legacy row without one (see [`effective_role_id`]).
-///
-/// `Store::count_active_owners` reads `users.role_id` alone, so
-/// phantom Owners — `users.role_id` still Owner, assignment demoted
-/// — inflated the last-owner guard's count past the sole
-/// effective Owner, who could then be demoted leaving zero
-/// Owners. An unreadable assignment proves no Owner and counts
-/// for nobody; trashed accounts are excluded by `list_users`,
-/// inactive ones by the `is_active` read.
-fn count_effective_active_owners(store: &Store<'_>) -> Result<usize, StaffPolicyError> {
+/// Active Owners who actually hold org-global full access: the
+/// same bar `is_org_global_caller` applies to the Owner preset.
+/// The live Owner role must still carry `*` (a narrowed,
+/// unreadable or trashed preset row authorizes no full access
+/// for anyone), and the holder's assignment must be org-wide or
+/// the absent legacy row — a branch-scoped Owner is a restricted
+/// holder, not a second org-global Owner. `users.role_id` alone
+/// never counts when an assignment row exists (phantom Owners
+/// inflated the guard past the sole effective Owner), an
+/// unreadable assignment proves no Owner, trashed accounts are
+/// excluded by `list_users`, inactive ones by the `is_active`
+/// read. An empty result is meaningful to the caller: with no
+/// effective Owner left, owner-spelled accounts are the recovery
+/// path and stay protected.
+fn effective_active_owner_ids(store: &Store<'_>) -> Result<Vec<String>, StaffPolicyError> {
+    let Some(owner_role) = store.get_live_role(kasirmu_core::builtin_roles::OWNER)? else {
+        return Ok(Vec::new());
+    };
+    if !owner_role.has_permission("*") {
+        return Ok(Vec::new());
+    }
     let (assignments, unreadable) = store.list_assignments_map_with_corrupt()?;
-    let mut count = 0;
+    let mut ids = Vec::new();
     for user in store.list_users()? {
         if !user.is_active || unreadable.iter().any(|id| id == &user.id) {
             continue;
         }
-        let role_id = assignments
-            .get(&user.id)
-            .map_or(user.role_id.as_str(), |a| a.role_id.as_str());
-        if role_id == kasirmu_core::builtin_roles::OWNER {
-            count += 1;
+        let effective = match assignments.get(&user.id) {
+            Some(assignment) => {
+                assignment.role_id == kasirmu_core::builtin_roles::OWNER && assignment.is_org_wide()
+            }
+            None => user.role_id == kasirmu_core::builtin_roles::OWNER,
+        };
+        if effective {
+            ids.push(user.id);
         }
     }
-    Ok(count)
+    Ok(ids)
+}
+
+/// Refuse a requested scope that would narrow the sole effective
+/// Owner below org-wide.
+///
+/// The last-owner guard in [`enforce_role_assignment_policy`]
+/// counts EFFECTIVE org-global Owners and refuses demoting or
+/// deactivating the last one — but it never sees the requested
+/// scope, so re-scoping that same account to one branch (or
+/// binding it to one location under a `global` mode) took the
+/// effective count from one to zero with the Owner role spelling
+/// intact and no demotion to refuse. The requested spec is
+/// org-wide exactly when `Assignment::is_org_wide` would say so
+/// of the row it writes: `global` mode over the organization.
+/// Narrowing one of two effective Owners, a non-Owner, or an
+/// already non-effective owner-spelled account (whose spelling —
+/// the recovery path — a re-scope preserves) stays allowed.
+fn refuse_narrowing_sole_effective_owner(
+    store: &Store<'_>,
+    target_user_id: Option<&str>,
+    requested: Option<&AssignmentSpec>,
+) -> Result<(), StaffPolicyError> {
+    let (Some(target_id), Some(spec)) = (target_user_id, requested) else {
+        return Ok(());
+    };
+    if spec.scope_mode == ScopeMode::Global && spec.scope_type == ScopeType::Organization {
+        return Ok(());
+    }
+    let effective_owners = effective_active_owner_ids(store)?;
+    if effective_owners.len() == 1 && effective_owners.iter().any(|id| id == target_id) {
+        return Err(StaffPolicyError::PermissionDenied(
+            "cannot narrow the last active Owner below org-global scope".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// The single refusal for "that account is outside your reach, or the reach
@@ -871,6 +938,10 @@ pub fn staff_within_reach(
 ///   dimensions plus the ADR #47 resource axis through
 ///   [`Store::assignment_covers_resource`]. A requested `global` mode reads as
 ///   all/all, so only a caller who already holds it can grant it.
+/// - **narrowing the sole effective Owner** → REFUSED on both arms:
+///   a requested scope that is not org-wide (`global` over the
+///   organization) may not take the effective Owner count from one
+///   to zero, the scope-door twin of the last-owner demote guard.
 /// - **`requested` absent on a create** (`target_user_id` also absent) → refused
 ///   for a restricted caller: the row `create_user_in_tx` writes when no spec is
 ///   supplied is the schema default `global`/all/all, wider than every
@@ -888,7 +959,10 @@ pub fn enforce_staff_scope_policy(
     requested: Option<&AssignmentSpec>,
 ) -> Result<(), StaffPolicyError> {
     let Some(caller) = caller_staff_reach(store, caller_user_id)? else {
-        return Ok(());
+        // Org-global reach grants any scope — except the one write
+        // that removes the last effective Owner without demoting
+        // them (see `refuse_narrowing_sole_effective_owner`).
+        return refuse_narrowing_sole_effective_owner(store, target_user_id, requested);
     };
     if let Some(target_id) = target_user_id
         && !store.assignment_covers_assignment(&caller, target_id)?
@@ -905,6 +979,23 @@ pub fn enforce_staff_scope_policy(
     if !caller.grants(spec) {
         return Err(staff_scope_refusal());
     }
+    // Org-wide is a status, not just all/all dimensions: a scoped
+    // all/all caller covers every branch and workspace, so the
+    // dimension test above waves a `global`/organization request
+    // through, yet that caller does not hold org-wide reach
+    // (`Assignment::is_org_wide` requires `global` mode) — and
+    // org-wide is what makes an Owner/Admin org-global, an Owner
+    // effective, and a reach cover accounts with no assignment
+    // row. Only a caller whose own assignment is already org-wide
+    // may grant it; a scoped caller manufacturing it (on themself
+    // or on a create) takes back the narrowing their assignment
+    // deliberately carries.
+    if spec.scope_mode == ScopeMode::Global
+        && spec.scope_type == ScopeType::Organization
+        && !caller.is_org_wide()
+    {
+        return Err(staff_scope_refusal());
+    }
     let resource_covered = store.assignment_covers_resource(
         caller_user_id,
         spec.scope_type,
@@ -913,7 +1004,10 @@ pub fn enforce_staff_scope_policy(
     if resource_covered != Some(true) {
         return Err(staff_scope_refusal());
     }
-    Ok(())
+    // Judged last on the restricted arm, after the target is
+    // proven within reach, so the distinct refusal is no oracle
+    // for an out-of-scope account.
+    refuse_narrowing_sole_effective_owner(store, target_user_id, Some(spec))
 }
 
 /// Whether `requested`'s scope differs from `current` on any field the write

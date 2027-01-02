@@ -2379,3 +2379,629 @@ fn org_global_reach_requires_the_preset_grant_not_just_the_id() {
     assert_eq!(caller_staff_reach(&store, "user-admin").unwrap(), None);
     assert_eq!(caller_staff_reach(&store, "user-owner").unwrap(), None);
 }
+
+#[test]
+fn last_owner_count_requires_an_effective_org_global_owner() {
+    // Kills: `count_effective_active_owners` keyed on the Owner
+    // role id alone. Org-global reach already requires a live
+    // preset row still carrying its grant on an org-wide (or
+    // absent legacy) assignment; the last-owner count read none
+    // of that, so a branch-scoped second Owner inflated the
+    // count past the sole org-global Owner, who could then be
+    // demoted leaving nobody able to administer the org or mint
+    // a full-access assignment outside one branch. A narrowed,
+    // unreadable or trashed Owner row is the same phantom: it
+    // authorizes no full access, so it counts for nobody, and
+    // with zero effective Owners the guard preserves the
+    // owner-spelled recovery accounts instead of letting an
+    // Admin strip them.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-admin', 'admin', 'hash', 'Admin', 'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-owner-scoped', 'scopedowner', 'hash', 'Scoped Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id)
+         VALUES ('user-owner-scoped', 'role-owner', 'scoped', 'list', 'list', 'organization', NULL);
+         INSERT INTO assignment_branches (assignment_user_id, branch_id) VALUES ('user-owner-scoped', 'b1');
+         INSERT INTO assignment_workspaces (assignment_user_id, workspace_key) VALUES ('user-owner-scoped', 'retail-pos');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    // The scoped Owner is not a second effective Owner: the sole
+    // org-global Owner stays protected.
+    let err =
+        enforce_role_assignment_policy(&store, "user-admin", Some("user-owner"), "role-lite", true)
+            .expect_err("sole org-global Owner is protected despite a scoped Owner");
+    assert!(
+        matches!(&err, StaffPolicyError::PermissionDenied(msg)
+            if msg == "cannot deactivate or demote the last active Owner"),
+        "got {err:?}"
+    );
+
+    // Demoting the scoped Owner itself is not frozen: the
+    // org-global Owner remains either way.
+    enforce_role_assignment_policy(
+        &store,
+        "user-admin",
+        Some("user-owner-scoped"),
+        "role-lite",
+        true,
+    )
+    .expect("demoting a scoped Owner leaves the org-global Owner in place");
+
+    // Positive control: widening the second Owner to org-wide
+    // makes the same demotion legitimate.
+    conn.execute_batch(
+        "UPDATE assignments SET scope_mode = 'global', branch_scope = 'all',
+             workspace_scope = 'all', scope_type = 'organization', scope_id = NULL
+         WHERE user_id = 'user-owner-scoped';",
+    )
+    .unwrap();
+    enforce_role_assignment_policy(&store, "user-admin", Some("user-owner"), "role-lite", true)
+        .expect("demoting one of two org-global Owners is allowed");
+
+    // A narrowed, unreadable or trashed Owner row holds no full
+    // access for anyone: zero effective Owners, so the guard
+    // preserves the owner-spelled accounts as the recovery path.
+    for update in [
+        "UPDATE roles SET permissions = '[\"staff:manage_roles\"]' WHERE id = 'role-owner'",
+        "UPDATE roles SET permissions = '[\"*\",42]' WHERE id = 'role-owner'",
+        "UPDATE roles SET permissions = '[\"*\"]', deleted_at = '2026-08-01T00:00:00.000Z' WHERE id = 'role-owner'",
+    ] {
+        conn.execute(update, []).unwrap();
+        let err = enforce_role_assignment_policy(
+            &store,
+            "user-admin",
+            Some("user-owner"),
+            "role-lite",
+            true,
+        )
+        .expect_err("no effective Owner: owner-spelled accounts stay protected");
+        assert!(
+            matches!(&err, StaffPolicyError::PermissionDenied(msg)
+                if msg == "cannot deactivate or demote the last active Owner"),
+            "{update}: got {err:?}"
+        );
+        conn.execute_batch(
+            "UPDATE roles SET permissions = '[\"*\"]', deleted_at = NULL WHERE id = 'role-owner';",
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn scope_policy_must_not_narrow_sole_effective_owner() {
+    // Twin of the last-owner demote/deactivate guard: that guard
+    // counts EFFECTIVE org-global Owners, but the scope door let an
+    // org-global Admin (or the Owner themself) re-scope the sole
+    // effective Owner to one branch — or bind them to one location
+    // under a `global` mode — leaving zero effective Owners while
+    // the role spelling stayed Owner, so no demotion ever fired.
+    // Nobody could then administer the org or mint a full-access
+    // assignment outside that scope. A requested scope that is not
+    // org-wide must refuse exactly when it would take the effective
+    // Owner count from one to zero.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-admin', 'admin', 'hash', 'Admin', 'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    let branch_scoped = AssignmentSpec {
+        scope_mode: ScopeMode::Scoped,
+        branches_all: false,
+        branches: vec!["b1".to_string()],
+        workspaces_all: true,
+        workspaces: vec![],
+        scope_type: ScopeType::Organization,
+        scope_id: None,
+    };
+    // Scoped all/all is still not org-wide (`is_org_wide` requires
+    // `global` mode), so it removes the effective Owner too.
+    let scoped_all_all = AssignmentSpec {
+        scope_mode: ScopeMode::Scoped,
+        branches_all: true,
+        branches: vec![],
+        workspaces_all: true,
+        workspaces: vec![],
+        scope_type: ScopeType::Organization,
+        scope_id: None,
+    };
+    // `global` dimensions bound to one location on the resource
+    // axis are likewise not org-wide.
+    let location_bound = AssignmentSpec {
+        scope_mode: ScopeMode::Global,
+        branches_all: true,
+        branches: vec![],
+        workspaces_all: true,
+        workspaces: vec![],
+        scope_type: ScopeType::Location,
+        scope_id: Some("loc-1".to_string()),
+    };
+    for spec in [&branch_scoped, &scoped_all_all, &location_bound] {
+        for caller in ["user-admin", "user-owner"] {
+            let err = enforce_staff_scope_policy(&store, caller, Some("user-owner"), Some(spec))
+                .expect_err("narrowing the sole effective Owner must refuse");
+            assert!(
+                matches!(err, StaffPolicyError::PermissionDenied(_)),
+                "{caller} {spec:?}: got {err:?}"
+            );
+        }
+    }
+
+    // Controls: re-saving the org-wide scope, narrowing a
+    // non-Owner, and leaving the scope untouched all stay allowed.
+    enforce_staff_scope_policy(
+        &store,
+        "user-admin",
+        Some("user-owner"),
+        Some(&AssignmentSpec::org_wide()),
+    )
+    .expect("org-wide re-save keeps the effective Owner");
+    enforce_staff_scope_policy(
+        &store,
+        "user-admin",
+        Some("user-cashier"),
+        Some(&branch_scoped),
+    )
+    .expect("narrowing a non-Owner is ordinary scope work");
+    enforce_staff_scope_policy(&store, "user-admin", Some("user-owner"), None)
+        .expect("an update that leaves scope untouched changes no Owner count");
+
+    // With a second effective Owner the same narrowing is
+    // legitimate: one org-global Owner remains either way.
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-owner-2', 'owner2', 'hash', 'Owner Two', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    enforce_staff_scope_policy(
+        &store,
+        "user-admin",
+        Some("user-owner"),
+        Some(&branch_scoped),
+    )
+    .expect("narrowing one of two effective Owners is allowed");
+}
+
+#[test]
+fn staff_dto_renders_the_effective_assignment_role_not_the_users_spelling() {
+    // Authorization resolves the assignment row first
+    // (`effective_role_id`), and every guard judges that spelling:
+    // current-role, last-owner, self-change and full-access all read
+    // the assignment. The roster DTO rendered `users.role_id` alone,
+    // so a divergent account authorization treats as Owner presented
+    // as Lite (and an assignment-demoted account still presented as
+    // Owner). An admin editing from that DTO re-saves the displayed
+    // spelling, demoting the effective Owner while believing the
+    // role is unchanged; the last-owner guard only saves the sole
+    // Owner, not one of two.
+    let roles = vec![
+        Role::new("role-lite", "Lite"),
+        Role::new("role-owner", "Owner"),
+    ];
+    let assignment = |role_id: &str| Assignment {
+        user_id: "user-1".into(),
+        role_id: role_id.into(),
+        scope_mode: ScopeMode::Global,
+        branches_all: true,
+        branches: vec![],
+        workspaces_all: true,
+        workspaces: vec![],
+        scope_type: Some(ScopeType::Organization),
+        scope_id: None,
+    };
+    let user = |role_id: &str| User {
+        id: "user-1".into(),
+        username: "alice".into(),
+        pin_hash: "hash".into(),
+        display_name: "Alice".into(),
+        role_id: role_id.into(),
+        is_active: true,
+        created_at: String::default(),
+        updated_at: String::default(),
+    };
+
+    // Assignment promotes past the users spelling: DTO says Owner.
+    let member = to_staff_dto(
+        &user("role-lite"),
+        &roles,
+        None,
+        Some(&assignment("role-owner")),
+    );
+    assert_eq!(member.role_id, "role-owner");
+    assert_eq!(member.role_name, "Owner");
+
+    // Assignment demotes the users spelling: the stale Owner
+    // spelling must not render as held.
+    let member = to_staff_dto(
+        &user("role-owner"),
+        &roles,
+        None,
+        Some(&assignment("role-lite")),
+    );
+    assert_eq!(member.role_id, "role-lite");
+    assert_eq!(member.role_name, "Lite");
+
+    // The pre-resolved-name mapper carries the same effective id,
+    // so the list path cannot split id from assignment either.
+    let member = to_staff_dto_with_role_name(
+        &user("role-lite"),
+        "Owner".into(),
+        None,
+        Some(&assignment("role-owner")),
+    );
+    assert_eq!(member.role_id, "role-owner");
+
+    // Legacy row without an assignment keeps the users spelling.
+    let member = to_staff_dto(&user("role-lite"), &roles, None, None);
+    assert_eq!(member.role_id, "role-lite");
+    assert_eq!(member.role_name, "Lite");
+}
+
+#[test]
+fn scope_policy_restricted_caller_must_not_narrow_sole_effective_owner() {
+    // Twin arm of `scope_policy_must_not_narrow_sole_effective_owner`:
+    // that test drives org-global callers only, so deleting the
+    // restricted arm's closing `refuse_narrowing_sole_effective_owner`
+    // call survived it. A restricted caller scoped all/all over the
+    // organization covers the sole Owner's org-wide assignment and
+    // can grant a branch list, so without that closing check a
+    // scoped holder of `staff:update` + `staff:manage_roles` (the
+    // assignment policy passes: the Owner role spelling is unchanged)
+    // could re-scope the last effective Owner to one branch and
+    // leave nobody able to administer the org.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id) VALUES
+            ('user-cashier', 'role-lite', 'scoped', 'all', 'all', 'organization', NULL),
+            ('user-owner', 'role-owner', 'global', 'all', 'all', 'organization', NULL);",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    assert!(
+        caller_staff_reach(&store, "user-cashier")
+            .unwrap()
+            .is_some(),
+        "scoped all/all Lite caller is restricted, not org-global"
+    );
+
+    let branch_scoped = AssignmentSpec {
+        scope_mode: ScopeMode::Scoped,
+        branches_all: false,
+        branches: vec!["b1".to_string()],
+        workspaces_all: true,
+        workspaces: vec![],
+        scope_type: ScopeType::Organization,
+        scope_id: None,
+    };
+    let err = enforce_staff_scope_policy(
+        &store,
+        "user-cashier",
+        Some("user-owner"),
+        Some(&branch_scoped),
+    )
+    .expect_err("restricted caller must not narrow the sole effective Owner");
+    assert!(
+        matches!(&err, StaffPolicyError::PermissionDenied(msg)
+            if msg == "cannot narrow the last active Owner below org-global scope"),
+        "got {err:?}"
+    );
+
+    // Control: the same restricted caller narrowing a non-Owner
+    // within its reach is ordinary scope work.
+    enforce_staff_scope_policy(
+        &store,
+        "user-cashier",
+        Some("user-cashier"),
+        Some(&branch_scoped),
+    )
+    .expect("narrowing a non-Owner stays allowed for a restricted caller");
+
+    // Control: with a second effective Owner the same narrowing of
+    // the first is legitimate — one org-global Owner remains.
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-owner-2', 'owner2', 'hash', 'Owner Two', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    enforce_staff_scope_policy(
+        &store,
+        "user-cashier",
+        Some("user-owner"),
+        Some(&branch_scoped),
+    )
+    .expect("narrowing one of two effective Owners is allowed");
+}
+
+#[test]
+fn scope_policy_legal_entity_reach_inherits_downward_only() {
+    // The ADR #47 resource axis at the staff door, legal-entity arm:
+    // no staff test named a legal_entity caller, so a resource check
+    // that judged the requested pair against the caller's row alone
+    // (`Assignment::covers_resource`, no locations walk) survived —
+    // it refuses exactly the downward grant the walk exists to allow,
+    // while every location/organization case still passes. The
+    // upward arms pin the other direction: an entity-bound caller
+    // grants neither the organization nor a sibling entity, and a
+    // location-bound caller cannot grant its own parent entity.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO legal_entities (id, tenant_id, name) VALUES
+            ('ent-1', 'default', 'Entity One'),
+            ('ent-2', 'default', 'Entity Two');
+         INSERT INTO locations (id, name, tenant_id, legal_entity_id) VALUES
+            ('loc-ent1', 'Location One', 'default', 'ent-1'),
+            ('loc-ent2', 'Location Two', 'default', 'ent-2');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-entity', 'entity', 'hash', 'Entity', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-in-entity', 'inentity', 'hash', 'In Entity', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-out-entity', 'outentity', 'hash', 'Out Entity', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-loc1', 'loc1', 'hash', 'Loc One', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id) VALUES
+            ('user-entity', 'role-lite', 'scoped', 'list', 'list', 'legal_entity', 'ent-1'),
+            ('user-in-entity', 'role-lite', 'scoped', 'list', 'list', 'location', 'loc-ent1'),
+            ('user-out-entity', 'role-lite', 'scoped', 'list', 'list', 'location', 'loc-ent2'),
+            ('user-loc1', 'role-lite', 'scoped', 'list', 'list', 'location', 'loc-ent1');
+         INSERT INTO assignment_branches (assignment_user_id, branch_id) VALUES
+            ('user-entity', 'b1'), ('user-in-entity', 'b1'),
+            ('user-out-entity', 'b1'), ('user-loc1', 'b1');
+         INSERT INTO assignment_workspaces (assignment_user_id, workspace_key) VALUES
+            ('user-entity', 'retail-pos'), ('user-in-entity', 'retail-pos'),
+            ('user-out-entity', 'retail-pos'), ('user-loc1', 'retail-pos');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    // Target reach walks down the same axis: a location inside the
+    // caller's entity is covered, a sibling entity's location is not,
+    // even though branch/workspace dimensions are identical.
+    let reach = caller_staff_reach(&store, "user-entity").unwrap();
+    assert!(reach.is_some(), "entity-bound caller is restricted");
+    assert!(
+        staff_within_reach(&store, &reach, "user-in-entity").unwrap(),
+        "location inside the caller's entity is within reach"
+    );
+    assert!(
+        !staff_within_reach(&store, &reach, "user-out-entity").unwrap(),
+        "sibling entity's location is outside reach"
+    );
+
+    let spec = |scope_type: ScopeType, scope_id: Option<&str>| AssignmentSpec {
+        scope_mode: ScopeMode::Scoped,
+        branches_all: false,
+        branches: vec!["b1".into()],
+        workspaces_all: false,
+        workspaces: vec!["retail-pos".into()],
+        scope_type,
+        scope_id: scope_id.map(str::to_string),
+    };
+    let refused = |result: Result<(), StaffPolicyError>, what: &str| {
+        assert!(
+            matches!(&result, Err(StaffPolicyError::PermissionDenied(msg))
+                if msg == STAFF_SCOPE_REFUSAL),
+            "{what}: got {result:?}"
+        );
+    };
+
+    // Downward: the entity caller grants its own entity and a
+    // location belonging to it.
+    enforce_staff_scope_policy(
+        &store,
+        "user-entity",
+        None,
+        Some(&spec(ScopeType::LegalEntity, Some("ent-1"))),
+    )
+    .expect("entity caller grants its own entity");
+    enforce_staff_scope_policy(
+        &store,
+        "user-entity",
+        None,
+        Some(&spec(ScopeType::Location, Some("loc-ent1"))),
+    )
+    .expect("entity caller grants a location inside its entity");
+
+    // Sideways and upward refuse with the one scope refusal, even
+    // though the branch/workspace dimensions fit the caller exactly.
+    refused(
+        enforce_staff_scope_policy(
+            &store,
+            "user-entity",
+            None,
+            Some(&spec(ScopeType::Location, Some("loc-ent2"))),
+        ),
+        "sibling entity's location",
+    );
+    refused(
+        enforce_staff_scope_policy(
+            &store,
+            "user-entity",
+            None,
+            Some(&spec(ScopeType::LegalEntity, Some("ent-2"))),
+        ),
+        "sibling entity",
+    );
+    refused(
+        enforce_staff_scope_policy(
+            &store,
+            "user-entity",
+            None,
+            Some(&spec(ScopeType::Organization, None)),
+        ),
+        "organization above an entity caller",
+    );
+    refused(
+        enforce_staff_scope_policy(
+            &store,
+            "user-loc1",
+            None,
+            Some(&spec(ScopeType::LegalEntity, Some("ent-1"))),
+        ),
+        "parent entity above a location caller",
+    );
+}
+
+#[test]
+fn exact_keys_do_not_compose_upward_to_a_domain_wildcard() {
+    // The wildcard composition pin above proves the downward
+    // direction (a `sales:*` holder may author and be assigned
+    // under the exact keys it covers). The upward direction is the
+    // escalation: a caller holding only exact sales keys must not
+    // author, assign, or touch the holder of a `sales:*` role,
+    // because the wildcard also carries every sales key the caller
+    // was never given (refund, and any future sales key) — judging
+    // the requested/target grant by its domain prefix instead of
+    // through `has_permission` would wave exactly that through.
+    // The wildcard holder itself keeps the symmetric rights: it
+    // may author the wildcard it holds and assign that role
+    // without `staff:manage_roles`, but `sales:*` is still not
+    // the global `*`.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-sales-exact', 'SalesExact', 'Exact keys', '[\"sales:view\",\"sales:void\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('role-sales-wild', 'SalesWild', 'Domain', '[\"sales:*\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-exact', 'exact', 'hash', 'Exact', 'role-sales-exact', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-wild', 'wild', 'hash', 'Wild', 'role-sales-wild', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let exact = Role::new("role-sales-exact", "SalesExact")
+        .with_permissions_json(r#"["sales:view","sales:void"]"#);
+    let wild = Role::new("role-sales-wild", "SalesWild").with_permissions_json(r#"["sales:*"]"#);
+
+    // Subset arm: exact keys are not a superset of the wildcard,
+    // in either spelling of the question.
+    assert!(
+        !role_grants_subset_of_caller(&store, Some(&exact), "role-sales-wild").unwrap(),
+        "exact sales keys must not cover a sales:* role"
+    );
+    assert!(role_grants_subset_of_caller(&store, Some(&exact), "role-sales-exact").unwrap());
+    assert!(role_grants_subset_of_caller(&store, Some(&wild), "role-sales-wild").unwrap());
+
+    // Authoring ceiling: the exact holder authors its own keys,
+    // never the wildcard above them; the wildcard holder authors
+    // the wildcard it holds, never the global one.
+    enforce_role_authoring_grants(
+        &store,
+        "user-exact",
+        &["sales:view".to_string(), "sales:void".to_string()],
+    )
+    .expect("exact holder authors its exact keys");
+    let err = enforce_role_authoring_grants(&store, "user-exact", &["sales:*".to_string()])
+        .expect_err("exact keys must not author the domain wildcard");
+    assert!(
+        matches!(&err, StaffPolicyError::PermissionDenied(msg)
+            if msg == &format!("{ROLE_GRANT_REFUSAL}; missing 'sales:*'")),
+        "got {err:?}"
+    );
+    enforce_role_authoring_grants(&store, "user-wild", &["sales:*".to_string()])
+        .expect("wildcard holder authors the wildcard it holds");
+    let err = enforce_role_authoring_grants(&store, "user-wild", &["*".to_string()])
+        .expect_err("a domain wildcard is not the global wildcard");
+    assert!(matches!(err, StaffPolicyError::PermissionDenied(_)));
+
+    // Assignment door, composed: handing the wildcard role out —
+    // or resetting its holder's PIN by editing that account —
+    // needs `staff:manage_roles` the exact holder lacks, while
+    // assigning within exact grants and the wildcard holder
+    // assigning its own role stay ordinary work.
+    for (target, role, what) in [
+        (None, "role-sales-wild", "exact holder assigning sales:*"),
+        (
+            Some("user-wild"),
+            "role-empty",
+            "exact holder editing the sales:* holder",
+        ),
+    ] {
+        let err = enforce_role_assignment_policy(&store, "user-exact", target, role, true)
+            .expect_err(what);
+        assert!(
+            matches!(err, StaffPolicyError::PermissionDenied(_)),
+            "{what}: got {err:?}"
+        );
+    }
+    enforce_role_assignment_policy(&store, "user-exact", None, "role-sales-exact", true)
+        .expect("exact holder assigns within its exact grants");
+    enforce_role_assignment_policy(&store, "user-wild", None, "role-sales-wild", true)
+        .expect("wildcard holder assigns the role it holds");
+}
+
+#[test]
+fn scope_policy_scoped_all_all_caller_must_not_grant_org_wide() {
+    // A scoped all/all assignment over the organization covers every
+    // branch and workspace, so the dimension subset test alone waves
+    // a requested `global`/organization spec through — yet the caller
+    // does not hold org-wide reach: `is_org_wide` requires `global`
+    // mode, and that mode is exactly what makes an Owner/Admin
+    // org-global, an Owner effective, and a reach cover accounts
+    // with no assignment row. The policy doc already states the
+    // rule ("only a caller who already holds it can grant it"); a
+    // deliberately scoped all/all Admin granting it to themself (or
+    // minting it on a create) manufactured the org-wide status their
+    // assignment withholds.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-global-lite', 'globallite', 'hash', 'Global Lite', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id) VALUES
+            ('user-cashier', 'role-lite', 'scoped', 'all', 'all', 'organization', NULL),
+            ('user-global-lite', 'role-lite', 'global', 'all', 'all', 'organization', NULL);",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    assert!(
+        caller_staff_reach(&store, "user-cashier")
+            .unwrap()
+            .is_some(),
+        "scoped all/all caller is restricted, not org-global"
+    );
+
+    // Neither a self-widening update nor a create may manufacture
+    // org-wide reach from a scoped assignment.
+    for target in [Some("user-cashier"), None] {
+        let err = enforce_staff_scope_policy(
+            &store,
+            "user-cashier",
+            target,
+            Some(&AssignmentSpec::org_wide()),
+        )
+        .expect_err("scoped caller must not grant org-wide scope");
+        assert!(
+            matches!(&err, StaffPolicyError::PermissionDenied(msg) if msg == STAFF_SCOPE_REFUSAL),
+            "target {target:?}: got {err:?}"
+        );
+    }
+
+    // Controls: the same caller re-saving its own scoped all/all
+    // scope is ordinary work, and a caller whose assignment already
+    // IS org-wide (global mode, non-preset role, so still restricted
+    // reach) may grant the org-wide scope it already holds.
+    let scoped_all_all = AssignmentSpec {
+        scope_mode: ScopeMode::Scoped,
+        branches_all: true,
+        branches: vec![],
+        workspaces_all: true,
+        workspaces: vec![],
+        scope_type: ScopeType::Organization,
+        scope_id: None,
+    };
+    enforce_staff_scope_policy(
+        &store,
+        "user-cashier",
+        Some("user-cashier"),
+        Some(&scoped_all_all),
+    )
+    .expect("re-saving scoped all/all stays allowed");
+    enforce_staff_scope_policy(
+        &store,
+        "user-global-lite",
+        Some("user-cashier"),
+        Some(&AssignmentSpec::org_wide()),
+    )
+    .expect("an org-wide assignment holder may grant org-wide scope");
+}

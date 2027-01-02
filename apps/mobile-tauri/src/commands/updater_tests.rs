@@ -74,6 +74,63 @@ fn test_select_platform_asset_missing() {
 }
 
 #[test]
+fn an_impossible_size_asset_does_not_shadow_the_universal_build() {
+    // The size is part of the trust boundary the URL and digest
+    // already form: the generator always emits the real byte count,
+    // so 0 names an empty file the install step refuses as not a
+    // managed APK, and past MAX_APK_DOWNLOAD_BYTES the download cap
+    // refuses the body before the checksum can ever pass. Offering
+    // either as this device's update -- and letting it shadow a
+    // universal build that could install -- strands the tablet on
+    // a download that cannot finish. (Driven through decide_update:
+    // after the foundation extraction the boundary is enforced in
+    // that wrapper before selection, not inside select_platform_asset.)
+    for size_bytes in [0, MAX_APK_DOWNLOAD_BYTES + 1] {
+        let mut manifest = manifest_at("0.0.42", None, Some("https://example.com/arm64.apk"));
+        manifest
+            .platforms
+            .get_mut("android-arm64-v8a")
+            .expect("asset")
+            .size_bytes = size_bytes;
+        manifest.platforms.insert(
+            "android-universal".to_string(),
+            AndroidPlatformAsset {
+                url: "https://example.com/universal.apk".to_string(),
+                sha256: "b".repeat(64),
+                size_bytes: 80_000_000,
+            },
+        );
+        let result = decide_update(manifest.clone(), "0.0.41", "android-arm64-v8a");
+        assert!(result.update_available, "size {size_bytes} must not shadow");
+        assert_eq!(
+            result.abi_matched.as_deref(),
+            Some("android-universal"),
+            "size {size_bytes} must not shadow"
+        );
+        assert_eq!(result.file_size_bytes, Some(80_000_000));
+
+        manifest.platforms.remove("android-universal");
+        let result = decide_update(manifest, "0.0.41", "android-arm64-v8a");
+        assert!(
+            !result.update_available && result.download_url.is_none(),
+            "size {size_bytes} alone is no installable asset"
+        );
+        assert!(result.release_without_asset);
+    }
+    // The cap itself stays installable: the download cap admits a
+    // body of exactly MAX_APK_DOWNLOAD_BYTES.
+    let mut manifest = manifest_at("0.0.42", None, Some("https://example.com/arm64.apk"));
+    manifest
+        .platforms
+        .get_mut("android-arm64-v8a")
+        .expect("asset")
+        .size_bytes = MAX_APK_DOWNLOAD_BYTES;
+    let result = decide_update(manifest, "0.0.41", "android-arm64-v8a");
+    assert!(result.update_available);
+    assert_eq!(result.file_size_bytes, Some(MAX_APK_DOWNLOAD_BYTES));
+}
+
+#[test]
 fn an_unsatisfiable_range_restarts_instead_of_failing_forever() {
     use reqwest::StatusCode;
     // The wedge: `416` for a partial file that is already as long as the
@@ -626,6 +683,25 @@ async fn an_empty_version_snapshot_is_never_pruned_nor_counted() {
         ],
         "only the genuine snapshots are bounded; empty-version names are not owned"
     );
+}
+
+#[tokio::test]
+async fn pruning_logs_and_keeps_an_owned_apk_directory_it_cannot_remove() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let keep = dir.path().join("kasirmu-0.0.44-android-arm64-v8a.apk");
+    let keep_part = dir.path().join("kasirmu-0.0.45-android-arm64-v8a.apk.part");
+    std::fs::write(&keep, b"current").expect("seed current apk");
+    std::fs::create_dir(dir.path().join("kasirmu-0.0.43-android-arm64-v8a.apk"))
+        .expect("seed an apk-shaped directory");
+
+    prune_other_apks(dir.path(), &keep, &keep_part).await;
+
+    assert!(
+        dir.path()
+            .join("kasirmu-0.0.43-android-arm64-v8a.apk")
+            .is_dir()
+    );
+    assert!(keep.is_file());
 }
 
 #[tokio::test]
@@ -1602,9 +1678,11 @@ fn the_install_path_saves_the_markers_in_one_transaction() {
         .iter()
         .filter(|line| line.contains("INSERT INTO settings (key, value"))
         .count();
+    // Two inside save_pre_update_markers, plus the single-row verified-APK
+    // record in record_verified_apk (one row, so no pair to split).
     assert_eq!(
-        raw_writes, 2,
-        "the raw settings INSERTs must exist only inside save_pre_update_markers, not inline in the command"
+        raw_writes, 3,
+        "the raw settings INSERTs must exist only inside save_pre_update_markers and record_verified_apk, not inline in a command"
     );
 }
 
@@ -3055,4 +3133,123 @@ fn a_second_apk_download_cannot_claim_the_slot_until_the_first_releases_it() {
         claim_apk_download().is_some(),
         "releasing the claim must let the next download start"
     );
+}
+
+// ── Launch re-verifies the digest the download proved ───────────────
+// prepare_and_launch_update confined the path to the updates directory
+// but never re-checked the bytes: any non-empty managed-name file --
+// swapped, corrupted, or planted after (or instead of) a verified
+// download -- was snapshotted for, marked as the rollback point and
+// reported ready to install. The download now records the verified
+// name+digest pair and launch refuses anything that does not still
+// match it, before the backup or markers move.
+
+#[test]
+fn record_verified_apk_rejects_an_untrusted_name_or_digest() {
+    let mut conn = rusqlite::Connection::open_in_memory().expect("in-memory db");
+    kasirmu_core::migrations::run(&mut conn).expect("apply migrations");
+
+    for (name, digest) in [
+        ("other-app.apk", "a".repeat(64)),
+        ("kasirmu-0.0.42.apk", "not-a-sha".to_string()),
+    ] {
+        let error = record_verified_apk(&conn, name, &digest)
+            .expect_err("only a managed name and a hexadecimal digest may be recorded");
+        assert!(
+            error
+                .to_string()
+                .contains("Refusing to record an unverified APK"),
+            "got: {error}"
+        );
+        assert!(
+            verified_apk_record(&conn).is_none(),
+            "a rejected record must not leave a launch voucher behind"
+        );
+    }
+}
+
+#[tokio::test]
+async fn launch_refuses_an_apk_whose_bytes_no_longer_match_the_verified_digest() {
+    let root = tempfile::tempdir().expect("temp dir");
+    let updates = root.path().join("updates");
+    std::fs::create_dir_all(&updates).expect("create updates dir");
+    let name = "kasirmu-0.0.42-android-arm64-v8a.apk";
+    let apk = updates.join(name);
+    std::fs::write(&apk, b"verified apk bytes").expect("seed apk");
+    let digest = sha256_file(&apk).await.expect("hash apk");
+
+    let mut conn = rusqlite::Connection::open_in_memory().expect("in-memory db");
+    kasirmu_core::migrations::run(&mut conn).expect("apply migrations");
+
+    // No verified download on record: a managed name alone is not proof.
+    let error = require_verified_apk(&apk, verified_apk_record(&conn))
+        .await
+        .expect_err("an unrecorded apk must not launch");
+    assert!(
+        error.to_string().contains("download it again"),
+        "got: {error}"
+    );
+
+    record_verified_apk(&conn, name, &digest).expect("record verified apk");
+    require_verified_apk(&apk, verified_apk_record(&conn))
+        .await
+        .expect("the verified bytes launch");
+
+    // A managed name whose file disappeared cannot be hashed and must refuse
+    // through the same verification error, before any install work starts.
+    std::fs::remove_file(&apk).expect("remove the vanished apk");
+    let missing_error = require_verified_apk(&apk, verified_apk_record(&conn))
+        .await
+        .expect_err("a vanished verified APK must not launch");
+    assert!(missing_error.to_string().contains("download it again"));
+
+    // Restore the fixture, then test same-name corruption.
+    std::fs::write(&apk, b"verified apk bytes").expect("restore apk");
+    // Same name, different bytes (swap/corruption after verification).
+    std::fs::write(&apk, b"swapped apk bytes!").expect("swap apk");
+    require_verified_apk(&apk, verified_apk_record(&conn))
+        .await
+        .expect_err("swapped bytes must not launch");
+
+    // A record naming a different download does not vouch for this one.
+    std::fs::write(&apk, b"verified apk bytes").expect("restore apk");
+    record_verified_apk(&conn, "kasirmu-0.0.43-android-arm64-v8a.apk", &digest)
+        .expect("record other apk");
+    require_verified_apk(&apk, verified_apk_record(&conn))
+        .await
+        .expect_err("another download's record must not launch this file");
+
+    // A garbled record reads as no record, never as a pass.
+    conn.execute(
+        "UPDATE settings SET value = 'not-a-record' WHERE key = ?1",
+        rusqlite::params![SETTING_VERIFIED_APK],
+    )
+    .expect("garble record");
+    assert!(verified_apk_record(&conn).is_none());
+}
+
+#[test]
+fn every_download_exit_records_and_launch_reverifies() {
+    let src = include_str!("updater.rs");
+    let live: Vec<&str> = src
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect();
+    let records = live
+        .iter()
+        .filter(|line| line.contains("record_verified_apk(&conn"))
+        .count();
+    assert_eq!(
+        records, 3,
+        "all three verified download exits (already-verified, complete part, fresh) must record"
+    );
+    let launch = live
+        .iter()
+        .position(|line| line.contains("require_verified_apk(&path"))
+        .expect("prepare_and_launch_update must re-verify the digest");
+    let backup = live
+        .iter()
+        .position(|line| line.contains("let backup_dir"))
+        .expect("backup dir line must exist");
+    assert!(launch < backup, "re-verification must precede the backup");
 }

@@ -320,6 +320,25 @@ async fn security_events_page_denies_a_free_tier_session() {
 }
 
 #[tokio::test]
+async fn mark_reviewed_command_passes_the_tier_gate_without_panicking() {
+    let app = app_for("premium");
+    let result = mark_audit_reviewed_scoped(
+        "tok".into(),
+        MarkAuditReviewedArgs {
+            reviewed_through_created_at: "2026-07-31T00:00:00.000Z".into(),
+            reviewed_through_id: "audit-none".into(),
+        },
+        app.state(),
+    )
+    .await;
+    if !seeded_row_reaches_a_paid_tier() {
+        assert_refused_by_the_tier_gate(&result, "premium");
+        return;
+    }
+    assert!(result.is_ok(), "result: {:?}", result);
+}
+
+#[tokio::test]
 async fn the_gate_denies_a_free_tier_session_without_panicking() {
     // The tablet passes debug_upgrade: false to the entitlement read, so a
     // Free row really is Free here — even in a debug build. This is the

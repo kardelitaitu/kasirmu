@@ -757,6 +757,120 @@ fn query_cap_counts_engine_rows_not_the_plugins_limit_clause() {
     assert_eq!(parsed.len(), MAX_QUERY_ROWS);
 }
 
+/// Result-BYTE ceiling: the row cap alone does not bound memory, because
+/// one row can carry an arbitrarily wide cell. A single 16 MiB blob (which
+/// base64-expands past 21 MiB in the JSON) must refuse instead of
+/// materialising into the host and then into the 10 MiB Lua VM.
+#[test]
+fn query_result_bytes_single_huge_blob_row_is_refused() {
+    let db = make_db("test");
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER PRIMARY KEY)")
+        .unwrap();
+    db.exec("INSERT INTO plugin_4_test_items VALUES (1)")
+        .unwrap();
+    let err = db
+        .query("SELECT zeroblob(16777216) AS v FROM plugin_4_test_items")
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::PermissionDenied(_)),
+        "over-byte-cap query must be a permission error, got: {err:?}"
+    );
+}
+
+/// The byte ceiling is cumulative across rows, not per-cell: 100 rows of
+/// 120 000 text bytes each are individually modest and far below the row
+/// cap, but together exceed the result budget.
+#[test]
+fn query_result_bytes_cumulative_across_rows_is_refused() {
+    let db = make_db("test");
+    seed_rows(&db, 100);
+    let err = db
+        .query("SELECT hex(zeroblob(60000)) AS v FROM plugin_4_test_items")
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::PermissionDenied(_)),
+        "cumulatively over-byte-cap query must be a permission error, got: {err:?}"
+    );
+}
+
+/// Boundary is inclusive: a result whose encoded JSON is exactly the byte
+/// ceiling succeeds whole; one byte more refuses rather than truncating.
+#[test]
+fn query_result_bytes_at_cap_succeeds_and_one_over_refuses() {
+    const CAP: usize = MAX_QUERY_RESULT_BYTES;
+    assert_eq!(CAP, 8 * 1024 * 1024, "the byte ceiling value is pinned");
+    let db = make_db("test");
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER PRIMARY KEY)")
+        .unwrap();
+    db.exec("INSERT INTO plugin_4_test_items VALUES (1)")
+        .unwrap();
+    // JSON shape [{"v":"..."}] adds 10 bytes around the text.
+    let text_len = CAP - 10;
+    let at_cap = db
+        .query(&format!(
+            "SELECT hex(zeroblob({})) AS v FROM plugin_4_test_items",
+            text_len / 2
+        ))
+        .unwrap();
+    assert_eq!(at_cap.len(), CAP);
+    let err = db
+        .query(&format!(
+            "SELECT hex(zeroblob({})) || 'a' AS v FROM plugin_4_test_items",
+            text_len / 2
+        ))
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::PermissionDenied(_)),
+        "one byte over the cap must be a permission error, got: {err:?}"
+    );
+}
+
+/// Invalid-UTF-8 TEXT expands under lossy conversion (one 0xFF byte becomes
+/// the 3-byte replacement character), so charging raw byte length would
+/// under-count the encoded result roughly threefold. 3 MiB of 0xFF must
+/// refuse even though its raw length is well under the ceiling.
+#[test]
+fn query_result_bytes_invalid_utf8_text_expansion_is_charged() {
+    let db = make_db("test");
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER PRIMARY KEY)")
+        .unwrap();
+    db.exec("INSERT INTO plugin_4_test_items VALUES (1)")
+        .unwrap();
+    let err = db
+        .query(
+            "SELECT CAST(unhex(replace(hex(zeroblob(3145728)), '00', 'ff')) AS TEXT) AS v \
+             FROM plugin_4_test_items",
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::PermissionDenied(_)),
+        "lossy-expanded text over the cap must be a permission error, got: {err:?}"
+    );
+}
+
+/// Expansion is charged, not raw length: a 7 MiB blob is under the ceiling
+/// raw but base64-expands past it, and 2 MiB of control characters are
+/// under it raw but JSON-escape sixfold past it.
+#[test]
+fn query_result_bytes_escape_and_base64_expansion_are_charged() {
+    let db = make_db("test");
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER PRIMARY KEY)")
+        .unwrap();
+    db.exec("INSERT INTO plugin_4_test_items VALUES (1)")
+        .unwrap();
+    for sql in [
+        "SELECT zeroblob(7340032) AS v FROM plugin_4_test_items",
+        "SELECT CAST(unhex(replace(hex(zeroblob(2097152)), '00', '01')) AS TEXT) AS v \
+         FROM plugin_4_test_items",
+    ] {
+        let err = db.query(sql).unwrap_err();
+        assert!(
+            matches!(err, PluginError::PermissionDenied(_)),
+            "expansion over the cap must be a permission error for {sql}, got: {err:?}"
+        );
+    }
+}
+
 /// The names half of O-M48 changes HOW the row maps are built, so this pins
 /// that the OUTPUT is unchanged: every row carries every column exactly once,
 /// with its name spelled as SQLite reports it, and the original `SELECT *`,
@@ -1672,4 +1786,175 @@ fn plugin_db_namespaces_are_disjoint_for_hyphen_extended_ids() {
             assert!(result.contains('1'), "own table must answer: {result}");
         }
     }
+}
+
+/// SQLite identifiers may START with a non-ASCII letter (`évil` is a
+/// legal bare table name), but every extraction pattern anchored on
+/// `[A-Za-z_]` and the lexical scans' ASCII `is_ident_start`, so a
+/// non-ASCII-start table extracted ZERO references and the prefix
+/// loop had nothing to refuse: full CRUD on a table outside the
+/// plugin namespace, including dropping another plugin's such table.
+/// Every door that names a table must refuse it, while legitimate
+/// non-ASCII shapes — literal text, a CTE name, a prefixed table
+/// with a non-ASCII suffix — stay allowed.
+#[test]
+fn validate_sql_refuses_non_ascii_start_table_names() {
+    for sql in [
+        "CREATE TABLE évil (id INTEGER)",
+        "INSERT INTO évil VALUES (1)",
+        "REPLACE INTO évil VALUES (1)",
+        "SELECT * FROM évil",
+        "SELECT * FROM plugin_4_test_items JOIN évil ON 1 = 1",
+        "SELECT * FROM plugin_4_test_items, évil",
+        "UPDATE évil SET id = 1",
+        "DELETE FROM évil",
+        "DROP TABLE évil",
+        "CREATE TABLE plugin_4_test_items (id INTEGER REFERENCES évil(id))",
+    ] {
+        let err = validate_sql(sql, "plugin_4_test_").unwrap_err();
+        assert!(
+            matches!(err, PluginError::PermissionDenied(_)),
+            "non-ASCII-start table must refuse as permission-denied: {sql} -> {err:?}"
+        );
+    }
+
+    // End to end: the table is never created, so no later door can
+    // reach it either.
+    let db = make_db("test");
+    let err = db.execute("CREATE TABLE évil (id INTEGER)").unwrap_err();
+    assert!(matches!(err, PluginError::PermissionDenied(_)), "{err:?}");
+    let err = db.query("SELECT * FROM évil").unwrap_err();
+    assert!(matches!(err, PluginError::PermissionDenied(_)), "{err:?}");
+
+    // Legitimate non-ASCII shapes stay allowed.
+    for sql in [
+        "INSERT INTO plugin_4_test_items VALUES ('café')",
+        "SELECT * FROM plugin_4_test_café",
+        "WITH é AS (SELECT * FROM plugin_4_test_items) SELECT * FROM é",
+        "SELECT 1 AS é FROM plugin_4_test_items",
+    ] {
+        validate_sql(sql, "plugin_4_test_").unwrap_or_else(|e| {
+            panic!("legitimate non-ASCII shape must stay allowed: {sql} -> {e}")
+        });
+    }
+
+    // A non-ASCII word before UPDATE must not panic the validator
+    // (the previous-word slice assumed a one-byte separator).
+    validate_sql("é UPDATE plugin_4_test_items SET id = 1", "plugin_4_test_").unwrap();
+}
+
+/// Write-side twin of the query result-byte ceiling: a single statement
+/// could store a value far past every plugin budget (`zeroblob(1e9)` is
+/// a 17-byte statement), filling the merchant disk from inside a hook,
+/// and a stored cell that wide could never be read back through the
+/// byte-capped query door anyway. Values are therefore capped at the
+/// same 8 MiB the query door charges, refused as permission-denied with
+/// nothing stored; exactly at the cap still stores.
+#[test]
+fn write_value_over_cap_is_refused_and_nothing_is_stored() {
+    let db = make_db("test");
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER PRIMARY KEY, v BLOB)")
+        .unwrap();
+    let err = db
+        .exec("INSERT INTO plugin_4_test_items VALUES (1, zeroblob(8388609))")
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::PermissionDenied(_)),
+        "over-cap value write must be a permission error, got: {err:?}"
+    );
+    let count = db
+        .query("SELECT count(*) AS n FROM plugin_4_test_items")
+        .unwrap();
+    assert_eq!(count, r#"[{"n":0}]"#, "the refused write stored nothing");
+
+    // The execute() door is the same boundary, not a wider one.
+    let err = db
+        .execute("INSERT INTO plugin_4_test_items VALUES (2, zeroblob(8388609))")
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::PermissionDenied(_)),
+        "over-cap value via execute must refuse identically, got: {err:?}"
+    );
+
+    // A value just under the cap stores whole and reads back its true
+    // length. (The engine limit bounds the whole ROW, record header
+    // included, so an exactly-cap blob beside an id is already over;
+    // a bare exactly-cap value still materialises, pinned below.)
+    db.exec("INSERT INTO plugin_4_test_items VALUES (3, zeroblob(8387584))")
+        .unwrap();
+    let len = db
+        .query("SELECT length(v) AS n FROM plugin_4_test_items WHERE id = 3")
+        .unwrap();
+    assert_eq!(len, r#"[{"n":8387584}]"#);
+    let bare = db
+        .query("SELECT length(zeroblob(8388608)) AS n FROM plugin_4_test_items WHERE id = 3")
+        .unwrap();
+    assert_eq!(bare, r#"[{"n":8388608}]"#);
+}
+
+/// The row/byte ceilings only fire while rows are READ, so a statement
+/// that never yields a row — an aggregate over an unbounded recursive
+/// CTE, or a recursive INSERT filling the table — ran forever holding
+/// the connection lock (and, for the INSERT, the merchant disk). Every
+/// statement door therefore carries a VM-operation budget: over-budget
+/// work aborts as permission-denied, an aborted INSERT stores nothing,
+/// and the connection answers the next statement normally.
+#[test]
+fn statement_over_vm_budget_aborts_and_connection_recovers() {
+    let db = make_db("test");
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER PRIMARY KEY)")
+        .unwrap();
+
+    // Aggregate query: no row is produced until the recursion ends, so
+    // the row ceiling can never fire.
+    let err = db
+        .query(
+            "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt \
+             WHERE x < 2000000) SELECT count(*) AS n FROM cnt",
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::PermissionDenied(_)),
+        "over-budget aggregate must be a permission error, got: {err:?}"
+    );
+
+    // Recursive INSERT through exec: aborted atomically, nothing stored.
+    let err = db
+        .exec(
+            "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt \
+             WHERE x < 2000000) INSERT INTO plugin_4_test_items SELECT x FROM cnt",
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::PermissionDenied(_)),
+        "over-budget insert must be a permission error, got: {err:?}"
+    );
+    let count = db
+        .query("SELECT count(*) AS n FROM plugin_4_test_items")
+        .unwrap();
+    assert_eq!(count, r#"[{"n":0}]"#, "the aborted insert stored nothing");
+
+    // The execute() door carries the same budget.
+    let err = db
+        .execute(
+            "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt \
+             WHERE x < 2000000) INSERT INTO plugin_4_test_items SELECT x FROM cnt",
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::PermissionDenied(_)),
+        "over-budget execute must refuse identically, got: {err:?}"
+    );
+
+    // Under-budget recursion still answers, and the connection is not
+    // left interrupted or locked by the aborts above.
+    let ok = db
+        .query(
+            "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt \
+             WHERE x < 100000) SELECT count(*) AS n FROM cnt",
+        )
+        .unwrap();
+    assert_eq!(ok, r#"[{"n":100000}]"#);
+    db.exec("INSERT INTO plugin_4_test_items VALUES (1)")
+        .unwrap();
 }

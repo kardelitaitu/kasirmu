@@ -1406,6 +1406,45 @@ async fn pin_impersonate_fail_closed_doors() {
     );
 }
 
+#[tokio::test]
+async fn auth_command_reads_and_session_lifecycle_cover_the_tablet_shims() {
+    let app = login_app(None);
+    let users = has_users(app.state()).await.expect("has users");
+    assert!(users.has_users, "the seeded owner account is visible");
+
+    let state = app.state::<AppState>();
+    state.session_store.write().unwrap().insert(
+        "tok-auth".into(),
+        SessionContext::new(
+            "user-owner".into(),
+            "role-owner".into(),
+            "tablet-1".into(),
+            "default".into(),
+            "instance-1".into(),
+            "pos".into(),
+            None,
+            0,
+        ),
+    );
+
+    assert!(
+        verify_pin(app.state(), "tok-auth".into(), "1234".into())
+            .await
+            .expect("verify owner PIN")
+    );
+    assert!(
+        !verify_pin(app.state(), "tok-auth".into(), "0000".into())
+            .await
+            .expect("verify wrong PIN")
+    );
+    destroy_session(app.state(), "tok-auth".into())
+        .await
+        .expect("destroy session");
+    destroy_session(app.state(), "tok-auth".into())
+        .await
+        .expect("destroy is idempotent for an already-removed session");
+}
+
 // ── Own-session remainder audit (2026-12-29): destroy / keepalive / switch ──
 //
 // All three doors are keyed only by the caller's own token (switch adds the
@@ -1523,4 +1562,11 @@ async fn destroy_and_keepalive_touch_only_the_named_session() {
     let store = state.session_store.read().unwrap();
     assert!(!store.contains_key("tok-a"), "named session destroyed");
     assert!(store.contains_key("tok-b"), "peer session survives destroy");
+}
+
+#[tokio::test]
+async fn refresh_picker_ticket_wrapper_rejects_an_unknown_session() {
+    let app = login_app(None);
+    let result = refresh_picker_ticket("ghost-picker-token".into(), app.state()).await;
+    assert!(matches!(result, Err(AppError::InvalidSession)));
 }

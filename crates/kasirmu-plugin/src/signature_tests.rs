@@ -64,7 +64,7 @@ fn digest_ignores_permission_order_and_duplicates() {
 }
 
 #[test]
-fn digest_ignores_script_order_but_not_script_bytes() {
+fn digest_covers_script_execution_order_and_script_bytes() {
     let a = plugin_digest(
         "p",
         "1.0.0",
@@ -77,7 +77,13 @@ fn digest_ignores_script_order_but_not_script_bytes() {
         &[],
         &scripts(&[("b.lua", "y"), ("a.lua", "x")]),
     );
-    assert_eq!(a, b, "path order must not matter");
+    // Scripts execute in declaration order into one shared environment
+    // (manager `load_one_plugin`), so a later script can redefine a
+    // global or legacy hook an earlier one set. Reordering the
+    // manifest therefore changes behaviour -- which discount /
+    // validate_order wins -- and must change the digest, or a signed
+    // plugin could be reordered on disk and still verify.
+    assert_ne!(a, b, "script execution order MUST change the digest");
 
     let c = plugin_digest(
         "p",

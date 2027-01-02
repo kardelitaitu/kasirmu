@@ -250,9 +250,13 @@ pub fn stamp_attempt_split_keys(attempt_id: Option<&str>, splits: &mut [PaymentS
 /// whole settlement transaction back at the payment INSERT, and a
 /// blank gateway reference/response is no corroboration -- counting
 /// one records an uncorroborated electronic tender `confirmed`. A
-/// non-blank explicit state is preserved verbatim, including one the
+/// non-blank explicit state keeps its meaning, including one the
 /// CHECK will refuse: re-deriving it could launder a `failed` tender
-/// into `settled`.
+/// into `settled`. Its spelling is canonicalized like the method's
+/// (trimmed, lowercased), because the CHECK admits only the bare
+/// ADR-64 vocabulary -- a wire `" Settled "` preserved verbatim
+/// rolled the whole settlement back at the payment INSERT, the
+/// blank-status failure one padding step later.
 pub fn stamp_tender_states(splits: &mut [PaymentSplitArg]) {
     for split in splits.iter_mut() {
         // The method name is canonicalized with the state: every
@@ -275,6 +279,20 @@ pub fn stamp_tender_states(splits: &mut [PaymentSplitArg]) {
             if field.as_deref().is_some_and(|v| v.trim().is_empty()) {
                 *field = None;
             }
+        }
+        if let Some(status) = &mut split.gateway_status {
+            *status = status.trim().to_ascii_lowercase();
+        }
+        // The reference is trimmed for the same verbatim-match
+        // reason, without the lowercasing: it is an identity, not
+        // vocabulary. For a credit tender it carries the customer
+        // name and the credit-ceiling check sums outstanding debt
+        // by exact reference equality, so a padded name
+        // matched no stored row and bypassed the ceiling; the
+        // gift-card number rides the same field and is trimmed at
+        // redemption, so the stored row carries that spelling.
+        if let Some(reference) = &mut split.gateway_reference {
+            *reference = reference.trim().to_owned();
         }
         if split.gateway_status.is_none() {
             split.gateway_status = Some(split.effective_gateway_status());
@@ -395,9 +413,23 @@ pub fn shortfall_line_unit_price(
 /// # Errors
 ///
 /// Returns [`PosHelperError::Core`] when a catalog read fails, and
-/// [`PosHelperError::Invalid`] when the stored price is over the
-/// money ceiling.
+/// [`PosHelperError::Invalid`] when the SKU is blank or
+/// control-bearing or the stored price is over the money ceiling.
 pub fn catalog_unit_price(store: &Store<'_>, sku: &str) -> Result<Option<Money>, PosHelperError> {
+    // Resolve the identity the cart line will carry, not the raw
+    // wire spelling: the shortfall reconstruction passes the
+    // caller's SKU string here to decide the override privilege,
+    // then builds the line through `Sku::new`, which trims. Looking
+    // the padded spelling up verbatim missed the catalog, read as
+    // free-text exempt from that privilege, and still sold the
+    // catalog item under its canonical SKU at the caller's price.
+    // A blank or control-bearing SKU names no line (`Sku::new`
+    // panics on it), so it refuses here instead of reading as
+    // free-text.
+    let sku = Sku::try_new(sku).ok_or_else(|| {
+        PosHelperError::Invalid("sku must not be empty or contain control characters".into())
+    })?;
+    let sku = sku.as_str();
     let price = if let Some(variant) = store.get_product_variant(sku)? {
         if let Some(price) = variant.price {
             Some(price)
@@ -406,9 +438,20 @@ pub fn catalog_unit_price(store: &Store<'_>, sku: &str) -> Result<Option<Money>,
             // (a NULL variant price means "use parent price").
             // Looking the variant SKU up as a product found nothing, so the
             // line read as free-text and any price passed without the
-            // override privilege.
+            // override privilege. The stored `parent_sku` resolves
+            // through the same trimmed identity as the wire SKU
+            // above: a padded stored spelling (restored/imported
+            // row) missed the exact-match parent lookup and read
+            // as free-text the same way, and a blank or
+            // control-bearing one names no product, so it refuses
+            // here instead of exempting the line.
+            let parent_sku = Sku::try_new(variant.parent_sku.as_str()).ok_or_else(|| {
+                PosHelperError::Invalid(
+                    "variant parent_sku must not be empty or contain control characters".into(),
+                )
+            })?;
             store
-                .get_product(&variant.parent_sku)?
+                .get_product(parent_sku.as_str())?
                 .map(|product| product.product.price)
         }
     } else {

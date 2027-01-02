@@ -1461,6 +1461,192 @@ fn origin_lww_set_stamps_the_trimmed_terminal_id_the_getter_reads() {
     );
 }
 
+/// Twin of the settings-mirror stamp fix (86e0e2387), on the
+/// production funnel itself: `set` resolved the origin identity in
+/// SQL with an ASCII-charset TRIM and no typeof guard, while the
+/// canonical reader (`get_sync_terminal_id`) trims Unicode
+/// whitespace and can only read TEXT. An identity padded with em
+/// spaces — plantable verbatim through `set_sync_terminal_id`,
+/// which does not trim on write — reads as `term-a` yet stamped
+/// the padded pseudo-terminal, so the equal-instant LWW tie-break
+/// compared a different identity than this install mints
+/// credentials with. A non-text stored identity (INTEGER, BLOB) or
+/// TEXT-typed invalid UTF-8 names no terminal the reader can read,
+/// yet stamped its corrupt spelling/bytes. The stamp must be the
+/// identity the reader reads, or unpaired when no reader can read
+/// one.
+#[test]
+fn origin_lww_set_stamps_the_identity_the_canonical_reader_reads() {
+    let conn = fresh_stamped();
+    seed_stamped(
+        &conn,
+        keys::SYNC_TERMINAL_ID,
+        "\u{2003}term-a\u{2003}",
+        None,
+        None,
+    );
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap().as_deref(),
+        Some("term-a"),
+        "premise broken: the identity reader must read term-a"
+    );
+    Settings::set(&conn, keys::STORE_NAME, "Unicode padded").unwrap();
+    assert_eq!(
+        Settings::origin_stamp(&conn, keys::STORE_NAME)
+            .unwrap()
+            .unwrap()
+            .1,
+        "term-a",
+        "Unicode-whitespace padding must not reach the origin stamp"
+    );
+
+    // Unicode-whitespace-only reads as unpaired: empty id.
+    conn.execute(
+        "UPDATE settings SET value = ?1 WHERE key = ?2",
+        rusqlite::params!["\u{2003}\u{00a0}", keys::SYNC_TERMINAL_ID],
+    )
+    .unwrap();
+    assert_eq!(Settings::get_sync_terminal_id(&conn).unwrap(), None);
+    Settings::set(&conn, "store.city", "Kediri").unwrap();
+    assert_eq!(
+        Settings::origin_stamp(&conn, "store.city")
+            .unwrap()
+            .unwrap()
+            .1,
+        "",
+        "a Unicode-whitespace-only identity stamps as unpaired"
+    );
+
+    // An INTEGER spelling never reaches storage as one: the TEXT
+    // column affinity converts it, so the reader reads "12345" and
+    // the stamp must agree rather than refuse a readable identity.
+    conn.execute(
+        "UPDATE settings SET value = 12345 WHERE key = ?1",
+        rusqlite::params![keys::SYNC_TERMINAL_ID],
+    )
+    .unwrap();
+    assert_eq!(
+        Settings::get_sync_terminal_id(&conn).unwrap().as_deref(),
+        Some("12345")
+    );
+    Settings::set(&conn, "store.probe.integer", "probe").unwrap();
+    assert_eq!(
+        Settings::origin_stamp(&conn, "store.probe.integer")
+            .unwrap()
+            .unwrap()
+            .1,
+        "12345"
+    );
+
+    // Identities no reader can read stamp unpaired, never corrupt
+    // bytes: TEXT-typed invalid UTF-8 and BLOB spellings.
+    for (label, sql) in [
+        ("invalid-utf8-text", "CAST(x'00ff' AS TEXT)"),
+        ("blob", "x'00ff'"),
+        // Valid UTF-8 in a BLOB is still unreadable as TEXT: the
+        // typeof guard, not the UTF-8 check, refuses this one.
+        ("valid-utf8-blob", "CAST('term-b' AS BLOB)"),
+    ] {
+        conn.execute(
+            &format!("UPDATE settings SET value = {sql} WHERE key = ?1"),
+            rusqlite::params![keys::SYNC_TERMINAL_ID],
+        )
+        .unwrap();
+        let key = format!("store.probe.{label}");
+        Settings::set(&conn, &key, "probe").unwrap();
+        let (terminal, terminal_type): (Option<String>, String) = conn
+            .query_row(
+                "SELECT origin_terminal_id, typeof(origin_terminal_id) \
+                 FROM settings WHERE key = ?1",
+                rusqlite::params![key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            terminal.as_deref(),
+            Some(""),
+            "{label} identity must stamp as unpaired, not its corrupt bytes"
+        );
+        assert_eq!(terminal_type, "text", "{label} stamp stays TEXT");
+    }
+}
+
+/// Twin of the settings-mirror oversized-identity fix (19221cb3a),
+/// on the production funnel itself: a stored `sync_terminal_id`
+/// longer than any value the canonical typed/bounds gate admits
+/// (64 KiB for an ordinary key) is corrupt seeded data no canonical
+/// write door could have stored, yet `set` copied it verbatim into
+/// the origin stamp of every row it wrote -- amplifying the table
+/// by the identity's size on each typed-setter write and letting
+/// the LWW tie-break compare a pseudo-terminal no credential was
+/// minted for. An identity the canonical gate refuses names no
+/// terminal for stamping: the stamp is the empty unpaired id. An
+/// identity exactly at the gate's cap still stamps, so the bound
+/// is the gate's own, not a second invented one.
+#[test]
+fn origin_lww_set_stamps_unpaired_when_stored_terminal_identity_is_oversized() {
+    let conn = fresh_stamped();
+    let oversized = "t".repeat(64 * 1024 + 1);
+    seed_stamped(&conn, keys::SYNC_TERMINAL_ID, &oversized, None, None);
+    // Premise: the canonical gate refuses this identity as a value.
+    assert!(
+        Settings::validated_value(keys::SYNC_TERMINAL_ID, &oversized, "term-a").is_err(),
+        "premise broken: the gate must refuse an over-cap identity value"
+    );
+
+    Settings::set(&conn, keys::STORE_NAME, "Toko").unwrap();
+    let (created_at, terminal_id) = Settings::origin_stamp(&conn, keys::STORE_NAME)
+        .unwrap()
+        .expect("a local set on the migrated shape must stamp the row");
+    assert!(
+        terminal_id.is_empty(),
+        "an oversized identity stamps as unpaired, not {} copied bytes",
+        terminal_id.len()
+    );
+    assert_eq!(created_at.len(), 24, "the write instant still stamps");
+    assert_eq!(
+        Settings::get(&conn, keys::STORE_NAME).unwrap().as_deref(),
+        Some("Toko")
+    );
+
+    // Overwrite arm: restamping must not plant the oversized bytes
+    // over a row that carried a real writer's origin.
+    conn.execute(
+        "UPDATE settings SET origin_terminal_id = 'term-old' WHERE key = ?1",
+        rusqlite::params![keys::STORE_NAME],
+    )
+    .unwrap();
+    Settings::set(&conn, keys::STORE_NAME, "Toko Baru").unwrap();
+    let terminal_id = Settings::origin_stamp(&conn, keys::STORE_NAME)
+        .unwrap()
+        .unwrap()
+        .1;
+    assert!(
+        terminal_id.is_empty(),
+        "overwrite restamps unpaired, never the oversized identity ({} bytes)",
+        terminal_id.len()
+    );
+
+    // Counter-pin: an identity exactly at the gate's value cap is a
+    // value a canonical door admits, and it still stamps verbatim.
+    let at_cap = "t".repeat(64 * 1024);
+    conn.execute(
+        "UPDATE settings SET value = ?1 WHERE key = ?2",
+        rusqlite::params![at_cap, keys::SYNC_TERMINAL_ID],
+    )
+    .unwrap();
+    Settings::set(&conn, "store.city", "Kediri").unwrap();
+    let terminal_id = Settings::origin_stamp(&conn, "store.city")
+        .unwrap()
+        .unwrap()
+        .1;
+    assert!(
+        terminal_id == at_cap,
+        "an at-cap identity still stamps verbatim ({} bytes)",
+        terminal_id.len()
+    );
+}
+
 /// `origin_stamp` answers only for a complete stamp: absent key,
 /// pre-stamp row, and either half NULL are all `None`, while an
 /// empty-string terminal (the unpaired stamp) is a real stamp and

@@ -127,6 +127,144 @@ fn configure_without_managed_state_fails_loudly_at_boot() {
     let _ = configure(&mut app);
 }
 
+#[tokio::test]
+async fn a_configured_server_loads_the_static_identity_only_when_dialling() {
+    let db = std::sync::Arc::new(tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db()));
+    {
+        let conn = db.lock().await;
+        kasirmu_core::Settings::set(&conn, "lan_client.server_addr", "127.0.0.1:9180")
+            .expect("store a dialable address");
+    }
+    let terminal_id = std::sync::Arc::new(tokio::sync::Mutex::new(Some(" tablet-1 ".into())));
+    let (mut psk_logged, mut config_logged, mut malformed_logged, mut identity_logged) =
+        (false, false, false, false);
+
+    let config = read_lan_config(
+        &db,
+        &terminal_id,
+        &mut psk_logged,
+        &mut config_logged,
+        &mut malformed_logged,
+        &mut identity_logged,
+    )
+    .await
+    .expect("dialable stored server yields a LAN config");
+
+    assert_eq!(config.server_addr, "127.0.0.1:9180");
+    assert_eq!(config.device_id.as_deref(), Some("tablet-1"));
+    assert!(
+        config.psk.is_none(),
+        "unset PSK remains an unauthenticated LAN"
+    );
+    assert!(config.noise_static_secret_hex.is_some());
+    assert!(!config_logged && !malformed_logged && !psk_logged && !identity_logged);
+}
+
+#[tokio::test]
+async fn malformed_server_address_is_skipped_and_logged_once() {
+    let db = std::sync::Arc::new(tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db()));
+    {
+        let conn = db.lock().await;
+        kasirmu_core::Settings::set(&conn, "lan_client.server_addr", "not-a-host-port")
+            .expect("store malformed address");
+    }
+    let terminal_id = std::sync::Arc::new(tokio::sync::Mutex::new(Some("tablet-1".to_string())));
+    let (mut psk_logged, mut config_logged, mut malformed_logged, mut identity_logged) =
+        (false, false, false, false);
+
+    let first = read_lan_config(
+        &db,
+        &terminal_id,
+        &mut psk_logged,
+        &mut config_logged,
+        &mut malformed_logged,
+        &mut identity_logged,
+    )
+    .await;
+    assert!(
+        first.is_none(),
+        "a malformed address must not produce a dial config"
+    );
+    assert!(
+        malformed_logged,
+        "the malformed address must be logged once"
+    );
+
+    let second = read_lan_config(
+        &db,
+        &terminal_id,
+        &mut psk_logged,
+        &mut config_logged,
+        &mut malformed_logged,
+        &mut identity_logged,
+    )
+    .await;
+    assert!(second.is_none());
+}
+
+#[tokio::test]
+async fn unreadable_lan_psk_refuses_dial_and_logs_once() {
+    let db = std::sync::Arc::new(tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db()));
+    {
+        let conn = db.lock().await;
+        kasirmu_core::Settings::set(&conn, "lan_client.server_addr", "127.0.0.1:9180")
+            .expect("store a dialable address");
+        let foreign_ciphertext = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        kasirmu_core::Settings::set(&conn, "lan_server.psk", foreign_ciphertext)
+            .expect("store an unreadable PSK");
+    }
+    let terminal_id = std::sync::Arc::new(tokio::sync::Mutex::new(Some("tablet-1".to_string())));
+    let (mut psk_logged, mut config_logged, mut malformed_logged, mut identity_logged) =
+        (false, false, false, false);
+    let first = read_lan_config(
+        &db,
+        &terminal_id,
+        &mut psk_logged,
+        &mut config_logged,
+        &mut malformed_logged,
+        &mut identity_logged,
+    )
+    .await;
+    assert!(
+        first.is_none(),
+        "an unreadable PSK must never downgrade to cleartext"
+    );
+    assert!(psk_logged, "the first unreadable PSK pass must log");
+    let second = read_lan_config(
+        &db,
+        &terminal_id,
+        &mut psk_logged,
+        &mut config_logged,
+        &mut malformed_logged,
+        &mut identity_logged,
+    )
+    .await;
+    assert!(second.is_none());
+    assert!(psk_logged, "the unreadable streak remains recorded");
+}
+
+#[test]
+fn configure_with_managed_state_starts_the_lan_daemons() {
+    let state = AppState::for_test();
+    let mut app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("build a mock runtime app");
+    configure(&mut app).expect("configured LAN daemons");
+}
+
+#[test]
+fn configure_with_a_migrated_state_starts_the_lan_daemons() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    let state = AppState::for_test_with_conn(conn);
+    let mut app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("build a mock runtime app");
+    configure(&mut app).expect("configured LAN daemons");
+    std::thread::sleep(std::time::Duration::from_millis(25));
+}
+
 /// Lock order: terminal id before db, never db held while waiting
 /// for the terminal id. The bridge feature toggle
 /// (`kasirmu_bridge::features::set_feature`, reachable from this

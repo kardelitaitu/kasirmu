@@ -215,6 +215,21 @@ fn one_shot_server(
     (format!("http://127.0.0.1:{port}"), handle)
 }
 
+/// The consent URL the producer mints for one attempt
+/// (oauthAuthorizeURL in apps/license-server/web_oauth_google.go):
+/// Google's endpoint, this attempt's state and S256 challenge,
+/// identity-only scope, explicit account choice.
+#[cfg(feature = "sync-http")]
+fn producer_consent_url(state: &str, verifier: &str) -> String {
+    format!(
+        "https://accounts.google.com/o/oauth2/v2/auth?client_id=client-1\
+         &redirect_uri=https%3A%2F%2Flicense.example%2Fapi%2Fv1%2Fdesktop%2Flink%2Fgoogle%2Fcallback\
+         &response_type=code&scope=openid+email+profile&state={state}\
+         &code_challenge={}&code_challenge_method=S256&prompt=select_account",
+        pkce_challenge(verifier)
+    )
+}
+
 #[test]
 fn pkce_challenge_matches_rfc7636_appendix_b() {
     // The RFC's own worked example. If this drifts, Google rejects every exchange with
@@ -272,9 +287,10 @@ fn pkce_debug_never_prints_the_verifier() {
 #[cfg(feature = "sync-http")]
 #[tokio::test]
 async fn start_desktop_link_posts_the_verifier_and_returns_the_consent_url() {
+    let consent_url = producer_consent_url("s-1", "verifier-1");
     let (origin, server) = one_shot_server(
         "HTTP/1.1 200 OK",
-        r#"{"authorizeUrl":"https://accounts.google.com/o/oauth2/v2/auth?state=s-1"}"#.to_string(),
+        serde_json::json!({ "authorizeUrl": consent_url }).to_string(),
     );
     let url = start_desktop_link(
         &origin,
@@ -289,10 +305,7 @@ async fn start_desktop_link_posts_the_verifier_and_returns_the_consent_url() {
     let request = server.join().expect("server thread");
     let lower = request.to_ascii_lowercase();
 
-    assert_eq!(
-        url,
-        "https://accounts.google.com/o/oauth2/v2/auth?state=s-1"
-    );
+    assert_eq!(url, consent_url);
     assert!(
         request.starts_with(&format!("POST {LINK_START_PATH} ")),
         "unexpected request line: {request}"
@@ -313,6 +326,128 @@ async fn start_desktop_link_posts_the_verifier_and_returns_the_consent_url() {
         request.contains(r#""redirect_uri":"http://127.0.0.1:49152""#),
         "the loopback target must be sent verbatim: {request}"
     );
+}
+
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn a_consent_url_that_is_not_googles_is_refused() {
+    // The producer mints exactly one shape: Google's consent endpoint
+    // (apps/license-server/web_oauth_google.go googleAuthEndpoint).
+    // The desktop opener accepts any public https host, so a success
+    // body naming a foreign host -- plain, userinfo-confused, a
+    // lookalike subdomain, fragment-smuggled, downgraded to http, or
+    // on a non-default port -- would open a credential-harvesting
+    // page in a flow the app itself started. Refuse every one here,
+    // without echoing the supplied URL into the error.
+    for authorize_url in [
+        "https://evil.example/o/oauth2/v2/auth?state=s-1",
+        "https://accounts.google.com@evil.example/o/oauth2/v2/auth?state=s-1",
+        "https://accounts.google.com.evil.example/o/oauth2/v2/auth?state=s-1",
+        "https://evil.example#@accounts.google.com/o/oauth2/v2/auth?state=s-1",
+        "http://accounts.google.com/o/oauth2/v2/auth?state=s-1",
+        "https://accounts.google.com:8443/o/oauth2/v2/auth?state=s-1",
+        " https://accounts.google.com/o/oauth2/v2/auth?state=s-1",
+        "   ",
+    ] {
+        let body = serde_json::json!({ "authorizeUrl": authorize_url }).to_string();
+        let (origin, server) = one_shot_server("HTTP/1.1 200 OK", body);
+        match start_desktop_link(
+            &origin,
+            "key-abc",
+            "mach-1",
+            "s-1",
+            "verifier-1",
+            "http://127.0.0.1:49152",
+        )
+        .await
+        {
+            Err(LicenseError::Internal(message)) => {
+                assert!(
+                    message.contains("consent URL"),
+                    "{authorize_url:?} refused for the wrong reason: {message}"
+                );
+                assert!(
+                    !message.contains("evil.example"),
+                    "the refused URL must not be echoed: {message}"
+                );
+            }
+            other => panic!("{authorize_url:?} must be refused, got {other:?}"),
+        }
+        server.join().expect("server thread");
+    }
+}
+
+#[cfg(feature = "sync-http")]
+#[tokio::test]
+async fn a_consent_url_for_another_attempt_is_refused() {
+    // Host alone does not bind the consent to THIS attempt. The
+    // producer mints exactly one parameter set
+    // (oauthAuthorizeURL in apps/license-server/web_oauth_google.go,
+    // called with this attempt's state and the S256 of its
+    // verifier): a genuine Google URL carrying another flow's
+    // state/challenge would bind the merchant's consent to that
+    // flow's pending record -- another tenant/machine -- and a
+    // widened scope or access_type would ask Google for more than
+    // identity. Every deviation refuses, without echoing the URL.
+    let challenge = pkce_challenge("verifier-1");
+    let good = producer_consent_url("s-1", "verifier-1");
+    for authorize_url in [
+        good.replace("state=s-1", "state=attacker-state"),
+        good.replace(&challenge, "attacker-challenge"),
+        good.replace(&format!("&code_challenge={challenge}"), ""),
+        format!("{good}&state=attacker-state"),
+        good.replace(
+            "scope=openid+email+profile",
+            "scope=openid+https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.readonly",
+        ),
+        format!("{good}&access_type=offline"),
+        good.replace("code_challenge_method=S256", "code_challenge_method=plain"),
+        good.replace("response_type=code", "response_type=token"),
+        good.replace("&prompt=select_account", ""),
+    ] {
+        let body = serde_json::json!({ "authorizeUrl": authorize_url }).to_string();
+        let (origin, server) = one_shot_server("HTTP/1.1 200 OK", body);
+        match start_desktop_link(
+            &origin,
+            "key-abc",
+            "mach-1",
+            "s-1",
+            "verifier-1",
+            "http://127.0.0.1:49152",
+        )
+        .await
+        {
+            Err(LicenseError::Internal(message)) => {
+                assert!(
+                    message.contains("consent URL"),
+                    "{authorize_url:?} refused for the wrong reason: {message}"
+                );
+                assert!(
+                    !message.contains("attacker"),
+                    "the refused URL must not be echoed: {message}"
+                );
+            }
+            other => panic!("{authorize_url:?} must be refused, got {other:?}"),
+        }
+        server.join().expect("server thread");
+    }
+
+    // The producer's own shape, bound to this attempt, is accepted
+    // verbatim.
+    let body = serde_json::json!({ "authorizeUrl": good }).to_string();
+    let (origin, server) = one_shot_server("HTTP/1.1 200 OK", body);
+    let url = start_desktop_link(
+        &origin,
+        "key-abc",
+        "mach-1",
+        "s-1",
+        "verifier-1",
+        "http://127.0.0.1:49152",
+    )
+    .await
+    .expect("the producer shape must be accepted");
+    server.join().expect("server thread");
+    assert_eq!(url, good);
 }
 
 #[cfg(feature = "sync-http")]
@@ -636,9 +771,10 @@ async fn an_unactivated_device_starts_and_finishes_a_link_without_a_key() {
     // A device that has not been activated yet has no key, and the server must be told
     // that explicitly: the flag is what lets it answer "link me first" instead of
     // reading an empty bearer as a broken tenant. Both calls carry it.
+    let consent_url = producer_consent_url("state-1", "verifier-1");
     let (origin, server) = one_shot_server(
         "HTTP/1.1 200 OK",
-        r#"{"authorizeUrl":"https://accounts.example/consent"}"#.to_string(),
+        serde_json::json!({ "authorizeUrl": consent_url }).to_string(),
     );
     let url = start_desktop_link(
         &origin,
@@ -652,7 +788,7 @@ async fn an_unactivated_device_starts_and_finishes_a_link_without_a_key() {
     .expect("start the link");
     let request = server.join().expect("server thread");
 
-    assert_eq!(url, "https://accounts.example/consent");
+    assert_eq!(url, consent_url);
     assert!(request.contains(r#""pre_activation":true"#), "{request}");
     assert!(
         !request.to_ascii_lowercase().contains("authorization:"),

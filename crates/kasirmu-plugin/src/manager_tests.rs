@@ -1843,8 +1843,10 @@ fn load_or_degraded_missing_dir_is_healthy_no_plugins() {
 #[test]
 fn poisoned_manager_locks_degrade_without_panicking_the_till() {
     // A panic while holding a manager lock must not cascade: the
-    // discount snapshot reads empty (preview shows no plugin
-    // discount rather than crashing), while hook and bridge
+    // queued discount survives poisoning (snapshot and drain read
+    // the real queue, so preview and checkout still price the
+    // discount the plugin queued instead of silently dropping it),
+    // while hook and bridge
     // dispatch both fail loudly naming the poisoned lock. Hook
     // dispatch must not no-op: sale.before_complete hooks queue
     // discounts, so silently skipping every hook would price the
@@ -1870,9 +1872,23 @@ fn poisoned_manager_locks_degrade_without_panicking_the_till() {
     poison(&mgr.hook_names);
     poison(&mgr.bridge);
 
+    let snapshot = mgr.pending_discounts_snapshot();
+    assert_eq!(
+        snapshot.len(),
+        1,
+        "poisoned discount queue must not silently drop the queued discount"
+    );
+    assert_eq!(snapshot[0].percent, 10);
+    let drained = mgr.drain_pending_discounts();
+    assert_eq!(
+        drained.len(),
+        1,
+        "drain must return the queued discount, not an empty queue"
+    );
+    assert_eq!(drained[0].percent, 10);
     assert!(
-        mgr.pending_discounts_snapshot().is_empty(),
-        "poisoned discount queue must read empty, not panic"
+        mgr.drain_pending_discounts().is_empty(),
+        "drain must still clear the queue exactly once"
     );
     let hook_err = mgr
         .fire_event("sale.before_complete", mlua::Value::Nil)

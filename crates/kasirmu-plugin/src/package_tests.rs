@@ -2172,3 +2172,89 @@ fn parse_manifest_preserves_every_json_value_kind() {
     assert_eq!(value["escaped"], serde_json::json!("A"));
     assert_eq!(value["nested"], serde_json::json!([true, {"deep": -1}]));
 }
+
+/// A symlinked intermediate directory must be judged BEFORE anything
+/// is created beneath it: `write_contained` used to `create_dir_all`
+/// the whole parent first and canonicalise afterwards, so an entry
+/// `link/sub/evil.lua` with `link` pointing outside dest created
+/// `outside/sub` on disk and only then refused -- the refusal was
+/// correct, but the containment boundary had already been crossed
+/// by the directory creation. A symlink resolving back inside dest
+/// stays traversable.
+#[cfg(unix)]
+#[test]
+fn extract_to_creates_nothing_beneath_an_escaping_symlink() {
+    let manifest = br#"{"id": "linked", "name": "Linked", "version": "1.0.0"}"#;
+    let outside = kasirmu_test_support::tempdir();
+    let dest = kasirmu_test_support::tempdir();
+    std::os::unix::fs::symlink(outside.path(), dest.path().join("link")).unwrap();
+    let bytes = build_kasirpkg(&[
+        ("manifest.json", manifest),
+        ("link/sub/evil.lua", b"-- escaped"),
+    ]);
+    let archive = KasirpkArchive::from_bytes(&bytes, "linked.kasirpkg").unwrap();
+    let err = archive
+        .extract_to(dest.path())
+        .expect_err("extract beneath an escaping symlink must refuse");
+    assert!(
+        matches!(err, PluginError::Archive(_)),
+        "expected Archive refusal, got {err:?}"
+    );
+    assert!(
+        !outside.path().join("sub").exists(),
+        "no directory may be created outside the destination before refusing"
+    );
+
+    // Positive control: a symlink resolving inside dest still extracts.
+    let dest2 = kasirmu_test_support::tempdir();
+    std::fs::create_dir(dest2.path().join("real")).unwrap();
+    std::os::unix::fs::symlink(dest2.path().join("real"), dest2.path().join("alias")).unwrap();
+    let bytes = build_kasirpkg(&[
+        ("manifest.json", manifest),
+        ("alias/sub/ok.lua", b"-- inside"),
+    ]);
+    let archive = KasirpkArchive::from_bytes(&bytes, "linked.kasirpkg").unwrap();
+    archive
+        .extract_to(dest2.path())
+        .expect("symlink resolving inside dest must stay traversable");
+    assert_eq!(
+        std::fs::read(dest2.path().join("real/sub/ok.lua")).unwrap(),
+        b"-- inside"
+    );
+}
+
+/// A pre-existing hard link at an entry's target is the symlink
+/// escape without a symlink: the target is a regular file inside
+/// dest by every lexical and canonical check, but truncating it in
+/// place rewrites the same inode under its outside name. Extraction
+/// must refuse a multi-link target and leave the outside file
+/// byte-identical, exactly as it refuses a file symlink.
+#[cfg(unix)]
+#[test]
+fn extract_to_refuses_preexisting_hardlink_at_entry_target() {
+    let manifest = br#"{"id": "linked", "name": "Linked", "version": "1.0.0"}"#;
+    // One root so outside/ and dest/ share a filesystem (hard links
+    // cannot cross devices); the victim lives outside dest.
+    let root = kasirmu_test_support::tempdir();
+    let outside = root.path().join("outside");
+    let dest = root.path().join("dest");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(&dest).unwrap();
+    let victim = outside.join("victim.lua");
+    std::fs::write(&victim, "-- original").unwrap();
+    std::fs::hard_link(&victim, dest.join("evil.lua")).unwrap();
+    let bytes = build_kasirpkg(&[("manifest.json", manifest), ("evil.lua", b"-- overwritten")]);
+    let archive = KasirpkArchive::from_bytes(&bytes, "linked.kasirpkg").unwrap();
+    let err = archive
+        .extract_to(&dest)
+        .expect_err("extract onto a hard link escaping dest must refuse");
+    assert!(
+        matches!(err, PluginError::Archive(_)),
+        "expected Archive refusal, got {err:?}"
+    );
+    assert_eq!(
+        std::fs::read(&victim).unwrap(),
+        b"-- original",
+        "the outside file sharing the inode must be untouched"
+    );
+}

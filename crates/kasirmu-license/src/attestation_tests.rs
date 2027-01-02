@@ -499,6 +499,38 @@ fn cached_origin_first_writer_wins() {
 }
 
 #[test]
+fn cache_origin_refuses_a_non_compiled_or_mismatched_pair() {
+    // Only a compiled origin may pin the process (the cascade's own
+    // rule): resolved_origin() feeds the credential path, so a
+    // first writer naming any https host -- or a compiled host
+    // under the wrong tier -- must not become the attested winner.
+    for origin in [
+        ResolvedServerOrigin {
+            url: "https://evil.example".to_string(),
+            source: OriginSource::Main,
+        },
+        ResolvedServerOrigin {
+            url: crate::server_origin::MAIN_SERVER_ORIGIN.to_string(),
+            source: OriginSource::Fallback,
+        },
+        ResolvedServerOrigin {
+            url: crate::server_origin::FALLBACK_SERVER_ORIGIN.to_string(),
+            source: OriginSource::Main,
+        },
+        ResolvedServerOrigin {
+            url: crate::server_origin::MAIN_SERVER_ORIGIN.to_string(),
+            source: OriginSource::EnvOverride,
+        },
+    ] {
+        assert!(
+            !cache_origin(origin.clone()),
+            "non-compiled or mismatched pair must not pin: {origin:?}"
+        );
+        assert_ne!(cached_origin(), Some(origin));
+    }
+}
+
+#[test]
 fn verify_attestation_refusal_arms() {
     let (key, pem) = keypair();
     let nonce = "0123456789abcdef";

@@ -37,7 +37,7 @@ use crate::persistence::{
 };
 use crate::revisions::{
     TopologyRevisionContext, TopologyRevisionGraph, canonical_topology_revision_payload,
-    insert_topology_revision_scoped, normalize_topology_change_note,
+    insert_topology_revision_scoped, normalize_topology_change_note, renders_as_blank,
     verify_topology_revision_signature,
 };
 
@@ -481,6 +481,34 @@ fn check_revision_at_least_one(
     Ok(())
 }
 
+/// Present-but-inexact `key_id` refusal (I5): the empty spelling
+/// is the absent sentinel, and its twins -- whitespace-only or
+/// invisible-only (names nothing), padded (a spelling no producer
+/// mints, the same canonical form the unsigned-attribution gate
+/// demands of `actor`/`published_by`), or control-bearing
+/// (garbled) -- are not identities either. A registry holding the
+/// secret under that exact spelling (a config value one loader
+/// trimmed and another did not) must not authenticate it or store
+/// it as the revision provenance; and on a deflated duplicate the
+/// divergence proof compares `key_id` exactly, so a divergent
+/// replay citing the padded twin of the stored key would skip as
+/// idempotent. Refuse whole as `MissingKeyId` (the value is
+/// attacker-controlled and never echoed) at verify, and in apply
+/// before the duplicate shortcut. Absent (`None`) keeps its
+/// existing meaning: refused at verify, an idempotent skip on a
+/// duplicate that changes no state.
+fn check_key_id_exact_if_present(
+    item: &RemoteTopologyRevision,
+) -> Result<(), TopologyReplicationError> {
+    if let Some(key_id) = item.key_id.as_deref()
+        && (foundation::identity::validate_identity_exact("key_id", key_id).is_err()
+            || foundation::identity::is_blank_identity(key_id))
+    {
+        return Err(TopologyReplicationError::MissingKeyId(item.revision));
+    }
+    Ok(())
+}
+
 /// Unsigned-but-persisted field validation (I3): the canonical
 /// payload signs tenant/org/branch/revision/base/diagram only, yet
 /// the apply door stores `actor`, `published_by`, `change_note`,
@@ -494,8 +522,9 @@ fn check_revision_at_least_one(
 /// value the producer could never have minted: counts are `usize`
 /// at the producer, the change note is stored in the publish
 /// door canonical (trimmed, length-capped) form, and attribution
-/// identities are non-blank, unpadded, and control-free. Reasons
-/// name the field, never the attacker-controlled value.
+/// identities name somebody visible: non-blank (invisible-only
+/// included), unpadded, and control-free. Reasons name the field,
+/// never the attacker-controlled value.
 fn check_unsigned_attribution_fields(
     item: &RemoteTopologyRevision,
 ) -> Result<(), TopologyReplicationError> {
@@ -517,7 +546,19 @@ fn check_unsigned_attribution_fields(
         _ => return Err(refuse("change_note")),
     }
     for (field, value) in [("actor", &item.actor), ("published_by", &item.published_by)] {
-        if value.is_empty() || value.trim() != value.as_str() || value.chars().any(char::is_control)
+        // Invisible-only attribution names nobody, however
+        // non-empty its spelling: format characters are neither
+        // whitespace nor `char::is_control`, so they survive the
+        // empty/trim/control checks, render as blank provenance
+        // in the immutable history, and stored on first apply
+        // make the legitimate replay refuse as divergent forever.
+        // The change note above is judged by the same predicate
+        // through its canonical form: the publish door stores an
+        // invisible-only note as "", so that spelling arriving
+        // here is non-canonical and refuses the same way.
+        if renders_as_blank(value)
+            || value.trim() != value.as_str()
+            || value.chars().any(char::is_control)
         {
             return Err(refuse(field));
         }
@@ -571,6 +612,15 @@ pub fn verify_remote_topology_revision<'a>(
         })?;
 
     // 5. Key trust check (ADR-66 D4 & T10)
+    // An empty key_id is the absent sentinel, not an identity:
+    // every revision-row reader maps a stored "" to None, so a
+    // revision applied under Some("") would persist with no
+    // recorded provenance and lose the deflated-row divergence
+    // proof that needs a non-empty stored key_id. A registry
+    // holding a secret under "" (an unset key-id config value
+    // loaded beside a real secret) must not authenticate it --
+    // the identity twin of the empty-material refusal below.
+    check_key_id_exact_if_present(item)?;
     let key_id = item
         .key_id
         .as_deref()
@@ -591,6 +641,22 @@ pub fn verify_remote_topology_revision<'a>(
         .signature
         .as_deref()
         .ok_or(TopologyReplicationError::MissingSignature(item.revision))?;
+    // Producer-canonical spelling only: the signing side mints
+    // `hex::encode` output (lowercase), and the apply door stores
+    // the signature verbatim into the immutable history.
+    // `hex::decode` also accepts the uppercase spelling of the
+    // same HMAC bytes, so without this gate a mutated transport
+    // copy verifies whole and poisons the row with a spelling no
+    // producer mints -- which the deflated-row divergence proof
+    // then reads as different content from the legitimate replay.
+    // Refuse whole as the invalid signature it is, leaving the
+    // watermark unmoved for the legitimate revision.
+    if signature.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Err(TopologyReplicationError::InvalidSignature {
+            key_id: key_id.to_string(),
+            revision: item.revision,
+        });
+    }
     let canonical = canonical_topology_revision_payload(
         &item.tenant_id,
         &item.org_id,
@@ -833,7 +899,12 @@ fn check_duplicate_revision_content(
                 && stored_base == item.base_revision
                 && let (Some(stored_sig), Some(incoming_sig)) = (&stored_signature, &item.signature)
                 && !stored_sig.is_empty()
-                && stored_sig != incoming_sig
+                // Hex case is spelling, not content: a row stored
+                // with the uppercase spelling before the verify
+                // gate refused it carries the same HMAC bytes as
+                // the legitimate lowercase replay, and must not
+                // false-conflict against it once deflated.
+                && !stored_sig.eq_ignore_ascii_case(incoming_sig)
             {
                 return Err(conflict(
                     "signature differs from the applied (deflated) row under the same key",
@@ -845,44 +916,17 @@ fn check_duplicate_revision_content(
     Ok(())
 }
 
-/// Apply a single verified remote revision within an atomic SQLite transaction (I2 & T3).
-pub fn apply_single_replicated_revision(
-    conn: &mut Connection,
+/// Monotonic next-revision gate (I4 & T5): past the duplicate
+/// shortcut, only the immediate successor of the watermark may
+/// apply, and only on the base that watermark implies -- a gap
+/// refuses as a gap, a wrong predecessor as a conflict. The
+/// genesis watermark accepts an explicit base of 0 alongside no
+/// predecessor.
+fn check_next_revision_order(
     item: &RemoteTopologyRevision,
-    config: &TopologyReplicationConfig,
-) -> Result<RevisionApplyOutcome, TopologyReplicationError> {
-    // 0. Containment before idempotence: a stale revision from
-    // outside the tenant/org/branch boundary is refused, never
-    // skipped as a duplicate (I5 precedes I4).
-    check_revision_containment(item, config)?;
-    check_revision_at_least_one(item)?;
-
-    let local_watermark = get_local_topology_watermark(conn, &item.branch_id)?;
-
-    // 1. Monotonic ordering and idempotency check (I4 & T5)
-    let incoming_rev = item.revision as u64;
-    if incoming_rev <= local_watermark {
-        // Idempotence is for the same content: a divergent envelope
-        // at an applied number refuses instead of skipping silently.
-        check_duplicate_revision_content(conn, item)?;
-        // A pin set on the server after this terminal first applied
-        // the revision can only arrive on a duplicate replay, so
-        // honour it here too or the retention sweep deflates a
-        // known-good snapshot the first-apply path would have kept.
-        // Fail-safe direction only: set, never clear -- an unpinned
-        // replay must not drop a pin stored locally or remotely.
-        if item.pinned {
-            conn.execute(
-                "UPDATE topology_revisions SET pinned = 1
-                 WHERE branch_id = ?1 AND revision = ?2",
-                params![item.branch_id, item.revision],
-            )?;
-        }
-        return Ok(RevisionApplyOutcome::SkippedDuplicate {
-            revision: incoming_rev,
-        });
-    }
-
+    incoming_rev: u64,
+    local_watermark: u64,
+) -> Result<(), TopologyReplicationError> {
     if incoming_rev != local_watermark + 1 {
         return Err(TopologyReplicationError::ConcurrencyGap {
             expected: local_watermark + 1,
@@ -903,12 +947,89 @@ pub fn apply_single_replicated_revision(
             received: item.base_revision,
         });
     }
+    Ok(())
+}
+
+/// Honour a server-set pin inside the caller's transaction, on
+/// both the duplicate-replay and first-apply paths: set, never
+/// clear, so an unpinned replay cannot drop a pin stored
+/// locally or remotely.
+fn honour_remote_pin(
+    conn: &Connection,
+    item: &RemoteTopologyRevision,
+    revision: i64,
+) -> Result<(), TopologyReplicationError> {
+    if item.pinned {
+        conn.execute(
+            "UPDATE topology_revisions SET pinned = 1
+             WHERE branch_id = ?1 AND revision = ?2",
+            params![item.branch_id, revision],
+        )?;
+    }
+    Ok(())
+}
+
+/// Apply a single verified remote revision within an atomic SQLite transaction (I2 & T3).
+pub fn apply_single_replicated_revision(
+    conn: &mut Connection,
+    item: &RemoteTopologyRevision,
+    config: &TopologyReplicationConfig,
+) -> Result<RevisionApplyOutcome, TopologyReplicationError> {
+    // 0. Containment before idempotence: a stale revision from
+    // outside the tenant/org/branch boundary is refused, never
+    // skipped as a duplicate (I5 precedes I4).
+    check_revision_containment(item, config)?;
+    check_revision_at_least_one(item)?;
+    // Inexact key identity before idempotence, for the same reason
+    // containment precedes it: a padded twin of the stored key_id
+    // must not slip a divergent deflated replay past the
+    // exact-match divergence proof as a duplicate skip.
+    check_key_id_exact_if_present(item)?;
+
+    // The watermark read and the write it authorises are one
+    // decision (I2/I4): take the write lock BEFORE reading the
+    // watermark, exactly as the local save door does. Reading it
+    // outside a deferred transaction let two concurrent applies of
+    // the same revision both pass the duplicate check -- a WAL
+    // reader does not block on the winner's uncommitted row -- and
+    // the loser's insert then faulted the whole cycle with a raw
+    // UNIQUE-constraint error instead of the idempotent skip a
+    // sequential replay reports. Under `IMMEDIATE` the loser waits
+    // out the production busy_timeout at BEGIN, then reads the
+    // winner's committed watermark and skips (or refuses a
+    // divergent row) through the same duplicate path. Every early
+    // return below drops the transaction, rolling back any pin
+    // update with it.
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let local_watermark = get_local_topology_watermark(&tx, &item.branch_id)?;
+
+    // 1. Monotonic ordering and idempotency check (I4 & T5)
+    let incoming_rev = item.revision as u64;
+    if incoming_rev <= local_watermark {
+        // Idempotence is for the same content: a divergent envelope
+        // at an applied number refuses instead of skipping silently.
+        check_duplicate_revision_content(&tx, item)?;
+        // A pin set on the server after this terminal first applied
+        // the revision can only arrive on a duplicate replay, so
+        // honour it here too or the retention sweep deflates a
+        // known-good snapshot the first-apply path would have kept.
+        // Fail-safe direction only: set, never clear -- an unpinned
+        // replay must not drop a pin stored locally or remotely.
+        honour_remote_pin(&tx, item, item.revision)?;
+        tx.commit()?;
+        return Ok(RevisionApplyOutcome::SkippedDuplicate {
+            revision: incoming_rev,
+        });
+    }
+
+    check_next_revision_order(item, incoming_rev, local_watermark)?;
 
     // 2. Cryptographic signature and semantic graph validation (I3, I5, T4)
     let (diagram_str, nodes, wires) = verify_remote_topology_revision(item, config)?;
 
-    // 3. Begin atomic transaction on terminal SQLite
-    let tx = conn.transaction()?;
+    // 3. The atomic transaction began above, before the watermark
+    // read; verification ran inside it so no writer can interleave
+    // between the decision and the writes below.
 
     // 4. Update live settings table for runtime offline boot (I1).
     // The compiled runtime plan is part of the same live state: the
@@ -962,13 +1083,7 @@ pub fn apply_single_replicated_revision(
     // pinned snapshot stops being restorable on this terminal. The
     // flag is unsigned outer metadata, yet honouring it only ever
     // preserves a snapshot -- the fail-safe direction.
-    if item.pinned {
-        tx.execute(
-            "UPDATE topology_revisions SET pinned = 1
-             WHERE branch_id = ?1 AND revision = ?2",
-            params![item.branch_id, incoming_rev as i64],
-        )?;
-    }
+    honour_remote_pin(&tx, item, incoming_rev as i64)?;
 
     // 6. Commit atomic transaction
     tx.commit()?;

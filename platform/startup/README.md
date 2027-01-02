@@ -29,6 +29,7 @@ The background sync daemon stays in each shell because it depends on that shell'
 
 - **The module set is pinned by a parity test** against the `modules/` manifest set.
   Adding a module means updating this crate too, and the test fails until you do.
+- **The settings emit callback is invoked outside its registration lock.** `SettingsUpdatedHandler` clones the registered callback and releases the mutex before calling it, so the callback may replace or clear the bridge (`set_settings_emit_fn`/`clear_settings_emit_fn`) without deadlocking. Pinned by `settings_updated_handler_reentrant_callback_does_not_deadlock`.
 - **`init_module_system` fails before it mutates.** The handler DB connection is
   opened and the wiring capabilities are parsed before any module is registered,
   loaded, or started, so a boot DB failure (corrupt, unwritable, locked) or a

@@ -316,6 +316,86 @@ pub async fn spawn_cycling_cursor_server() -> String {
     format!("http://localhost:{port}")
 }
 
+/// Spawn a mock server whose second pull page regresses to a
+/// cursor behind the one it was fetched from — a position this
+/// cycle never stood on, so a revisit-only guard does not fire.
+/// Page 1 advances to `2026-01-04...|engine-regress-3`, page 2
+/// hands back `2026-01-03...|engine-regress-2`, and a third page
+/// (delta 100, stream-ending) must never be requested. Returns the
+/// pull-request counter so a test can prove where the pull stopped.
+pub async fn spawn_regressing_cursor_server()
+-> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use axum::{
+        Json, Router,
+        extract::State,
+        routing::{get, post},
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let listener = tokio::net::TcpListener::bind("localhost:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let pulls = Arc::new(AtomicUsize::new(0));
+
+    async fn handle_push(
+        Json(items): Json<Vec<serde_json::Value>>,
+    ) -> Json<crate::transport::PushResponse> {
+        Json(crate::transport::PushResponse {
+            results: vec![crate::transport::PushOutcome::Accepted; items.len()],
+        })
+    }
+
+    async fn handle_pull(
+        State(pulls): State<Arc<AtomicUsize>>,
+    ) -> Json<crate::transport::PullResponse> {
+        let n = pulls.fetch_add(1, Ordering::SeqCst);
+        let (id, delta, created_at, next_cursor) = match n {
+            0 => (
+                "engine-regress-1",
+                10,
+                "2026-01-04T00:00:00.000Z",
+                Some("2026-01-04T00:00:00.000Z|engine-regress-3"),
+            ),
+            1 => (
+                "engine-regress-2",
+                5,
+                "2026-01-03T00:00:00.000Z",
+                Some("2026-01-03T00:00:00.000Z|engine-regress-2"),
+            ),
+            _ => ("engine-regress-4", 100, "2026-01-05T00:00:00.000Z", None),
+        };
+        let mut item = kasirmu_core::offline::OfflineQueueItem::new(
+            "stock.adjusted",
+            format!(r#"{{"sku":"COFFEE","delta":{delta}}}"#),
+        );
+        item.id = id.into();
+        item.created_at = created_at.into();
+        Json(crate::transport::PullResponse {
+            items: vec![item],
+            next_cursor: next_cursor.map(str::to_owned),
+        })
+    }
+
+    async fn handle_health() -> &'static str {
+        "ok"
+    }
+
+    let app = Router::new()
+        .route("/api/health", get(handle_health))
+        .route("/api/sync/push", post(handle_push))
+        .route("/api/sync/pull", post(handle_pull))
+        .with_state(pulls.clone());
+
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    (format!("http://localhost:{port}"), pulls)
+}
+
 /// Spawn a mock server that accepts every push and counts how many push
 /// REQUESTS it received, so a test can prove the push path batches a backlog
 /// instead of sending one request per item.

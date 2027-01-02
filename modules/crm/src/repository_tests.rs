@@ -1557,3 +1557,407 @@ fn get_customer_refuses_stored_non_text_fields_and_drops_non_text_contact() {
     assert!(contact.phone.is_none());
     assert_eq!(contact.loyalty_points, 10);
 }
+
+/// Erasure is fail-closed on a non-text tombstone stamp too: SQLite
+/// type affinity lets a BLOB, INTEGER, or REAL sit in the TEXT
+/// `erased_at` column (legacy/mirrored corruption), and NULL is the
+/// only live spelling, so any non-NULL value is still a tombstone.
+/// The read door already hides such a row (`erased_at IS NULL`), but
+/// the create door read the stamp as `Option<String>`, so reusing
+/// the retired id surfaced a transient database error a caller
+/// would retry forever instead of the permanent Validation on id
+/// every other tombstone spelling gives. Both doors pin it: get
+/// reads absent, create refuses reuse as Validation on id, and the
+/// tombstone row (money columns included) is left untouched.
+#[test]
+fn non_text_erased_at_tombstone_never_resurrects_or_frees_id() {
+    let conn = fresh();
+    for (id, erased_at) in [
+        ("cust-erased-blob", "X'00FF'"),
+        ("cust-erased-int", "0"),
+        ("cust-erased-real", "1.5"),
+    ] {
+        conn.execute(
+            &format!(
+                "INSERT INTO customers (id, name, email, phone, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at, erased_at)
+                 VALUES (?1, 'Erased customer', NULL, NULL, 0, 12345, 'IDR', '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', {erased_at})"
+            ),
+            rusqlite::params![id],
+        )
+        .unwrap();
+    }
+
+    let repo = CrmRepository::new(&conn);
+    for id in ["cust-erased-blob", "cust-erased-int", "cust-erased-real"] {
+        assert!(
+            repo.get_customer(id).unwrap().is_none(),
+            "non-text erased_at must read as erased, not live, for {id}"
+        );
+        let tx = conn.unchecked_transaction().unwrap();
+        let err = repo
+            .create_customer_tx(&tx, &make_customer(id, "New Person"))
+            .unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "id"),
+            "expected Validation on id reusing non-text tombstone {id}, got {err:?}"
+        );
+        drop(tx);
+        let (name, total_spent): (String, i64) = conn
+            .query_row(
+                "SELECT name, total_spent_minor FROM customers WHERE id = ?1",
+                rusqlite::params![id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(name, "Erased customer", "tombstone row must be untouched");
+        assert_eq!(
+            total_spent, 12345,
+            "tombstone money columns must be untouched"
+        );
+    }
+}
+
+/// The tombstone check must fail closed when it cannot run: on a legacy
+/// schema with no `erased_at` column the erased-id query errors, and
+/// create must surface that database error and plant nothing — never
+/// treat an unreadable tombstone state as "not erased" and insert past
+/// the check (the planted row would also be unreadable through
+/// `get_customer`, whose filter names the same column). Classification
+/// is the namespaced store's database error, not `Validation`: the
+/// caller supplied a valid customer, the storage shape is what is
+/// broken.
+#[test]
+fn create_fails_closed_when_tombstone_column_is_unreadable() {
+    let conn = fresh();
+    conn.execute("DROP TABLE customers", []).unwrap();
+    conn.execute(
+        "CREATE TABLE customers (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            email TEXT,
+            phone TEXT,
+            loyalty_points INTEGER NOT NULL DEFAULT 0,
+            total_spent_minor INTEGER NOT NULL DEFAULT 0,
+            currency TEXT NOT NULL DEFAULT 'USD',
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT ''
+        )",
+        [],
+    )
+    .unwrap();
+
+    let repo = CrmRepository::new(&conn);
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo
+        .create_customer_tx(&tx, &make_customer("cust-legacy-schema", "Legacy Schema"))
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CrmError::Namespace(kasirmu_core::db::namespaced::NamespaceError::Db(_))
+        ),
+        "expected namespaced Db error when erased_at is unreadable, got {err:?}"
+    );
+    drop(tx);
+
+    let planted: i64 = conn
+        .query_row("SELECT COUNT(*) FROM customers", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(planted, 0, "no row may plant past a failed tombstone check");
+}
+
+/// An id built only from characters that render as nothing (zero-width
+/// space/joiner, BOM, word joiner, bidi override, braille blank, tag
+/// space) is not whitespace or control, so `validate_identity_exact`
+/// alone lets it plant: the row renders blank in every customer list
+/// while carrying loyalty points and lifetime spend, and whoever
+/// presents that effectively blank spelling resolves the balance.
+/// The loyalty and terminal balance/identity doors already refuse
+/// this class via the `is_blank_identity` supplement; the CRM doors
+/// that plant and project the same balance must not be looser. A
+/// visible character alongside a format character stays a real,
+/// byte-exact identity.
+#[test]
+fn invisible_only_customer_id_never_plants_or_resolves_a_balance() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+    for id in [
+        "\u{200b}",
+        "\u{feff}\u{2060}",
+        "\u{202e}",
+        "\u{2800}",
+        "\u{e0020}",
+    ] {
+        let mut impostor = make_customer(id, "Invisible");
+        impostor.loyalty_points = 900;
+        let tx = conn.unchecked_transaction().unwrap();
+        let err = repo.create_customer_tx(&tx, &impostor).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "id"),
+            "expected Validation on id for create {id:?}, got {err:?}"
+        );
+        drop(tx);
+    }
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM customers", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0, "no invisible-only id may plant a row");
+
+    conn.execute(
+        "INSERT INTO customers (id, name, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at)
+         VALUES (?1, 'Stored', 900, 12345, 'IDR', '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+        rusqlite::params!["\u{200d}"],
+    )
+    .unwrap();
+    let err = repo.get_customer("\u{200d}").unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "id"),
+        "expected Validation on id for stored invisible id, got {err:?}"
+    );
+    assert!(
+        repo.get_customer("\u{200c}").unwrap().is_none(),
+        "an invisible spelling naming no row stays absent, not an error"
+    );
+
+    let visible = make_customer("cust-\u{200d}1", "Visible");
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &visible).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        repo.get_customer("cust-\u{200d}1").unwrap().unwrap().name,
+        "Visible"
+    );
+}
+
+/// A name built only from characters that render as nothing (zero-width
+/// space, BOM/word joiner, bidi override, braille blank, tag space) is
+/// not whitespace, so the trimmed-empty check alone lets it plant: the
+/// row renders blank in every customer list and search result while
+/// carrying loyalty points and lifetime spend, indistinguishable from
+/// any other blank-rendering customer a cashier might attach a sale or
+/// redemption to. The terminal door already refuses an invisible-only
+/// stored `name`, and this module refuses an invisible-only `id` for
+/// the same balance; the name doors that plant and project that
+/// balance must not be looser. A visible character alongside a format
+/// character stays a real name.
+#[test]
+fn invisible_only_customer_name_never_plants_or_projects_a_balance() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+    for (index, name) in [
+        "\u{200b}",
+        "\u{feff}\u{2060}",
+        "\u{202e}",
+        "\u{2800}",
+        "\u{e0020}",
+        " \u{200d} ",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("cust-invisible-name-{index}");
+        let mut impostor = make_customer(&id, name);
+        impostor.loyalty_points = 900;
+        let tx = conn.unchecked_transaction().unwrap();
+        let err = repo.create_customer_tx(&tx, &impostor).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "name"),
+            "expected Validation on name for create {name:?}, got {err:?}"
+        );
+        drop(tx);
+        assert!(repo.get_customer(&id).unwrap().is_none());
+    }
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM customers", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0, "no invisible-only name may plant a row");
+
+    conn.execute(
+        "INSERT INTO customers (id, name, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at)
+         VALUES ('cust-stored-invisible-name', ?1, 900, 12345, 'IDR', '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+        rusqlite::params!["\u{200c}"],
+    )
+    .unwrap();
+    let err = repo.get_customer("cust-stored-invisible-name").unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "name"),
+        "expected Validation on name for stored invisible name, got {err:?}"
+    );
+
+    let visible = make_customer("cust-visible-name", "Sari\u{200d} Dewi");
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &visible).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        repo.get_customer("cust-visible-name")
+            .unwrap()
+            .unwrap()
+            .name,
+        "Sari\u{200d} Dewi"
+    );
+}
+
+/// The exact-id match must not depend on the column collation a
+/// rebuilt/restored table happens to declare, the twin of the
+/// terminal lookup pin: under `COLLATE NOCASE` a case-variant
+/// spelling would otherwise resolve the row, loyalty points and
+/// lifetime spend included, and under `COLLATE RTRIM` a padded
+/// spelling would resolve it too — both spellings the exact-id pin
+/// above says resolve nothing. The erased-id check on the create
+/// door judges the same exact spelling: a case-variant of an erased
+/// id is a different identity, so under a NOCASE primary key it
+/// meets the storage conflict a live duplicate meets, never the
+/// erased-id validation the exact spelling earns. The exact
+/// spelling still resolves on the same rebuilt schema, so the
+/// refusal is the spelling, not the schema.
+#[test]
+fn exact_match_ignores_column_collation() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE customers;
+         CREATE TABLE customers (
+             id TEXT PRIMARY KEY COLLATE NOCASE, name TEXT NOT NULL,
+             email TEXT, phone TEXT,
+             loyalty_points INTEGER NOT NULL DEFAULT 0,
+             total_spent_minor INTEGER NOT NULL DEFAULT 0,
+             currency TEXT NOT NULL DEFAULT 'USD',
+             notes TEXT NOT NULL DEFAULT '',
+             created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+             erased_at TEXT
+         );
+         INSERT INTO customers
+             (id, name, loyalty_points, total_spent_minor, currency, created_at, updated_at)
+         VALUES
+             ('cust-case', 'Case', 900, 12345, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+             ('cust-gone', 'Gone', 0, 0, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');
+         UPDATE customers SET erased_at = '2025-06-01T00:00:00.000Z'
+             WHERE id = 'cust-gone';",
+    )
+    .unwrap();
+    let repo = CrmRepository::new(&conn);
+
+    assert!(
+        repo.get_customer("CUST-CASE").unwrap().is_none(),
+        "case-variant id must resolve nothing even under COLLATE NOCASE"
+    );
+    let exact = repo.get_customer("cust-case").unwrap().unwrap();
+    assert_eq!(exact.loyalty_points, 900);
+    assert_eq!(exact.total_spent_minor, 12345);
+
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo
+        .create_customer_tx(&tx, &make_customer("cust-gone", "Reuse"))
+        .unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "id"),
+        "exact erased id reuse stays Validation under COLLATE NOCASE, got {err:?}"
+    );
+    drop(tx);
+
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo
+        .create_customer_tx(&tx, &make_customer("CUST-GONE", "Variant"))
+        .unwrap_err();
+    assert!(
+        matches!(&err, CrmError::Namespace(inner) if format!("{inner:?}").contains("UNIQUE")),
+        "case-variant of an erased id is a different identity meeting the \
+         storage conflict, not the erased-id refusal, got {err:?}"
+    );
+    drop(tx);
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM customers", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 2, "neither reuse spelling may plant a row");
+
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE customers;
+         CREATE TABLE customers (
+             id TEXT PRIMARY KEY COLLATE RTRIM, name TEXT NOT NULL,
+             email TEXT, phone TEXT,
+             loyalty_points INTEGER NOT NULL DEFAULT 0,
+             total_spent_minor INTEGER NOT NULL DEFAULT 0,
+             currency TEXT NOT NULL DEFAULT 'USD',
+             notes TEXT NOT NULL DEFAULT '',
+             created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+             erased_at TEXT
+         );
+         INSERT INTO customers
+             (id, name, loyalty_points, total_spent_minor, currency, created_at, updated_at)
+         VALUES
+             ('cust-pad', 'Pad', 700, 54321, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    let repo = CrmRepository::new(&conn);
+
+    assert!(
+        repo.get_customer("cust-pad   ").unwrap().is_none(),
+        "padded id must resolve nothing even under COLLATE RTRIM"
+    );
+    let exact = repo.get_customer("cust-pad").unwrap().unwrap();
+    assert_eq!(exact.loyalty_points, 700);
+}
+
+/// Two live rows carrying one id is an ambiguous identity, never a
+/// first-row-wins lookup, the twin of the terminal lookup refusal:
+/// the schema declares `id` the primary key, so duplicates mean the
+/// table was rebuilt/restored outside the writers, and the rows can
+/// disagree on exactly the balances a caller trusts — one row with
+/// 900 loyalty points and a lifetime spend, its twin with none.
+/// Picking whichever row the scan returns first would present one
+/// customer's balance as the other's, nondeterministically.
+/// Identical duplicates refuse too: the identity is ambiguous even
+/// when today's rows happen to agree. A single row on the same
+/// rebuilt schema still resolves, so the refusal is the
+/// multiplicity, not the schema.
+#[test]
+fn get_customer_refuses_duplicate_id_rows() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE customers;
+         CREATE TABLE customers (
+             id TEXT, name TEXT NOT NULL,
+             email TEXT, phone TEXT,
+             loyalty_points INTEGER NOT NULL DEFAULT 0,
+             total_spent_minor INTEGER NOT NULL DEFAULT 0,
+             currency TEXT NOT NULL DEFAULT 'USD',
+             notes TEXT NOT NULL DEFAULT '',
+             created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+             erased_at TEXT
+         );
+         INSERT INTO customers
+             (id, name, loyalty_points, total_spent_minor, currency, created_at, updated_at)
+         VALUES
+             ('cust-dup', 'Sari', 900, 12345, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+             ('cust-dup', 'Sari', 0, 0, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+             ('cust-same', 'Bima', 500, 777, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+             ('cust-same', 'Bima', 500, 777, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+             ('cust-single', 'Dewi', 700, 54321, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    let repo = CrmRepository::new(&conn);
+
+    for id in ["cust-dup", "cust-same"] {
+        let err = repo.get_customer(id).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "id"),
+            "{id}: duplicate id rows must refuse as ambiguous identity, got {err:?}"
+        );
+    }
+
+    let single = repo.get_customer("cust-single").unwrap().unwrap();
+    assert_eq!(single.loyalty_points, 700);
+    assert_eq!(single.total_spent_minor, 54321);
+}

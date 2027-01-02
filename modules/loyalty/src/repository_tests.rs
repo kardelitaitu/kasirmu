@@ -1615,3 +1615,328 @@ fn noncanonical_spend_decision_text_projects_verbatim_never_laundered() {
         assert_eq!(card.current_balance_minor, balance);
     }
 }
+
+// ── Invariant: corrupt expiry_date is never laundered to no-expiry ────
+//
+// The non-canonical-text pin above covers currency/tier_id, but the
+// other spend-decision text on the card, `expiry_date`, was only ever
+// seeded canonical or NULL. Downstream, foundation's
+// `refuse_expired_card` answers the two shapes oppositely: `None`
+// means the card never expires and stays spendable, while
+// `Some(unparseable)` is treated as already expired (fail-safe epoch
+// fallback) and redemption/top-up refuse. A read-door refactor that
+// blank-filtered or trimmed the optional expiry — the plausible
+// "clean the optional text" shape — would launder a corrupt-expiry
+// card into a never-expiring spendable balance, and every existing
+// seed (canonical date or NULL) would still pass. Corrupt expiry text
+// must project verbatim as `Some(..)` so the spend door keeps
+// refusing; a BLOB-stored expiry must error like the other
+// spend-decision columns, never coerce or vanish.
+#[test]
+fn corrupt_expiry_date_projects_verbatim_never_as_no_expiry() {
+    let conn = fresh();
+    for (id, number, expiry) in [
+        ("gc-expiry-blank", "GC-EXPIRY-BLANK", ""),
+        ("gc-expiry-space", "GC-EXPIRY-SPACE", " "),
+        ("gc-expiry-garbage", "GC-EXPIRY-GARBAGE", "not-a-date"),
+        // Padded but otherwise a future RFC3339 instant: verbatim it
+        // is unparseable downstream and refused; trimmed it would
+        // become a live expiry the stored row never validly carried.
+        (
+            "gc-expiry-padded",
+            "GC-EXPIRY-PADDED",
+            " 2999-01-01T00:00:00Z ",
+        ),
+    ] {
+        conn.execute(
+            "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, expiry_date, updated_at)
+             VALUES (?1, ?2, 9000, 9000, 'IDR', 'active', '', '2025-01-01', ?3, '2025-01-01')",
+            rusqlite::params![id, number, expiry],
+        )
+        .unwrap();
+    }
+    // x'323939392d30312d3031' is the ASCII spelling of "2999-01-01".
+    conn.execute(
+        "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, expiry_date, updated_at)
+         VALUES ('gc-expiry-blob', 'GC-EXPIRY-BLOB', 9000, 9000, 'IDR', 'active', '', '2025-01-01', x'323939392d30312d3031', '2025-01-01')",
+        [],
+    )
+    .unwrap();
+    let stored_type: String = conn
+        .query_row(
+            "SELECT typeof(expiry_date) FROM gift_cards WHERE id = 'gc-expiry-blob'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored_type, "blob", "expiry seed must store BLOB");
+
+    let repo = LoyaltyRepository::new(&conn);
+    for (number, expiry) in [
+        ("GC-EXPIRY-BLANK", ""),
+        ("GC-EXPIRY-SPACE", " "),
+        ("GC-EXPIRY-GARBAGE", "not-a-date"),
+        ("GC-EXPIRY-PADDED", " 2999-01-01T00:00:00Z "),
+    ] {
+        let card = repo.get_gift_card_by_number(number).unwrap().unwrap();
+        assert_eq!(
+            card.expiry_date.as_deref(),
+            Some(expiry),
+            "corrupt expiry for {number} must project verbatim, never as no-expiry"
+        );
+        assert_eq!(card.current_balance_minor, 9_000);
+    }
+    assert!(
+        matches!(
+            repo.get_gift_card_by_number("GC-EXPIRY-BLOB"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "BLOB expiry_date must error, not project a card with a coerced or dropped expiry"
+    );
+}
+
+// ── Invariant: bidi/format-control-only identities never resolve ────
+//
+// The invisible-only pins above cover the format characters the
+// foundation predicate and this module's supplement already name, but
+// the supplement jumps U+2064 -> U+206A and neither set names the
+// bidirectional format controls at all: LRM/RLM (U+200E/U+200F),
+// embeddings and overrides (U+202A..=U+202E) and isolates
+// (U+2066..=U+2069) are default-ignorable format characters that
+// render as nothing, as are the Mongolian free variation selectors
+// (U+180B..=U+180D, U+180F), shorthand format controls
+// (U+1BCA0..=U+1BCA3) and musical format controls
+// (U+1D173..=U+1D17A). An identity built only from them passed the
+// blank guard and resolved its stored balance: for a gift card the
+// number is the bearer credential, so an effectively blank credential
+// must never project a spendable balance, and the same holds for a
+// customer's points. A visible character alongside one stays a real,
+// byte-exact identity.
+#[test]
+fn bidi_and_format_control_only_identities_never_resolve_a_balance() {
+    let conn = fresh();
+    let invisibles = [
+        "\u{200e}",
+        "\u{200f}",
+        "\u{202a}",
+        "\u{202b}",
+        "\u{202c}",
+        "\u{202d}",
+        "\u{202e}",
+        "\u{2066}",
+        "\u{2067}",
+        "\u{2068}",
+        "\u{2069}",
+        "\u{180b}",
+        "\u{180c}",
+        "\u{180d}",
+        "\u{180f}",
+        "\u{1bca0}",
+        "\u{1bca3}",
+        "\u{1d173}",
+        "\u{1d17a}",
+        " \u{202e}\u{200e} ",
+        "\u{200b}\u{2066}",
+    ];
+    for (i, blank) in invisibles.iter().enumerate() {
+        seed_customer(&conn, blank, "Format Blank");
+        seed_loyalty_account(&conn, &format!("acct-fblank-{i}"), blank, 999, 999);
+        seed_gift_card(&conn, &format!("gc-fblank-{i}"), blank, 90_000, "IDR");
+    }
+    // Visible character plus a bidi override: a real identity that
+    // must still resolve byte-exactly, never stripped onto a twin.
+    seed_customer(&conn, "cust-\u{202e}vis", "Visible");
+    seed_loyalty_account(&conn, "acct-fvis", "cust-\u{202e}vis", 321, 4321);
+    seed_gift_card(&conn, "gc-fvis", "GC-\u{202e}VIS", 12_300, "IDR");
+
+    let repo = LoyaltyRepository::new(&conn);
+    for blank in invisibles {
+        assert!(
+            repo.get_account_by_customer(blank).unwrap().is_none(),
+            "format-control-only probe {blank:?} must not resolve an account"
+        );
+        assert!(
+            repo.get_gift_card_by_number(blank).unwrap().is_none(),
+            "format-control-only probe {blank:?} must not resolve a gift card"
+        );
+    }
+    let acct = repo
+        .get_account_by_customer("cust-\u{202e}vis")
+        .unwrap()
+        .unwrap();
+    assert_eq!(acct.id, "acct-fvis");
+    assert_eq!(acct.points, 321);
+    let card = repo
+        .get_gift_card_by_number("GC-\u{202e}VIS")
+        .unwrap()
+        .unwrap();
+    assert_eq!(card.id, "gc-fvis");
+    assert_eq!(card.current_balance_minor, 12_300);
+}
+
+// ── Failure injection: a locked database is an error, never absence ────
+//
+// Both balance doors answer `Ok(None)` for "no such holder". A caller
+// that reads absence as a zero balance — or, worse, as licence to
+// create a fresh account/card — must never be handed that answer for a
+// holder who exists merely because another terminal holds the write
+// lock mid-earn/redeem. The missing-table pin covers a gone table; a
+// contended lock is the everyday fault (concurrent terminals), and it
+// arrives through a different SQLite result (locked/busy, at prepare or
+// step). The failed lookup must also consume nothing: once the writer
+// rolls back, replaying the same lookup resolves the exact original
+// balance, twice, unchanged.
+#[test]
+fn locked_database_lookup_errors_never_reports_absence_and_replay_recovers() {
+    // Shared-cache in-memory database so a second connection contends
+    // for the same tables; the name is process-unique so parallel test
+    // processes never share it (shared cache is per-process anyway).
+    let uri = format!(
+        "file:loyalty-locked-{}?mode=memory&cache=shared",
+        std::process::id()
+    );
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+        | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
+        | rusqlite::OpenFlags::SQLITE_OPEN_URI;
+    let mut writer = Connection::open_with_flags(&uri, flags).unwrap();
+    kasirmu_core::migrations::run(&mut writer).unwrap();
+    seed_customer(&writer, "cust-locked", "Locked");
+    seed_loyalty_account(&writer, "acct-locked", "cust-locked", 500, 2_000);
+    seed_gift_card(&writer, "gc-locked", "GC-LOCKED", 50_000, "IDR");
+
+    let reader = Connection::open_with_flags(&uri, flags).unwrap();
+    reader.pragma_update(None, "busy_timeout", "0").unwrap();
+    let repo = LoyaltyRepository::new(&reader);
+    assert_eq!(
+        repo.get_account_by_customer("cust-locked")
+            .unwrap()
+            .unwrap()
+            .points,
+        500
+    );
+
+    // Another terminal mid-write on both balance tables.
+    writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    writer
+        .execute(
+            "UPDATE loyalty_accounts SET points = 499 WHERE id = 'acct-locked'",
+            [],
+        )
+        .unwrap();
+    writer
+        .execute(
+            "UPDATE gift_cards SET current_balance_minor = 49_999 WHERE id = 'gc-locked'",
+            [],
+        )
+        .unwrap();
+
+    assert!(
+        matches!(
+            repo.get_account_by_customer("cust-locked"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "a locked loyalty_accounts must error, never report no account"
+    );
+    assert!(
+        matches!(
+            repo.get_gift_card_by_number("GC-LOCKED"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "a locked gift_cards must error, never report no card"
+    );
+
+    // The writer aborts; replaying the identical lookups recovers the
+    // exact original balances — the failed attempts consumed nothing
+    // and the aborted debit never landed.
+    writer.execute_batch("ROLLBACK").unwrap();
+    for _ in 0..2 {
+        let acct = repo
+            .get_account_by_customer("cust-locked")
+            .unwrap()
+            .unwrap();
+        assert_eq!(acct.points, 500);
+        assert_eq!(acct.lifetime_points, 2_000);
+        let card = repo.get_gift_card_by_number("GC-LOCKED").unwrap().unwrap();
+        assert_eq!(card.current_balance_minor, 50_000);
+        assert_eq!(card.initial_balance_minor, 50_000);
+    }
+}
+
+// ── Invariant: non-canonical status is never laundered to spendable ──
+//
+// `status` is the third spend-decision column beside currency and
+// expiry_date, and the one the pins above never probed: the schema
+// CHECK vocabulary refuses non-canonical values at insert, so seeding
+// one needs `ignore_check_constraints` — the shape a row restored
+// with checks ignored, or written before the CHECK existed, would
+// carry. Downstream, foundation's `validate_card_for_redemption`
+// requires status == "active" exactly and `validate_card_for_top_up`
+// admits only "active"/"frozen" (a frozen card reactivates on
+// top-up), so a read door that trimmed or case-folded the stored
+// status would launder 'ACTIVE' / ' active ' into a spendable card
+// and ' frozen ' into a reactivatable one, while every canonical
+// seed still passed. Corrupt status text must project verbatim so
+// the spend doors keep refusing; a BLOB status must error like the
+// other spend-decision columns, never coerce to "active".
+#[test]
+fn noncanonical_status_projects_verbatim_never_as_spendable() {
+    let conn = fresh();
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    for (id, number, status) in [
+        ("gc-status-upper", "GC-STATUS-UPPER", "ACTIVE"),
+        ("gc-status-padded", "GC-STATUS-PADDED", " active "),
+        ("gc-status-blank", "GC-STATUS-BLANK", ""),
+        ("gc-status-frozen-pad", "GC-STATUS-FROZEN-PAD", " frozen "),
+    ] {
+        conn.execute(
+            "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, updated_at)
+             VALUES (?1, ?2, 9000, 9000, 'IDR', ?3, '', '2025-01-01', '2025-01-01')",
+            rusqlite::params![id, number, status],
+        )
+        .unwrap();
+    }
+    // x'616374697665' is the ASCII spelling of "active".
+    conn.execute(
+        "INSERT INTO gift_cards (id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, updated_at)
+         VALUES ('gc-status-blob', 'GC-STATUS-BLOB', 9000, 9000, 'IDR', x'616374697665', '', '2025-01-01', '2025-01-01')",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+    let stored_type: String = conn
+        .query_row(
+            "SELECT typeof(status) FROM gift_cards WHERE id = 'gc-status-blob'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored_type, "blob", "status seed must store BLOB");
+
+    let repo = LoyaltyRepository::new(&conn);
+    for (number, status) in [
+        ("GC-STATUS-UPPER", "ACTIVE"),
+        ("GC-STATUS-PADDED", " active "),
+        ("GC-STATUS-BLANK", ""),
+        ("GC-STATUS-FROZEN-PAD", " frozen "),
+    ] {
+        let card = repo.get_gift_card_by_number(number).unwrap().unwrap();
+        assert_eq!(
+            card.status, status,
+            "corrupt status for {number} must project verbatim, never normalized"
+        );
+        assert_ne!(
+            card.status, "active",
+            "corrupt status for {number} must never project as spendable"
+        );
+        assert_eq!(card.current_balance_minor, 9_000);
+    }
+    assert!(
+        matches!(
+            repo.get_gift_card_by_number("GC-STATUS-BLOB"),
+            Err(LoyaltyError::Db(_))
+        ),
+        "BLOB status must error, not project a card with a coerced status"
+    );
+}

@@ -1599,6 +1599,18 @@ fn first_apply_refuses_poisoned_unsigned_fields_and_legitimate_revision_still_ap
         ("change_note padded past canonical form", |r| {
             r.change_note = format!("  {}  ", r.change_note);
         }),
+        // Invisible-only change_note is the blank note with a
+        // non-empty spelling: the publish door canonicalises it to
+        // "" (it renders as no note), so a first apply storing the
+        // invisible spelling poisons the immutable history and the
+        // legitimate replay (empty note) refuses as divergent
+        // forever -- the change_note twin of invisible attribution.
+        ("invisible-only change_note", |r| {
+            r.change_note = "\u{200b}\u{feff}".to_string();
+        }),
+        ("bidi-control-only change_note", |r| {
+            r.change_note = "\u{202e}\u{2066}".to_string();
+        }),
         ("blank actor", |r| {
             r.actor = String::default();
         }),
@@ -1613,6 +1625,26 @@ fn first_apply_refuses_poisoned_unsigned_fields_and_legitimate_revision_still_ap
         }),
         ("control character in published_by", |r| {
             r.published_by = "admin\u{7}actor".to_string();
+        }),
+        // Invisible-only attribution is blank provenance with a
+        // non-empty spelling: it survives the empty/trim/control
+        // checks (format and bidi controls are neither whitespace
+        // nor `char::is_control`), renders as nobody in the
+        // immutable history, and -- stored on first apply -- makes
+        // the legitimate replay refuse as divergent forever. The
+        // mixed case pins that format and bidi characters together
+        // still name nobody.
+        ("invisible-only actor", |r| {
+            r.actor = "\u{200b}\u{feff}".to_string();
+        }),
+        ("bidi-control-only actor", |r| {
+            r.actor = "\u{202e}\u{2066}".to_string();
+        }),
+        ("invisible-only published_by", |r| {
+            r.published_by = "\u{00ad}\u{2060}".to_string();
+        }),
+        ("mixed invisible and bidi-only published_by", |r| {
+            r.published_by = "\u{200d}\u{061c}\u{200f}".to_string();
         }),
     ];
 
@@ -2278,4 +2310,393 @@ fn revision_below_one_refuses_at_apply_and_verify_doors() {
         TEST_KEY,
     );
     assert!(verify_remote_topology_revision(&genuine, &config).is_ok());
+}
+
+// Empty key_id is the absent sentinel, not an identity: every
+// revision-row reader maps a stored "" key_id to None (non_empty),
+// so a revision applied under Some("") persists with no recorded
+// provenance, and the deflated-row divergence proof -- which needs
+// a non-empty stored key_id to compare signatures -- is disabled
+// for it. Yet verify only refused a missing (None) key_id and
+// empty key *material*: a registry holding the secret under ""
+// (an unset key-id config value loaded beside a real secret)
+// authenticated a revision citing "", the twin of the empty-key
+// hole. Empty must refuse as MissingKeyId at both doors, whole,
+// before anything is stored.
+#[test]
+fn empty_key_id_refuses_at_apply_and_verify_doors() {
+    let registry = TrustedKeyRegistry::new().with_key("", TEST_KEY.to_vec());
+    let config = TopologyReplicationConfig::new("tenant-1", "org-hq", "branch-main", registry);
+    // Signed correctly under the secret registered to "", so only
+    // the empty identity is wrong.
+    let signed =
+        create_signed_remote_revision("branch-main", "tenant-1", "org-hq", 1, None, "", TEST_KEY);
+    match verify_remote_topology_revision(&signed, &config) {
+        Err(TopologyReplicationError::MissingKeyId(revision)) => assert_eq!(revision, 1),
+        other => panic!("verify must refuse empty key_id as MissingKeyId, got {other:?}"),
+    }
+
+    let mut conn = fresh_conn();
+    match apply_single_replicated_revision(&mut conn, &signed, &config) {
+        Err(TopologyReplicationError::MissingKeyId(revision)) => assert_eq!(revision, 1),
+        other => panic!("apply must refuse empty key_id as MissingKeyId, got {other:?}"),
+    }
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch-main").unwrap(),
+        0,
+        "refused empty-key_id revision must not move the watermark"
+    );
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM topology_revisions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "refused empty-key_id revision wrote a row");
+
+    // Positive control: the same secret under a real key_id still
+    // verifies and applies, so the refusal is about the empty
+    // identity, not the secret or the fixture.
+    let genuine = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+    let config = test_config("branch-main", "tenant-1");
+    assert!(verify_remote_topology_revision(&genuine, &config).is_ok());
+    assert!(matches!(
+        apply_single_replicated_revision(&mut conn, &genuine, &config),
+        Ok(RevisionApplyOutcome::Applied { revision: 1 })
+    ));
+}
+
+// Inexact key_id is the empty-key_id twin one spelling over: a
+// whitespace-only or padded identity is not producer-canonical
+// (the unsigned-attribution gate already demands that of actor /
+// published_by), yet a registry holding the secret under that exact
+// spelling -- a config value one loader trimmed and another did
+// not -- authenticated it and stored the inexact spelling as the
+// revision provenance. Worse, on a deflated duplicate the
+// divergence proof compares key_id exactly, so a divergent signed
+// replay citing the padded twin of the stored key_id skipped as
+// an idempotent duplicate instead of refusing. Present-but-inexact
+// must refuse as MissingKeyId at verify, at apply, and before the
+// duplicate shortcut; absent (None) keeps its existing meaning.
+#[test]
+fn inexact_key_id_refuses_at_verify_apply_and_duplicate_doors() {
+    for inexact in ["   ", " key-2026-v1 ", "key-2026-v1\t", "\u{200b}\u{feff}"] {
+        let registry = TrustedKeyRegistry::new().with_key(inexact, TEST_KEY.to_vec());
+        let config = TopologyReplicationConfig::new("tenant-1", "org-hq", "branch-main", registry);
+        let signed = create_signed_remote_revision(
+            "branch-main",
+            "tenant-1",
+            "org-hq",
+            1,
+            None,
+            inexact,
+            TEST_KEY,
+        );
+        match verify_remote_topology_revision(&signed, &config) {
+            Err(TopologyReplicationError::MissingKeyId(revision)) => {
+                assert_eq!(revision, 1)
+            }
+            other => panic!("verify must refuse inexact key_id {inexact:?}, got {other:?}"),
+        }
+        let mut conn = fresh_conn();
+        match apply_single_replicated_revision(&mut conn, &signed, &config) {
+            Err(TopologyReplicationError::MissingKeyId(revision)) => {
+                assert_eq!(revision, 1)
+            }
+            other => panic!("apply must refuse inexact key_id {inexact:?}, got {other:?}"),
+        }
+        assert_eq!(
+            get_local_topology_watermark(&conn, "branch-main").unwrap(),
+            0,
+            "refused inexact-key_id revision must not move the watermark"
+        );
+    }
+
+    // Duplicate door: apply the genuine revision, deflate its
+    // diagram, then replay a divergent signed envelope at the same
+    // number citing the padded twin of the stored key_id (same
+    // secret registered under both spellings). The exact-match
+    // divergence proof cannot see it as the same key, so only the
+    // inexact-identity refusal stops a silent SkippedDuplicate.
+    let mut conn = fresh_conn();
+    let config = test_config("branch-main", "tenant-1");
+    let genuine = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+    assert!(matches!(
+        apply_single_replicated_revision(&mut conn, &genuine, &config),
+        Ok(RevisionApplyOutcome::Applied { revision: 1 })
+    ));
+    conn.execute(
+        "UPDATE topology_revisions SET diagram = NULL WHERE branch_id = 'branch-main'",
+        [],
+    )
+    .unwrap();
+    let mut divergent = genuine.clone();
+    let diagram = divergent
+        .diagram
+        .as_deref()
+        .unwrap()
+        .replace("Main Branch", "Divergent Branch");
+    let canonical =
+        canonical_topology_revision_payload("tenant-1", "org-hq", "branch-main", 1, None, &diagram);
+    divergent.signature = Some(sign_topology_revision_payload(TEST_KEY, &canonical));
+    divergent.diagram = Some(diagram);
+    divergent.key_id = Some(format!(" {TEST_KEY_ID} "));
+    let registry = TrustedKeyRegistry::new()
+        .with_key(TEST_KEY_ID, TEST_KEY.to_vec())
+        .with_key(format!(" {TEST_KEY_ID} "), TEST_KEY.to_vec());
+    let config = TopologyReplicationConfig::new("tenant-1", "org-hq", "branch-main", registry);
+    match apply_single_replicated_revision(&mut conn, &divergent, &config) {
+        Err(TopologyReplicationError::MissingKeyId(revision)) => assert_eq!(revision, 1),
+        other => panic!("padded-key divergent duplicate must refuse, not skip, got {other:?}"),
+    }
+}
+
+// ── Concurrent duplicate apply (I4 under a real race) ─────────────────
+
+/// Two terminals' replication cycles (or a cycle racing a local save)
+/// applying the SAME revision concurrently: the loser must report the
+/// idempotent `SkippedDuplicate`, never a raw UNIQUE-constraint
+/// database error. The watermark read and the insert must be one
+/// decision under the write lock (the save door already takes
+/// `IMMEDIATE` for this TOCTOU shape); reading the watermark outside
+/// the transaction lets both racers pass the duplicate check, and
+/// the loser's insert then faults the whole replication cycle --
+/// which a retry would report as a clean skip, so the error is pure
+/// noise that can mask a real failure in the same cycle.
+///
+/// Forced, not hoped for: the rival connection stages the identical
+/// revision row uncommitted under its write lock and releases it only
+/// when the loser's busy handler reports the loser is BLOCKED on that
+/// lock (bounded at the production 5 s busy_timeout, so a regression
+/// that takes no lock before the watermark read fails here instead
+/// of hanging or silently running after the rival's commit).
+#[test]
+fn concurrent_duplicate_apply_skips_instead_of_unique_constraint_error() {
+    static LOSER_IS_WAITING: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    LOSER_IS_WAITING.store(false, std::sync::atomic::Ordering::SeqCst);
+    static LOSER_WAITING_TX: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>> =
+        std::sync::Mutex::new(None);
+    fn note_loser_is_waiting(_attempts: i32) -> bool {
+        if !LOSER_IS_WAITING.swap(true, std::sync::atomic::Ordering::SeqCst)
+            && let Some(tx) = LOSER_WAITING_TX.lock().unwrap().as_ref()
+        {
+            let _ = tx.send(());
+        }
+        true
+    }
+
+    let dir = std::env::temp_dir().join(format!(
+        "kasirmu-topology-replication-race-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db_path = dir.join("kasir.db");
+    {
+        let mut file_conn = Connection::open(&db_path).unwrap();
+        {
+            let template = fresh_conn();
+            let backup = rusqlite::backup::Backup::new(&template, &mut file_conn).unwrap();
+            backup
+                .run_to_completion(10, std::time::Duration::from_millis(0), None)
+                .unwrap();
+        }
+        file_conn
+            .pragma_update(None, "journal_mode", "WAL")
+            .unwrap();
+    }
+
+    let config = test_config("branch-main", "tenant-1");
+    let rev1 = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (loser_waiting_tx, loser_waiting_rx) = std::sync::mpsc::channel();
+    let rival = {
+        let db_path = db_path.clone();
+        let winner = rev1.clone();
+        std::thread::spawn(move || {
+            let mut conn_b = Connection::open(&db_path).unwrap();
+            conn_b.pragma_update(None, "busy_timeout", "5000").unwrap();
+            let tx = conn_b
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .unwrap();
+            // The winner's row, exactly as its apply would store it.
+            tx.execute(
+                "INSERT INTO topology_revisions
+                    (id, branch_id, tenant_id, revision, change_note, diagram,
+                     workspace_creations, workspace_updates, workspace_archives,
+                     node_count, wire_count, contract_schema_version,
+                     pinned, published_at, published_by,
+                     org_id, actor, key_id, signature, base_revision)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+                         0, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                rusqlite::params![
+                    winner.id,
+                    winner.branch_id,
+                    winner.tenant_id,
+                    winner.revision,
+                    winner.change_note,
+                    winner.diagram,
+                    winner.workspace_creations,
+                    winner.workspace_updates,
+                    winner.workspace_archives,
+                    winner.node_count,
+                    winner.wire_count,
+                    winner.contract_schema_version,
+                    winner.published_at,
+                    winner.published_by,
+                    winner.org_id,
+                    winner.actor,
+                    winner.key_id,
+                    winner.signature,
+                    winner.base_revision,
+                ],
+            )
+            .unwrap();
+            locked_tx.send(()).unwrap();
+            let _ = loser_waiting_rx.recv_timeout(std::time::Duration::from_secs(5));
+            tx.commit().unwrap();
+        })
+    };
+    locked_rx.recv().unwrap();
+
+    let mut conn_a = Connection::open(&db_path).unwrap();
+    conn_a.pragma_update(None, "busy_timeout", "5000").unwrap();
+    // rusqlite's `busy_handler` takes a function pointer, so it
+    // reports through a static mailbox instead of capturing.
+    LOSER_WAITING_TX.lock().unwrap().replace(loser_waiting_tx);
+    conn_a.busy_handler(Some(note_loser_is_waiting)).unwrap();
+    let outcome = apply_single_replicated_revision(&mut conn_a, &rev1, &config);
+    rival.join().unwrap();
+
+    assert!(
+        LOSER_IS_WAITING.load(std::sync::atomic::Ordering::SeqCst),
+        "the losing apply must have BLOCKED on the winner's write lock; \
+         it never entered the race window"
+    );
+    assert_eq!(
+        outcome.expect("concurrent duplicate apply must not error"),
+        RevisionApplyOutcome::SkippedDuplicate { revision: 1 },
+        "the loser of a concurrent duplicate apply is an idempotent skip (I4)"
+    );
+    let rows: i64 = conn_a
+        .query_row(
+            "SELECT COUNT(*) FROM topology_revisions WHERE branch_id = 'branch-main'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 1, "exactly the winner's revision row survives");
+    assert_eq!(
+        get_local_topology_watermark(&conn_a, "branch-main").unwrap(),
+        1
+    );
+    drop(conn_a); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn uppercase_signature_hex_refuses_first_apply_and_never_false_conflicts_a_deflated_row() {
+    // The producer mints signatures with `hex::encode`, whose
+    // spelling is lowercase, and the apply door stores the
+    // signature verbatim. `hex::decode` also accepts the uppercase
+    // spelling of the same HMAC bytes, so a mutated transport copy
+    // carrying uppercase hex verified whole and poisoned the
+    // immutable row with a non-canonical signature. Once that row
+    // deflated, the duplicate divergence proof compared signature
+    // STRINGS under the same key: the legitimate lowercase replay
+    // of the identical revision then read as different content and
+    // refused as a conflict forever, instead of the idempotent
+    // skip I4 promises. Refuse the non-canonical spelling whole at
+    // verify (watermark unmoved, legitimate revision still
+    // applies), and judge the deflated proof on hex content, not
+    // case, so a row stored before the gate still replays.
+    let config = test_config("branch-main", "tenant-1");
+    let legitimate = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+    let canonical = legitimate.signature.clone().unwrap();
+    let uppercase = canonical.to_uppercase();
+    assert_ne!(
+        uppercase, canonical,
+        "precondition: the fixture signature carries hex letters"
+    );
+
+    // First apply of the uppercase spelling refuses whole.
+    let mut conn = fresh_conn();
+    let mut poisoned = legitimate.clone();
+    poisoned.signature = Some(uppercase.clone());
+    let err = apply_single_replicated_revision(&mut conn, &poisoned, &config)
+        .expect_err("uppercase signature hex is not the producer-canonical spelling");
+    assert!(
+        matches!(
+            err,
+            TopologyReplicationError::InvalidSignature { revision: 1, .. }
+        ),
+        "expected InvalidSignature refusal, got {err:?}"
+    );
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch-main").unwrap(),
+        0,
+        "refusal must not advance the watermark"
+    );
+
+    // The legitimate lowercase revision still applies, and its
+    // stored signature is the canonical spelling.
+    let outcome = apply_single_replicated_revision(&mut conn, &legitimate, &config)
+        .expect("legitimate revision must still apply");
+    assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 1 });
+    let stored: String = conn
+        .query_row(
+            "SELECT signature FROM topology_revisions \
+             WHERE branch_id = 'branch-main' AND revision = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, canonical);
+
+    // A row stored with the uppercase spelling before the gate
+    // (simulated by rewriting the stored signature), once
+    // deflated, must still recognise the legitimate replay as the
+    // same content: hex case is spelling, not a different diagram.
+    conn.execute(
+        "UPDATE topology_revisions SET signature = ?1, diagram = NULL \
+         WHERE branch_id = 'branch-main' AND revision = 1",
+        rusqlite::params![uppercase],
+    )
+    .unwrap();
+    let outcome = apply_single_replicated_revision(&mut conn, &legitimate, &config)
+        .expect("legitimate replay against a deflated uppercase-signed row must skip");
+    assert_eq!(
+        outcome,
+        RevisionApplyOutcome::SkippedDuplicate { revision: 1 }
+    );
 }

@@ -1207,11 +1207,37 @@ func subscriptionTimes(sub *paddleSubscription, tier string) (startsAt, expiresA
 	expiresAt = calculateExpiry(tier).Format(time.RFC3339)
 
 	if sub.CurrentBillingPeriod != nil {
-		if t, err := time.Parse(time.RFC3339, sub.CurrentBillingPeriod.StartsAt); err == nil {
-			startsAt = t.UTC().Format(time.RFC3339)
+		if sub.CurrentBillingPeriod.StartsAt != "" {
+			if t, err := time.Parse(time.RFC3339, sub.CurrentBillingPeriod.StartsAt); err != nil {
+				log.Printf("paddle subscription %s: current_billing_period starts_at %q is unparseable; using now as starts_at", sub.ID, sub.CurrentBillingPeriod.StartsAt)
+			} else if t.After(now.AddDate(10, 0, 0)) {
+				// Same ten-year house bound as the period end
+				// below: a far-future start is a dashboard
+				// misconfiguration or provider anomaly, not a
+				// paid term. Honouring it would persist and
+				// re-sign a licence whose validity window is
+				// inverted (starts millennia after it expires)
+				// and, since the current subscription resolves
+				// by latest starts_at, permanently shadow every
+				// legitimate later subscription. Keep now as
+				// the start and say so.
+				log.Printf("paddle subscription %s: current_billing_period starts_at %s exceeds the 10-year term bound; using now as starts_at", sub.ID, sub.CurrentBillingPeriod.StartsAt)
+			} else {
+				startsAt = t.UTC().Format(time.RFC3339)
+			}
 		}
 		if t, err := time.Parse(time.RFC3339, sub.CurrentBillingPeriod.EndsAt); err == nil {
-			expiresAt = t.UTC().Format(time.RFC3339)
+			// Same ten-year house bound as the billing-cycle
+			// frequency below: a period end beyond it is a
+			// dashboard misconfiguration or provider anomaly, not
+			// a paid term, and honouring it would mint a signed
+			// licence expiring millennia out. Keep the tier
+			// default expiry and say so.
+			if t.After(now.AddDate(10, 0, 0)) {
+				log.Printf("paddle subscription %s: current_billing_period ends_at %s exceeds the 10-year term bound; using tier default expiry", sub.ID, sub.CurrentBillingPeriod.EndsAt)
+			} else {
+				expiresAt = t.UTC().Format(time.RFC3339)
+			}
 		}
 		return startsAt, expiresAt
 	}
@@ -1219,6 +1245,28 @@ func subscriptionTimes(sub *paddleSubscription, tier string) (startsAt, expiresA
 		freq := sub.BillingCycle.Frequency
 		if freq <= 0 {
 			freq = 1
+		}
+		// The house bound for a granted term is ten years (admin
+		// grant: months <= 120, expires_at within 10 years). A cycle
+		// beyond it is a dashboard misconfiguration or provider
+		// anomaly, not a paid term: honouring it would mint a signed
+		// licence expiring millennia out (year x100000 formats as
+		// year 102027, not even RFC 3339), and a week frequency large
+		// enough to overflow 7*freq wraps the expiry into the past
+		// for a paying tenant. Treat it like an unparseable billing
+		// period: keep the tier default expiry and say so.
+		maxFreq := 120 // month (and the unknown-interval default)
+		switch sub.BillingCycle.Interval {
+		case "day":
+			maxFreq = 3653
+		case "week":
+			maxFreq = 521
+		case "year":
+			maxFreq = 10
+		}
+		if freq > maxFreq {
+			log.Printf("paddle subscription %s: billing_cycle %s x%d exceeds the 10-year term bound; using tier default expiry", sub.ID, sub.BillingCycle.Interval, freq)
+			return startsAt, expiresAt
 		}
 		var end time.Time
 		switch sub.BillingCycle.Interval {
@@ -1849,10 +1897,32 @@ func paddleSetGrace(app core.App, ev paddleEvent) error {
 		// dates as "2006-01-02 15:04:05.000Z", which RFC 3339 parsing
 		// rejects (mustParseTime would silently fall back to now).
 		graceUntil = calculateGraceUntil(subRecord.GetString("tier_key"), subRecord.GetDateTime("expires_at").Time()).Format(time.RFC3339)
-	} else if sub.ScheduledChange != nil && sub.ScheduledChange.EffectiveAt != "" {
-		graceUntil = sub.ScheduledChange.EffectiveAt
-	} else if sub.CurrentBillingPeriod != nil && sub.CurrentBillingPeriod.EndsAt != "" {
-		graceUntil = sub.CurrentBillingPeriod.EndsAt
+	} else {
+		// The snapshot's grace candidate (scheduled cancellation, else
+		// billing period end) was honoured verbatim: an absurd
+		// timestamp minted a signed grace_period payload running
+		// millennia past the paid period, and an unparseable one was
+		// signed as-is. Same ten-year house bound as subscriptionTimes:
+		// a candidate beyond it, or unparseable, is treated like an
+		// absent one — grace stays at the paid period end on the
+		// record. A candidate inside the bound (including a past
+		// effective date: an immediate cancellation) still stands,
+		// normalized to UTC.
+		candidate, source := "", ""
+		if sub.ScheduledChange != nil && sub.ScheduledChange.EffectiveAt != "" {
+			candidate, source = sub.ScheduledChange.EffectiveAt, "scheduled_change effective_at"
+		} else if sub.CurrentBillingPeriod != nil && sub.CurrentBillingPeriod.EndsAt != "" {
+			candidate, source = sub.CurrentBillingPeriod.EndsAt, "current_billing_period ends_at"
+		}
+		if candidate != "" {
+			if t, err := time.Parse(time.RFC3339, candidate); err != nil {
+				log.Printf("paddle subscription %s: %s %q is unparseable; using paid period end as grace_until", sub.ID, source, candidate)
+			} else if t.After(time.Now().UTC().AddDate(10, 0, 0)) {
+				log.Printf("paddle subscription %s: %s %s exceeds the 10-year term bound; using paid period end as grace_until", sub.ID, source, candidate)
+			} else {
+				graceUntil = t.UTC().Format(time.RFC3339)
+			}
+		}
 	}
 	return paddleDowngradeSubscriptionLocked(app, subRecord, graceUntil, ev.EventType)
 }

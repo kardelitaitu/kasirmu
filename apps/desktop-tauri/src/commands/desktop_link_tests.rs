@@ -346,6 +346,50 @@ mod doors {
         assert_eq!(claimed.tenant_id.as_deref(), Some("tenant-99"));
     }
 
+    #[tokio::test]
+    async fn a_claimed_poll_answers_the_email_trimmed_or_absent() {
+        // The claimed email is the only account identity the wizard
+        // shows before provisioning ("Linked to {email}"), and it
+        // falls back to a generic label only when the field is
+        // absent -- a blank-after-trim string is not absent, so it
+        // would defeat that fallback and leave the operator
+        // provisioning under a tenant whose account was never shown.
+        // Unlike the email-consume door, no core guard judges this
+        // field: the shell judges tenant and credential only. Answer
+        // the email as the tenant is answered, trimmed, with blank
+        // read as absent; the claim itself still stands on its
+        // tenant and credential.
+        let _guard = env_lock().await;
+        let claimed_body = |email: &str| {
+            format!(
+                r#"{{"status":"claimed","tenant_id":"tenant-99","email":"{email}","terminal":{{"issued":true,"terminalId":"mach-desktop-1","deviceSecret":"sec-123"}}}}"#
+            )
+        };
+        let (origin, server) = multi_shot_server(vec![
+            ("HTTP/1.1 200 OK", claimed_body("   ")),
+            ("HTTP/1.1 200 OK", claimed_body(" owner@kasir.mu ")),
+        ]);
+        // SAFETY: env_lock held for the whole case; removed before release.
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
+        let app = pre_session_app();
+        let state = app.state::<AppState>();
+
+        let blank = poll_device_pairing("token-xyz".into(), state.clone())
+            .await
+            .expect("a blank email does not undo a proven claim");
+        let padded = poll_device_pairing("token-xyz".into(), state.clone())
+            .await
+            .expect("a padded email still claims");
+        let _ = server.join().expect("server thread");
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
+
+        assert_eq!(
+            blank.email, None,
+            "blank reads as absent, not as an account"
+        );
+        assert_eq!(padded.email.as_deref(), Some("owner@kasir.mu"));
+    }
+
     fn seeded_app() -> tauri::App<tauri::test::MockRuntime> {
         let conn = migrations::fresh_db();
         // A pre-M3c plaintext row is still accepted by sealed_api_key (see

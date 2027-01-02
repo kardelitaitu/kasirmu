@@ -56,6 +56,26 @@ fn a_clean_200_is_operational_with_no_cause() {
 }
 
 #[test]
+fn an_ok_body_on_a_non_2xx_is_not_operational() {
+    // The producer answers 503 only with a degraded body, so an "ok"
+    // payload on a non-2xx is contradictory: something answered, but
+    // not with a success. Trusting the body alone reported
+    // Operational -- and ping rendered "Connected" -- for a 503, a
+    // 404 from a wrong service, or a 401 from an intercepting proxy
+    // that happened to carry a health-shaped body. Degraded, not
+    // Unavailable: a parsable payload still means a service talked.
+    for status in [401, 404, 503] {
+        let (state, cause) = classify_license_health(status, Some(&body(OK_BODY)));
+        assert_eq!(state, HealthState::Degraded, "HTTP {status}");
+        assert_eq!(
+            cause.as_deref(),
+            Some(format!("HTTP {status}").as_str()),
+            "HTTP {status}"
+        );
+    }
+}
+
+#[test]
 fn an_unparsable_200_is_unavailable_rather_than_a_guess_at_ok() {
     // A proxy that answers 200 with an HTML error page is not a healthy
     // service. Reading "it returned 2xx" as ok would be the same mistake in

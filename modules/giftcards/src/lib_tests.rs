@@ -1965,3 +1965,437 @@ fn list_query_debug_unredacts_the_bearer_search_term_the_filter_redacts() {
         "hazard: list params Debug currently prints the bearer          search term: {params_dbg}"
     );
 }
+
+#[test]
+fn replay_door_honours_exact_amount_when_sale_closed_and_fully_tendered() {
+    // Failure-injection pin, replay composition twin of the
+    // card-state hazard above: the NORMAL retry of a landed
+    // redemption meets a sale that has since completed and a due
+    // ledger that already counts the original tender. Both fresh-
+    // debit doors therefore refuse the exact retry -- the sale door
+    // on `sale_id` (closed for settlement) and the due door on
+    // `sale_id`/`amount_minor` (nothing, or not enough, left due)
+    // -- while the replay door honours it. Replay lookup must run
+    // before those doors (core does, ADR-82 D5), or a cashier
+    // retrying a sale the card already paid in full is told the
+    // tender failed and invites a void or a second tender for a
+    // paid sale. This pin fixes the three pure facts that make
+    // that order load-bearing at this vertical's surface.
+    let original_amount = 5_000;
+    let stored_delta = -original_amount;
+
+    // The card paid the whole sale; the sale then completed.
+    let mut sale = settlement_row(original_amount);
+    sale.status = "completed".into();
+    models::validate_replay_amount(stored_delta, original_amount, "sale-1", "IDR")
+        .expect("exact replay is honoured after the sale completed");
+    assert_eq!(
+        refusal_field(models::validate_sale_for_redemption(
+            &sale, "sale-1", "IDR", None
+        )),
+        "sale_id",
+        "sale door refuses a fresh tender on the completed sale"
+    );
+    assert_eq!(
+        refusal_field(models::validate_redemption_due(
+            original_amount,
+            &sale,
+            "sale-1",
+            0,
+            0,
+            0,
+            original_amount,
+        )),
+        "sale_id",
+        "due door refuses: the original tender already covers the sale"
+    );
+
+    // Partial-tender twin: the sale is still open, but the due
+    // ledger already counts the original 5_000, leaving only
+    // 3_000 due -- the exact retry exceeds it and the due door
+    // refuses on the amount, while the replay door still honours.
+    let open_sale = settlement_row(8_000);
+    assert_eq!(
+        refusal_field(models::validate_redemption_due(
+            original_amount,
+            &open_sale,
+            "sale-1",
+            0,
+            0,
+            0,
+            original_amount,
+        )),
+        "amount_minor",
+        "due door refuses the retry amount above the remaining due"
+    );
+    models::validate_replay_amount(stored_delta, original_amount, "sale-1", "IDR")
+        .expect("exact replay is honoured against the open sale too");
+
+    // The replay door is not a blanket Ok in either state: a
+    // different amount still refuses, so honouring the retry
+    // cannot book a tender that never left the card.
+    assert_eq!(
+        refusal_field(models::validate_replay_amount(
+            stored_delta,
+            original_amount + 1,
+            "sale-1",
+            "IDR"
+        )),
+        "amount_minor",
+        "non-exact replay still refuses"
+    );
+
+    // Control: before the original debit lands, the same amount
+    // is a legitimate fresh redemption -- open sale, full amount
+    // due -- so the refusals above are the landed tender and the
+    // closed sale, not the amount itself.
+    let fresh_sale = settlement_row(original_amount);
+    assert!(models::validate_sale_for_redemption(&fresh_sale, "sale-1", "IDR", None).is_ok());
+    assert_eq!(
+        models::validate_redemption_due(original_amount, &fresh_sale, "sale-1", 0, 0, 0, 0)
+            .unwrap(),
+        original_amount,
+        "fresh redemption of the full amount is admitted"
+    );
+}
+
+#[test]
+fn top_up_doors_admit_corrupt_negative_balance_the_redemption_door_refuses() {
+    // Hazard pin, twin asymmetry on corrupt stored balance: the
+    // redemption door refuses a negative-balance card (balance <
+    // amount for any positive amount), but neither top-up door reads
+    // the balance at all -- the amount door bounds only the amount,
+    // the card door checks status/expiry/currency. Core's top-up
+    // UPDATE then computes MAX(current_balance_minor, 0) + amount, so
+    // a card at -5_000 topped up by 100 lands at 100: the negative
+    // 5_000 is silently forgiven and the ledger delta (+100) no
+    // longer explains the balance jump (+5_100). Stored value is
+    // created from a corrupt/synced row with no refusal anywhere.
+    // The durable fix belongs in the top-up card door (refuse a
+    // negative stored balance, like the redemption twin effectively
+    // does) or in core's clamp; when it lands, the Ok assertions
+    // below must flip deliberately.
+    for status in ["active", "frozen"] {
+        let corrupt = gift_card(-5_000, status, None);
+        assert!(
+            models::validate_top_up_amount(100).is_ok(),
+            "amount door admits a small positive top-up ({status})"
+        );
+        assert!(
+            models::validate_card_for_top_up(&corrupt, Some("IDR")).is_ok(),
+            "top-up card door admits negative balance ({status})"
+        );
+    }
+
+    // Twin contrast: the same corrupt card cannot spend even one
+    // minor unit, so the asymmetry is the top-up doors, not a
+    // blanket acceptance of negative balances.
+    let corrupt_active = gift_card(-5_000, "active", None);
+    assert_eq!(
+        refusal_field(models::validate_card_for_redemption(
+            &corrupt_active,
+            1,
+            Some("IDR")
+        )),
+        "current_balance_minor",
+        "redemption door refuses the corrupt negative balance"
+    );
+
+    // The top-up doors are not blanket Ok: a non-positive amount
+    // and a terminal status still refuse, so the admission above
+    // is specifically the unread balance.
+    assert_eq!(
+        refusal_field(models::validate_top_up_amount(0)),
+        "amount_minor"
+    );
+    let corrupt_redeemed = gift_card(-5_000, "redeemed", None);
+    assert_eq!(
+        refusal_field(models::validate_card_for_top_up(
+            &corrupt_redeemed,
+            Some("IDR")
+        )),
+        "status"
+    );
+
+    // Control: a zero-balance active card tops up cleanly, so the
+    // hazard is the negative stored value, not top-up itself.
+    let empty = gift_card(0, "active", None);
+    assert!(models::validate_card_for_top_up(&empty, Some("IDR")).is_ok());
+}
+
+#[test]
+fn replay_door_has_no_denomination_guard_so_card_door_order_is_load_bearing() {
+    // Hazard pin, denomination twin of the replay-after-drain pin
+    // above: the replay door compares only the amount. Its
+    // `card_currency` argument formats the refusal message; there
+    // is no caller-currency input, so an exact-amount retry quoted
+    // in a different denomination is honoured by this door alone.
+    // Today the denomination is protected only because core runs
+    // the card door (status -> expiry -> currency -> balance)
+    // BEFORE the replay lookup -- the same order that breaks
+    // replay-after-drain. The sale door cannot substitute: replay
+    // lookup deliberately runs before the sale checks so a
+    // completed sale still returns its original transaction. So
+    // the drain fix must not simply move replay first; it has to
+    // carry the currency refusal into the replay path (or run
+    // `refuse_currency_mismatch` before honouring the stored
+    // debit) while skipping status/expiry/balance. Otherwise a
+    // retry entered as 5_000 USD against a 5_000 IDR debit answers
+    // Ok and the settlement books a tender in a denomination the
+    // card never paid. When that fix lands, the replay-door Ok
+    // below must flip deliberately for the mismatched caller.
+    let original_amount = 5_000;
+    let stored_delta = -original_amount;
+    let funded = gift_card(original_amount, "active", None);
+
+    // The replay door honours the exact amount with no way to
+    // express that the retry was quoted in USD.
+    models::validate_replay_amount(stored_delta, original_amount, "sale-1", "IDR")
+        .expect("exact replay is honoured by the replay door alone");
+
+    // The card door is currently the only denomination guard on
+    // that retry, and it refuses with the card denomination first.
+    assert_eq!(
+        models::validate_card_for_redemption(&funded, original_amount, Some("USD")).unwrap_err(),
+        GiftCardRefusal::CurrencyMismatch("IDR".into(), "USD".into()),
+        "card door refuses the wrong-denomination retry"
+    );
+    assert_eq!(
+        models::refuse_currency_mismatch(Some("USD"), "IDR").unwrap_err(),
+        GiftCardRefusal::CurrencyMismatch("IDR".into(), "USD".into()),
+        "the standalone currency refusal the replay path would need"
+    );
+
+    // Nor can the sale door guard the retry denomination: it
+    // compares the sale currency against the card denomination
+    // (both IDR here, so it passes) and likewise has no
+    // caller-currency input -- and replay lookup runs before it
+    // by design (completed-sale replay) regardless.
+    let sale = settlement_row(original_amount);
+    assert!(
+        models::validate_sale_for_redemption(&sale, "sale-1", "IDR", None).is_ok(),
+        "sale door passes card/sale denomination and never sees the caller currency"
+    );
+
+    // Controls: the same retry in the card denomination passes
+    // every door, and a non-exact amount still refuses at the
+    // replay door, so the hazard is specifically the missing
+    // caller-currency input, not replay honouring itself.
+    assert!(models::validate_card_for_redemption(&funded, original_amount, Some("IDR")).is_ok());
+    assert!(models::refuse_currency_mismatch(Some("IDR"), "IDR").is_ok());
+    assert_eq!(
+        refusal_field(models::validate_replay_amount(
+            stored_delta,
+            original_amount + 1,
+            "sale-1",
+            "IDR"
+        )),
+        "amount_minor",
+        "non-exact replay still refuses"
+    );
+}
+
+#[test]
+fn top_up_doors_never_bound_the_cumulative_balance_against_the_money_ceiling() {
+    // Hazard pin, cumulative twin of the per-amount ceiling: issue
+    // and top-up amounts are each capped at the money ceiling
+    // (1e12 minor units, pinned above) because stored value minted
+    // above it poisons balance aggregates. But no top-up door ever
+    // sees balance and amount together -- the amount door bounds
+    // only the amount, the card door takes no amount at all -- so
+    // a card already AT the ceiling accepts another full-ceiling
+    // top-up, and repeats mint stored value without bound short
+    // of i64. Core's guarded UPDATE is the only remaining check
+    // and it guards i64 overflow only (`MAX(balance, 0) <=
+    // i64::MAX - amount`), not the ceiling. The durable fix gives
+    // the card door the amount (refuse when balance + amount
+    // exceeds the ceiling, checked) or adds the ceiling to core's
+    // UPDATE predicate; when it lands, the Ok assertions below
+    // must flip deliberately.
+    let ceiling = 1_000_000_000_000_i64;
+    for status in ["active", "frozen"] {
+        let at_ceiling = gift_card(ceiling, status, None);
+        assert!(
+            models::validate_top_up_amount(ceiling).is_ok(),
+            "amount door admits a full-ceiling top-up ({status})"
+        );
+        assert!(
+            models::validate_card_for_top_up(&at_ceiling, Some("IDR")).is_ok(),
+            "card door admits a card already at the ceiling ({status})"
+        );
+        // Even one minor unit past the ceiling is admitted by both
+        // doors, so the gap is the unread sum, not a boundary
+        // rounding choice.
+        assert!(models::validate_top_up_amount(1).is_ok());
+    }
+
+    // The doors are not blanket Ok: an amount one unit over the
+    // ceiling and a terminal status still refuse, so the
+    // admission above is specifically the cumulative sum.
+    assert_eq!(
+        refusal_field(models::validate_top_up_amount(ceiling + 1)),
+        "amount_minor"
+    );
+    let redeemed_at_ceiling = gift_card(ceiling, "redeemed", None);
+    assert_eq!(
+        refusal_field(models::validate_card_for_top_up(
+            &redeemed_at_ceiling,
+            Some("IDR")
+        )),
+        "status"
+    );
+
+    // Control: a zero-balance card taking a full-ceiling top-up
+    // lands exactly at the ceiling and passes both doors, so the
+    // hazard is topping up an already-funded card, not the
+    // ceiling amount itself.
+    let empty = gift_card(0, "active", None);
+    assert!(models::validate_card_for_top_up(&empty, Some("IDR")).is_ok());
+    assert!(models::validate_top_up_amount(ceiling).is_ok());
+}
+
+#[test]
+fn money_doors_refuse_garbage_denomination_when_both_sides_agree() {
+    // Flipped hazard pin: every money door used to check denomination
+    // by string equality alone, so a corrupt/synced stored row whose
+    // garbage denomination the caller (or sale) agreed with passed
+    // the redemption, top-up, and sale doors, and stored value moved
+    // in a denomination with no defined minor-unit exponent: 5_000
+    // could be 5_000 units or 50.00 depending on the exponent nobody
+    // checked. The doors now validate the agreed code itself, the
+    // same canonical-code rule the issue door mints under, and
+    // refuse on the currency field.
+    for garbage in ["", "ID", "garbage!"] {
+        let mut card = gift_card(5_000, "active", None);
+        card.currency = garbage.into();
+        assert_eq!(
+            refusal_field(models::validate_card_for_redemption(
+                &card,
+                5_000,
+                Some(garbage)
+            )),
+            "currency",
+            "redemption door refuses agreed garbage denomination {garbage:?}"
+        );
+        assert_eq!(
+            refusal_field(models::validate_card_for_top_up(&card, Some(garbage))),
+            "currency",
+            "top-up door refuses agreed garbage denomination {garbage:?}"
+        );
+        let mut sale = settlement_row(5_000);
+        sale.currency = garbage.into();
+        assert_eq!(
+            refusal_field(models::validate_sale_for_redemption(
+                &sale, "sale-1", garbage, None
+            )),
+            "currency",
+            "sale door refuses agreed garbage denomination {garbage:?}"
+        );
+    }
+
+    // The ledger-note helper still falls back to the USD exponent for
+    // a malformed code (a note must never fail to render), but the
+    // doors above now refuse before any debit can be recorded with
+    // such a note, so the invented denomination is unreachable on
+    // the money path.
+    assert_eq!(
+        models::redeem_ledger_note(5_000, "garbage!", "s1"),
+        "Redeemed 50.00 on sale s1"
+    );
+
+    // Controls: the issue door refuses to mint this denomination,
+    // so the refusal above needs a corrupt/synced stored row, not an
+    // operator typo at issuance; a garbage stored code against a
+    // real caller currency still refuses as a mismatch; and a valid
+    // agreed denomination passes, so the refusal is specifically
+    // the unvalidated agreement.
+    let issue = IssueGiftCardInput {
+        card_number: "GC-1".into(),
+        initial_amount_minor: 5_000,
+        currency: "garbage!".into(),
+        issued_to: None,
+        created_by: "staff-1".into(),
+        expiry_date: None,
+    };
+    assert_eq!(
+        refusal_field(models::validate_issue_input(&issue)),
+        "currency",
+        "issue door refuses the garbage denomination the money doors now refuse too"
+    );
+    assert_eq!(
+        models::refuse_currency_mismatch(Some("IDR"), "garbage!").unwrap_err(),
+        GiftCardRefusal::CurrencyMismatch("garbage!".into(), "IDR".into()),
+        "garbage against a real denomination still refuses"
+    );
+    let funded = gift_card(5_000, "active", None);
+    assert!(models::validate_card_for_redemption(&funded, 5_000, Some("IDR")).is_ok());
+}
+
+#[test]
+fn replay_and_due_doors_refuse_noncanonical_denomination() {
+    // Parity pin for the two money doors the agreed-garbage pin above
+    // does not reach: the idempotent-replay door and the amount-due
+    // door. Both gained the canonical-denomination refusal with the
+    // other money doors, but at this surface only redemption, top-up,
+    // and sale were pinned, and only for empty/short/garbage codes.
+    // A replay honoured in a non-canonical denomination answers
+    // "redeemed" for stored value whose minor-unit exponent is
+    // undefined, and a due derivation in such a denomination caps
+    // the debit by a number nobody can denominate; lower-case and
+    // padded codes refuse here rather than canonicalising, because
+    // the stored row was minted canonical and anything else is a
+    // corrupt/synced row. Door order: the positive-amount refusal
+    // still wins over the denomination refusal on both doors.
+    for noncanonical in ["", "ID", "garbage!", "idr", " IDR", "IDR "] {
+        assert_eq!(
+            refusal_field(models::validate_replay_amount(
+                -5_000,
+                5_000,
+                "sale-1",
+                noncanonical
+            )),
+            "currency",
+            "exact replay in non-canonical denomination {noncanonical:?} must refuse"
+        );
+
+        let mut sale = settlement_row(10_000);
+        sale.currency = noncanonical.into();
+        assert_eq!(
+            refusal_field(models::validate_redemption_due(
+                5_000, &sale, "sale-1", 0, 0, 0, 0
+            )),
+            "currency",
+            "due derivation in non-canonical denomination {noncanonical:?} must refuse"
+        );
+    }
+
+    // Amount door first: a non-positive amount refuses on the amount
+    // even when the denomination is also non-canonical, so the
+    // denomination check cannot mask the sign refusal.
+    assert_eq!(
+        refusal_field(models::validate_replay_amount(-5_000, 0, "sale-1", "idr")),
+        "amount_minor",
+        "replay amount refusal precedes denomination"
+    );
+    let mut sale = settlement_row(10_000);
+    sale.currency = "idr".into();
+    assert_eq!(
+        refusal_field(models::validate_redemption_due(
+            0, &sale, "sale-1", 0, 0, 0, 0
+        )),
+        "amount_minor",
+        "due amount refusal precedes denomination"
+    );
+
+    // Controls: the same exact replay and due derivation in the
+    // canonical denomination pass, so the refusals above are
+    // specifically the denomination, not replay/due themselves.
+    models::validate_replay_amount(-5_000, 5_000, "sale-1", "IDR")
+        .expect("exact replay in canonical denomination is honoured");
+    let sale = settlement_row(10_000);
+    assert_eq!(
+        models::validate_redemption_due(5_000, &sale, "sale-1", 0, 0, 0, 0).unwrap(),
+        10_000,
+        "due derivation in canonical denomination returns the due"
+    );
+}

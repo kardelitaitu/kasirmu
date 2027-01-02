@@ -363,6 +363,46 @@ fn seed_lru_does_not_count_a_symlinked_image_at_its_targets_size() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+#[tokio::test]
+async fn cached_image_verifies_missing_and_non_regular_entries_as_absent() {
+    let tmp =
+        crate::state::test_scratch_root().join(format!("oz-imgverify-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let missing = tmp.join("missing.webp");
+    assert!(
+        !cached_image_verifies(&missing, "aaaaaaaaaaaaaaaa")
+            .await
+            .unwrap()
+    );
+    let directory = tmp.join("directory.webp");
+    std::fs::create_dir_all(&directory).unwrap();
+    assert!(
+        !cached_image_verifies(&directory, "aaaaaaaaaaaaaaaa")
+            .await
+            .unwrap()
+    );
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cached_image_verifies_propagates_a_symlink_loop_error() {
+    let tmp = crate::state::test_scratch_root()
+        .join(format!("oz-imgverify-loop-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let loop_path = tmp.join("loop.webp");
+    std::os::unix::fs::symlink(&loop_path, &loop_path).unwrap();
+    let err = cached_image_verifies(&loop_path, "aaaaaaaaaaaaaaaa")
+        .await
+        .expect_err("a symlink loop is unreadable, not an absent cache entry");
+    assert!(
+        err.kind() != std::io::ErrorKind::NotFound,
+        "unexpected symlink-loop error: {:?}",
+        err
+    );
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
 // ── Missing-set / run_cycle ──────────────────────────────────────────
 
 /// Insert a minimal product row so `set_product_image` finds it.

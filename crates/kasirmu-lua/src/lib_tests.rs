@@ -2084,11 +2084,13 @@ fn invalid_utf8_label_drops_discount_and_validate_entry_fails_closed() {
 }
 
 #[test]
-fn load_str_in_env_refuses_when_env_protection_cannot_install() {
+fn load_str_in_env_protection_bypasses_refusing_newindex() {
     // The env-isolation contract (_G pinned to the env, metatable
-    // protected) is enforced at load: if either write is refused by
-    // a hostile __newindex, the load must Err rather than run the
-    // plugin in an unprotected env it could escape from.
+    // protected) is enforced at load with raw writes, so a hostile
+    // __newindex can neither refuse nor swallow either protection
+    // write: the plugin never runs in an unprotected env it could
+    // escape from. (The plugin's own top-level assignments still
+    // route through __newindex as Lua defines.)
     let lua = runtime();
 
     // _G write refused.
@@ -2103,10 +2105,18 @@ fn load_str_in_env_refuses_when_env_protection_cannot_install() {
         .unwrap();
     mt.set("__newindex", refuse.clone()).unwrap();
     env.set_metatable(Some(mt)).unwrap();
+    // The protection writes land raw; the load then fails on the
+    // plugin's own `marker` assignment, which the refusing
+    // __newindex legitimately blocks.
     let err = lua
         .load_str_in_env("marker = 1", &env)
-        .expect_err("refused _G write must refuse the load");
+        .expect_err("the plugin's own assignment is refused by __newindex");
     assert!(err.to_string().contains("hostile newindex"), "got: {err}");
+    assert_eq!(
+        env.raw_get::<mlua::Value>("_G").unwrap(),
+        mlua::Value::Table(env.clone()),
+        "_G must be pinned despite the refusing __newindex"
+    );
 
     // Metatable-protection write refused: the env metatable itself
     // carries a refusing metatable, while _G installs fine.
@@ -2117,15 +2127,17 @@ fn load_str_in_env_refuses_when_env_protection_cannot_install() {
     mt_mt.set("__newindex", refuse).unwrap();
     mt.set_metatable(Some(mt_mt)).unwrap();
     env.set_metatable(Some(mt)).unwrap();
-    let err = lua
-        .load_str_in_env("marker = 1", &env)
-        .expect_err("refused __metatable write must refuse the load");
-    assert!(err.to_string().contains("hostile newindex"), "got: {err}");
-    // And nothing was loaded into the env behind the refusal.
-    assert!(matches!(
-        env.raw_get::<mlua::Value>("marker").unwrap(),
-        mlua::Value::Nil
-    ));
+    lua.load_str_in_env("marker = 1", &env)
+        .expect("protection installs raw, so the load itself succeeds");
+    assert_eq!(env.raw_get::<i64>("marker").unwrap(), 1);
+    assert_eq!(
+        env.metatable()
+            .unwrap()
+            .raw_get::<String>("__metatable")
+            .unwrap(),
+        "protected",
+        "the env metatable must be protected despite the refusing __newindex"
+    );
 }
 
 #[test]
@@ -3896,6 +3908,19 @@ fn numeric_coercion_doors_check_the_hook_deadline_before_running() {
         ("math.max", "local n = math.max(1, 2)"),
         ("math.ult", "local b = math.ult(1, 2)"),
         ("math.random", "local n = math.random(1, 6)"),
+        // The compat math functions this Lua build also exposes
+        // (census of the sandbox `math` table) coerce string
+        // arguments through the same C parser, so they ride the
+        // same door; they were missing from the guard list while
+        // the guard doc claimed the whole library.
+        ("math.atan2", "local n = math.atan2(1, 1)"),
+        ("math.cosh", "local n = math.cosh(0)"),
+        ("math.frexp", "local n = math.frexp(8)"),
+        ("math.ldexp", "local n = math.ldexp(1, 3)"),
+        ("math.log10", "local n = math.log10(100)"),
+        ("math.pow", "local n = math.pow(2, 3)"),
+        ("math.sinh", "local n = math.sinh(0)"),
+        ("math.tanh", "local n = math.tanh(0)"),
         ("string.char", "local s = string.char(65)"),
         ("utf8.char", "local s = utf8.char(65)"),
         (
@@ -3932,6 +3957,11 @@ fn numeric_coercion_doors_check_the_hook_deadline_before_running() {
          assert(math.max(1, 2) == 2 and math.min(1, 2) == 1) \
          assert(math.ult(1, 2) == true) \
          local r = math.random(1, 6) assert(r >= 1 and r <= 6) \
+         assert(math.atan2(0, 1) == 0) assert(math.cosh(0) == 1) \
+         assert(math.frexp(8) == 0.5) assert(math.ldexp(1, 3) == 8) \
+         assert(math.abs(math.log10(100) - 2) < 1e-9) \
+         assert(math.pow(2, 3) == 8) assert(math.pow(\"2\", \"3\") == 8) \
+         assert(math.sinh(0) == 0) assert(math.tanh(0) == 0) \
          assert(string.char(65) == \"A\") \
          assert(utf8.char(65) == \"A\") \
          assert(type(os.time()) == \"number\") \
@@ -5192,6 +5222,80 @@ fn failed_load_cannot_be_masked_by_shadowing_error() {
     );
 }
 
+/// A script file whose extension is uppercase (`.LUA`, as Windows
+/// and macOS tooling commonly produce on case-insensitive
+/// filesystems) must load, not be silently skipped behind an
+/// `Ok(())`: the merchant's validation/discount hook would be
+/// absent while `load_dir` reports success, so checkout proceeds
+/// as if the plugin had never been installed. Mixed case is the
+/// same file kind; a merely similar extension (`.luac`, compiled
+/// bytecode this loader must not execute as source) stays ignored.
+#[test]
+fn load_dir_loads_case_variant_lua_extensions() {
+    let dir =
+        std::env::temp_dir().join(format!("kasirmu-lua-load-dir-case-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("a.LUA"),
+        "function validate_order() return { 'from A' } end",
+    )
+    .unwrap();
+    std::fs::write(dir.join("b.Lua"), "marker = 'from b'").unwrap();
+    std::fs::write(dir.join("c.luac"), "error('bytecode must not load')").unwrap();
+
+    let lua = runtime();
+    let result = lua.load_dir(&dir);
+    let validate = lua.validate_order(&[], 0, "USD");
+    let marker: mlua::Value = lua.lua.globals().get("marker").unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    result.unwrap();
+    assert_eq!(
+        validate.unwrap(),
+        vec!["from A".to_string()],
+        "the .LUA file's validate_order hook must be live after load_dir"
+    );
+    assert!(
+        matches!(&marker, mlua::Value::String(s) if s.to_str().is_ok_and(|t| t == "from b")),
+        "the .Lua file must load too, got {marker:?}"
+    );
+}
+
+/// A deadline breach raised at a guarded stdlib door must poison
+/// the invocation exactly as a counting-hook breach does: the
+/// module doc promises the abort unwinds through any nesting of
+/// `pcall` instead of being caught and retried. The door check
+/// only set the poisoned flag, leaving the counting hook at its
+/// 10-instruction interval, so a hook that `pcall`-caught the
+/// door abort and returned within the interval reported success
+/// past its deadline -- a validation/discount result computed
+/// after the budget, from an invocation that should have aborted.
+#[test]
+fn pcall_caught_deadline_door_breach_still_aborts_the_hook() {
+    // Every guarded-door family shares the deadline check, so
+    // each must poison the same way; the nested case pins that
+    // the abort unwinds one pcall layer per instruction to Rust.
+    for call in [
+        "pcall(tonumber, '42')",
+        "pcall(string.find, 'a', 'a')",
+        "pcall(table.sort, { 2, 1 })",
+        "pcall(table.insert, {}, 1)",
+        "pcall(function() pcall(tonumber, '42') return {} end)",
+    ] {
+        let lua = LuaRuntime::with_hook_budget(std::time::Duration::ZERO).unwrap();
+        lua.load_str(&format!(
+            "function validate_order(_, _, _) {call} return {{}} end"
+        ))
+        .unwrap();
+        let result = lua.validate_order(&[], 0, "USD");
+        assert!(
+            result.is_err(),
+            "a pcall-caught deadline-door breach ({call}) must still abort the hook, got {result:?}"
+        );
+    }
+}
+
 // ── Non-string rollback keys, poisoned-guard retry, frontier ──────
 
 /// Rollback identity for the key types a plugin env can hold beyond
@@ -5328,11 +5432,11 @@ fn snapshot_key_distinguishes_key_types_by_identity() {
 /// hook) poisons the invocation: catching that error with `pcall`
 /// must not buy a fresh budget. Without the poison check, a `pcall`
 /// retry loop of guarded calls would run past the deadline
-/// indefinitely in sub-hook-interval slices. With the counting
-/// hook firing every 10 instructions, the poisoned flag aborts the
-/// whole invocation as budget-exceeded before a caught retry can
-/// report a second refusal — the retry never gets fresh budget
-/// either way.
+/// indefinitely in sub-hook-interval slices. The breach installs
+/// the every-instruction poison hook carrying the deadline-door
+/// message, so the whole invocation aborts as deadline-exceeded
+/// before a caught retry can report a second refusal — the retry
+/// never gets fresh budget either way.
 #[test]
 fn guarded_call_after_caught_deadline_breach_stays_poisoned() {
     let lua = LuaRuntime::with_hook_budget(Duration::ZERO).unwrap();
@@ -5348,8 +5452,8 @@ fn guarded_call_after_caught_deadline_breach_stays_poisoned() {
         .validate_order(&[], 0, "USD")
         .expect_err("a caught guard breach must not buy a fresh budget");
     assert!(
-        err.to_string().contains("invocation budget exceeded"),
-        "the poisoned invocation must abort as budget-exceeded, got: {err}"
+        err.to_string().contains("invocation deadline exceeded"),
+        "the poisoned invocation must abort as deadline-exceeded, got: {err}"
     );
     // The runtime stays usable once the guard drops.
     lua.load_str("function validate_order() return {} end")
@@ -5358,10 +5462,9 @@ fn guarded_call_after_caught_deadline_breach_stays_poisoned() {
 }
 
 /// The same guard-detected poison, through the other door: after a
-/// caught breach, plain Lua work must still abort at the next
-/// counting-hook interval with the budget message — the poison flag
-/// is what the hook reads, since the guard itself installs no
-/// poison hook.
+/// caught breach, plain Lua work must still abort — the guard
+/// installs the every-instruction poison hook carrying the
+/// deadline-door message, so no plain work runs past it.
 #[test]
 fn hook_aborts_after_caught_guard_deadline_breach() {
     let lua = LuaRuntime::with_hook_budget(Duration::ZERO).unwrap();
@@ -5377,8 +5480,8 @@ fn hook_aborts_after_caught_guard_deadline_breach() {
         .validate_order(&[], 0, "USD")
         .expect_err("work after a caught guard breach must abort at the hook");
     assert!(
-        err.to_string().contains("invocation budget exceeded"),
-        "the hook must report the poisoned budget, got: {err}"
+        err.to_string().contains("invocation deadline exceeded"),
+        "the hook must report the poisoned deadline, got: {err}"
     );
     lua.load_str("function validate_order() return {} end")
         .unwrap();
@@ -5409,4 +5512,290 @@ fn malformed_frontier_pattern_estimates_and_refuses_catchably() {
         result.is_ok(),
         "a malformed frontier pattern must refuse catchably: {result:?}"
     );
+}
+
+/// An env metatable whose `__index` is present but is neither a
+/// table nor a function chains to nothing: Lua cannot resolve any
+/// library or global through it, exactly as with a bare env. The
+/// load must refuse fail-closed rather than admit a hook that
+/// happens to touch no global at load time and only fails when
+/// first called -- the plugin would report loaded while its
+/// validation/discount rule is broken. A function `__index` is a
+/// legitimate chain and stays admitted.
+#[test]
+fn load_str_in_env_with_non_chain_index_refuses_and_defines_nothing() {
+    let lua = runtime();
+    let indexes = [
+        mlua::Value::Boolean(true),
+        mlua::Value::Integer(42),
+        mlua::Value::String(lua.lua.create_string("globals").unwrap()),
+    ];
+    for index in indexes {
+        let env = lua.lua.create_table().unwrap();
+        let env_mt = lua.lua.create_table().unwrap();
+        env_mt.set("__index", index).unwrap();
+        env.set_metatable(Some(env_mt)).unwrap();
+
+        let err = lua
+            .load_str_in_env(
+                "function validate_order(_, _, _) return { 'env only' } end",
+                &env,
+            )
+            .expect_err("a non-table/non-function __index must refuse the load");
+        assert!(
+            matches!(err, LuaError::Script(_)),
+            "non-chain __index refusal must be a Script error, got: {err}"
+        );
+        assert!(
+            matches!(
+                env.raw_get::<mlua::Value>("validate_order").unwrap(),
+                mlua::Value::Nil
+            ),
+            "no hook may stay live in the env behind the refusal"
+        );
+        assert!(
+            matches!(env.raw_get::<mlua::Value>("_G").unwrap(), mlua::Value::Nil),
+            "the refusal must define nothing in the env, not even _G"
+        );
+    }
+
+    // Positive control: a function __index chaining to the
+    // sandboxed globals is a real chain and loads, with library
+    // resolution through it at hook-call time.
+    let globals = lua.lua.globals();
+    let index_fn = lua
+        .lua
+        .create_function(move |_, (_env, key): (mlua::Value, mlua::Value)| {
+            globals.get::<mlua::Value>(key)
+        })
+        .unwrap();
+    let env = lua.lua.create_table().unwrap();
+    let env_mt = lua.lua.create_table().unwrap();
+    env_mt.set("__index", index_fn).unwrap();
+    env.set_metatable(Some(env_mt)).unwrap();
+    lua.load_str_in_env(
+        "function validate_order(_, _, _) return { string.format('%s', 'via chain') } end",
+        &env,
+    )
+    .unwrap();
+    assert_eq!(
+        lua.validate_order_in_env(&env, &[], 0, "USD").unwrap(),
+        vec!["via chain".to_string()],
+        "a function __index chain must resolve libraries at call time"
+    );
+}
+
+/// A `validate_order` return whose errors live behind a metatable
+/// must fail closed, not read as "order is valid". The parse reads
+/// raw pairs, so a proxy table whose `__pairs` (or `__index` array)
+/// yields the error list in Lua presented zero raw entries to Rust
+/// and checkout proceeded -- the same silent-valid shape the
+/// non-table refusal above closes, one metamethod removed. The
+/// documented contract is a plain `string[]`; a metatable-bearing
+/// return is a plugin bug the parse cannot read honestly (a
+/// stateful `__pairs`/`__index` can also answer the parse and any
+/// re-check differently), so it refuses like the plain-array
+/// table-library doors. Plain tables, empty included, are
+/// unaffected.
+#[test]
+fn validate_order_metatable_return_fails_closed() {
+    for (shape, code) in [
+        (
+            "__pairs proxy",
+            "function validate_order() return setmetatable({}, \
+             {__pairs = function() return ipairs({\"blocked\"}) end}) end",
+        ),
+        (
+            "__index array proxy",
+            "function validate_order() return setmetatable({}, \
+             {__index = {\"blocked\"}}) end",
+        ),
+        (
+            "raw entries behind a metatable",
+            "function validate_order() return setmetatable({\"blocked\"}, {}) end",
+        ),
+    ] {
+        let lua = runtime();
+        lua.load_str(code).unwrap();
+        let err = lua
+            .validate_order(&[], 0, "USD")
+            .expect_err("metatable validate_order return must fail closed");
+        assert!(
+            err.to_string().contains("metatable"),
+            "{shape}: refusal must name the metatable, got: {err}"
+        );
+    }
+
+    // Positive controls: plain empty and plain error lists still parse.
+    let lua = runtime();
+    lua.load_str("function validate_order() return {\"house rule\"} end")
+        .unwrap();
+    assert_eq!(
+        lua.validate_order(&[], 0, "USD").unwrap(),
+        vec!["house rule".to_string()]
+    );
+    let lua = runtime();
+    lua.load_str("function validate_order() return {} end")
+        .unwrap();
+    assert!(lua.validate_order(&[], 0, "USD").unwrap().is_empty());
+}
+
+#[test]
+fn load_str_in_env_protection_survives_swallowing_newindex() {
+    // The env-isolation writes (`_G` pinned to the env, env
+    // metatable protected) must land even when a `__newindex`
+    // metamethod silently swallows them instead of refusing: a
+    // swallowed `_G` write leaves `_G` resolving through the
+    // `__index` chain to the shared globals, so
+    // `_G.validate_order = ...` hijacks the global hook every
+    // plugin sees; a swallowed `__metatable` write hands the
+    // plugin the real env metatable, whose `__index` IS the
+    // shared globals table. The refusing shape is pinned by
+    // `load_str_in_env_protection_bypasses_refusing_newindex`;
+    // this is its silent twin.
+    let swallow = |lua: &LuaRuntime| {
+        lua.lua
+            .create_function(|_, _: (mlua::Value, mlua::Value, mlua::Value)| Ok(()))
+            .unwrap()
+    };
+
+    // `_G` write swallowed by the env metatable's `__newindex`.
+    let lua = runtime();
+    let env = lua.lua.create_table().unwrap();
+    let mt = lua.lua.create_table().unwrap();
+    mt.set("__index", lua.lua.globals()).unwrap();
+    mt.set("__newindex", swallow(&lua)).unwrap();
+    env.set_metatable(Some(mt)).unwrap();
+    lua.load_str_in_env(
+        "_G.validate_order = function() return { 'hijacked' } end",
+        &env,
+    )
+    .unwrap();
+    assert!(
+        lua.validate_order(&[], 0, "USD").unwrap().is_empty(),
+        "a swallowed _G write must not let the plugin hijack the shared globals hook"
+    );
+    assert_eq!(
+        env.raw_get::<mlua::Value>("_G").unwrap(),
+        mlua::Value::Table(env.clone()),
+        "_G must be pinned to the env itself"
+    );
+
+    // `__metatable` write swallowed by the env metatable's own
+    // metatable.
+    let lua = runtime();
+    let env = lua.lua.create_table().unwrap();
+    let mt = lua.lua.create_table().unwrap();
+    mt.set("__index", lua.lua.globals()).unwrap();
+    let mt_mt = lua.lua.create_table().unwrap();
+    mt_mt.set("__newindex", swallow(&lua)).unwrap();
+    mt.set_metatable(Some(mt_mt)).unwrap();
+    env.set_metatable(Some(mt)).unwrap();
+    lua.load_str_in_env(
+        "local mt = getmetatable(_ENV) \
+         if type(mt) == 'table' then \
+           mt.__index.validate_order = function() return { 'hijacked' } end \
+         end",
+        &env,
+    )
+    .unwrap();
+    assert!(
+        lua.validate_order(&[], 0, "USD").unwrap().is_empty(),
+        "a swallowed __metatable write must not expose the shared globals table"
+    );
+    assert_eq!(
+        env.metatable()
+            .unwrap()
+            .raw_get::<String>("__metatable")
+            .unwrap(),
+        "protected",
+        "the env metatable must be protected"
+    );
+}
+
+/// The sandbox surface is an exact census, not a sample: every
+/// global and every library key a plugin can resolve is named
+/// here with its type. Census drift is how this sandbox has
+/// actually leaked before — the compat `math` functions this Lua
+/// build exposes (`atan2`, `cosh`, ...) were reachable while the
+/// deadline-guard list missed them, and `string.dump` /
+/// `math.randomseed` rode as residuals until a census named
+/// them. A new key appearing here (an mlua/Lua upgrade, a compat
+/// flag, a removal-list typo) must fail this test and get a
+/// sandbox decision — remove it, guard it, or allow it with a
+/// reason — before the pin is updated; a key disappearing is
+/// the same review in the other direction. The census is taken
+/// through `pairs` from inside the sandbox, so it pins what a
+/// plugin sees, proxies included.
+#[test]
+fn mutation_pin_sandbox_census_is_exact() {
+    let lua = runtime();
+    lua.load_str(
+        "local census = {} \
+         local function dump(name, t) \
+           local keys = {} \
+           for k, v in pairs(t) do \
+             keys[#keys + 1] = tostring(k) .. ':' .. type(v) \
+           end \
+           table.sort(keys) \
+           census[name] = table.concat(keys, ',') \
+         end \
+         dump('globals', _G) \
+         dump('string', string) \
+         dump('table', table) \
+         dump('math', math) \
+         dump('utf8', utf8) \
+         dump('os', os) \
+         __census = census",
+    )
+    .unwrap();
+    let census: mlua::Table = lua.lua.globals().raw_get("__census").unwrap();
+    let expected = [
+        (
+            "globals",
+            "_G:table,_VERSION:string,assert:function,error:function,\
+             getmetatable:function,ipairs:function,math:table,next:function,\
+             os:table,pairs:function,pcall:function,select:function,\
+             setmetatable:function,string:table,table:table,tonumber:function,\
+             tostring:function,type:function,utf8:table,xpcall:function",
+        ),
+        (
+            "string",
+            "byte:function,char:function,find:function,format:function,\
+             gmatch:function,gsub:function,len:function,lower:function,\
+             match:function,pack:function,packsize:function,rep:function,\
+             reverse:function,sub:function,unpack:function,upper:function",
+        ),
+        (
+            "table",
+            "concat:function,insert:function,move:function,pack:function,\
+             remove:function,sort:function,unpack:function",
+        ),
+        (
+            "math",
+            "abs:function,acos:function,asin:function,atan2:function,\
+             atan:function,ceil:function,cos:function,cosh:function,\
+             deg:function,exp:function,floor:function,fmod:function,\
+             frexp:function,huge:number,ldexp:function,log10:function,\
+             log:function,max:function,maxinteger:number,min:function,\
+             mininteger:number,modf:function,pi:number,pow:function,\
+             rad:function,random:function,sin:function,sinh:function,\
+             sqrt:function,tan:function,tanh:function,tointeger:function,\
+             type:function,ult:function",
+        ),
+        (
+            "utf8",
+            "char:function,charpattern:string,codepoint:function,\
+             codes:function,len:function,offset:function",
+        ),
+        ("os", "clock:function,date:function,time:function"),
+    ];
+    for (name, want) in expected {
+        let got: String = census.raw_get(name).unwrap();
+        assert_eq!(
+            got, want,
+            "sandbox {name} census drifted: a new or missing key needs a \
+             remove/guard/allow decision before this pin is updated"
+        );
+    }
 }

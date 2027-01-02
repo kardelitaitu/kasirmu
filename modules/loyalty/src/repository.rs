@@ -30,8 +30,10 @@ const GIFTCARDS: ModuleId = ModuleId("giftcards");
 /// `foundation::identity::is_blank_identity` names whitespace, controls
 /// and the common format characters, but not every character that
 /// renders as nothing: braille blank, Hangul fillers, combining
-/// grapheme joiner, Arabic letter mark, Mongolian vowel separator,
-/// invisible operators, deprecated format controls, Khmer inherent
+/// grapheme joiner, Arabic letter mark, Mongolian vowel separator and
+/// free variation selectors, bidirectional marks, embeddings,
+/// overrides and isolates, invisible operators, deprecated format
+/// controls, shorthand and musical format controls, Khmer inherent
 /// vowels, interlinear annotation anchors, variation selectors and tag
 /// characters are neither whitespace nor controls in Rust, so an
 /// identity built only from them resolved its stored balance. For a
@@ -52,9 +54,13 @@ fn is_blank_balance_identity(identity: &str) -> bool {
                 | '\u{1160}'
                 | '\u{17b4}'
                 | '\u{17b5}'
-                | '\u{180e}'
+                | '\u{180b}'..='\u{180f}'
+                | '\u{200e}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
                 | '\u{2061}'..='\u{2064}'
-                | '\u{206a}'..='\u{206f}'
+                | '\u{2066}'..='\u{206f}'
+                | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
                 | '\u{2800}'
                 | '\u{3164}'
                 | '\u{fe00}'..='\u{fe0f}'

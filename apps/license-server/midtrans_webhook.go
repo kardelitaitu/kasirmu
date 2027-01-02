@@ -524,7 +524,17 @@ func confirmedMidtransRefundAmount(st midtransStatusResponse) string {
 	if confirmed == "" && len(st.Refunds) > 0 {
 		var total int64
 		for _, r := range st.Refunds {
-			total += parseMidtransGrossAmountMinor(r.RefundAmount)
+			entry := parseMidtransGrossAmountMinor(r.RefundAmount)
+			// An itemisation whose entries sum past int64 wraps to a
+			// small (even plausible) total that would confirm and
+			// book as the clawback. Overflow confirms nothing: a
+			// partial clawback then refuses as unitemised, and a
+			// full one falls back to the gross-bounded claim check
+			// in validateMidtransRefundAmount.
+			if entry > 0 && total > int64(^uint64(0)>>1)-entry {
+				return ""
+			}
+			total += entry
 		}
 		if total > 0 {
 			confirmed = fmt.Sprintf("%d", total)
@@ -534,11 +544,29 @@ func confirmedMidtransRefundAmount(st midtransStatusResponse) string {
 }
 
 // validateMidtransRefundAmount refuses a partial clawback the API does
-// not itemise, and any claimed refund_amount the API amount contradicts.
+// not itemise, any claimed refund_amount the API amount contradicts,
+// and any refund amount — API-confirmed or, for a full clawback the API
+// does not itemise, the unsigned claim midtransCaptureAdjustment would
+// book verbatim — that is not a positive amount at or below the gross
+// charge. A clawback cannot return more than the charge took: booking
+// more drives net revenue negative and consumes the adjustment dedup
+// key, so a corrected redelivery could never repair the ledger.
 func validateMidtransRefundAmount(n midtransNotification, confirmed string) error {
 	partial := n.TransactionStatus == "partial_refund" || n.TransactionStatus == "partial_chargeback"
 	if partial && confirmed == "" {
 		return fmt.Errorf("status API does not itemise the partial %s amount — refusing to trust the unsigned refund_amount", n.TransactionStatus)
+	}
+	grossMinor := parseMidtransGrossAmountMinor(n.GrossAmount)
+	for _, amount := range []struct{ source, value string }{
+		{"status API", confirmed},
+		{"notification", strings.TrimSpace(n.RefundAmount)},
+	} {
+		if amount.value == "" {
+			continue
+		}
+		if minor := parseMidtransGrossAmountMinor(amount.value); minor <= 0 || minor > grossMinor {
+			return fmt.Errorf("%s refund amount %q is not a positive amount at or below gross_amount %q", amount.source, amount.value, n.GrossAmount)
+		}
 	}
 	if claimed := strings.TrimSpace(n.RefundAmount); claimed != "" && confirmed != "" &&
 		normalizeMidtransAmount(claimed) != normalizeMidtransAmount(confirmed) {

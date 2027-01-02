@@ -260,7 +260,19 @@ ARM_FLOOR = 65  # headroom below 97: absorbs a legitimate conversion, fires on d
 # unchanged -- the arm sits in apps/cloud-server, a tree the census
 # already walks -- so this is population size, not scope, the silent
 # channel still measures 0, and the floor stays put.
-ARM_BASELINE = 213  # measured 2027-01-01 -- see the census history above
+# +5 measured 2027-01-02 (PR #198): per-file census at the 213 pin
+# (origin/main) vs HEAD attributes the whole delta to two files --
+# apps/desktop-tauri/src/commands/local_api_lan_tests.rs 17 -> 20 (the
+# LAN primary-move cases, each printing its no-assigned-private-
+# interface skip and returning) and platform/sync/src/
+# pg_transport_tests.rs 8 -> 10 (the two arms of
+# push_chunk_failure_must_not_roll_back_accepted_chunks, loud
+# eprintln! skip shape: return without pg-tests, panic! with it).
+# The file count holds at 40 and membership is unchanged -- the arms
+# sit in trees the census already walks -- so this is population
+# size, not scope, the silent channel still measures 0, and the
+# floor stays put.
+ARM_BASELINE = 218  # measured 2027-01-02 -- see the census history above
 # Per-crate membership: each crate that owns arms today must keep at least one.
 # Renaming a file survives this; a whole crate's arms going uncounted does not,
 # which is the "fix landed in one crate, 17 left behind" failure in another form.
@@ -598,7 +610,7 @@ def source_findings(arms: int, per_file: dict[str, int]) -> list[str]:
     if arms < ARM_FLOOR:
         notes.append(
             f"SOURCE: {arms} arms is below the floor of {ARM_FLOOR} (baseline\n"
-            f"      {ARM_BASELINE} measured 2027-01-01 across 40 files).\n"
+            f"      {ARM_BASELINE} measured 2027-01-02 across 40 files).\n"
             "      A silent shrink is the failure this floor exists for: if the\n"
             "      messages were reworded, or a shape rule narrowed, the census\n"
             "      drops and a green still prints. Diff\n"

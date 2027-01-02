@@ -688,7 +688,8 @@ async fn authorize_blank_acquirer_falls_back_to_generic() {
             "transaction_id": "txn_acq_002",
             "order_id": "QRIS-acq-002",
             "gross_amount": "15000",
-            "transaction_status": "pending"
+            "transaction_status": "pending",
+            "qr_string": "qr-acq-002"
         })))
         .mount(&mock_server)
         .await;

@@ -19,7 +19,7 @@ next: none | perf: single-connection LOCAL GUC-free
 
 use super::Settings;
 use crate::error::PlatformError;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 /// Settings bounds (Wave 2): the namespace stays open, the rows do not.
 /// Caps sit at the shared funnels — [`Settings::validated_value`] for
@@ -132,21 +132,86 @@ impl Settings {
     /// remote write older than this edit cannot overwrite it on
     /// arrival. An unpaired terminal stamps an empty terminal id,
     /// which sorts before any paired id at the same instant. The
-    /// stored id is trimmed to the identity `get_sync_terminal_id`
-    /// reads: a whitespace-only row stamps as unpaired and a padded
-    /// id stamps the id it names, never a pseudo-terminal no reader
-    /// recognises.
+    /// stamp carries the identity `get_sync_terminal_id` reads —
+    /// trimmed as that reader trims (Unicode whitespace), so a
+    /// whitespace-only row stamps as unpaired and a padded id
+    /// stamps the id it names, never a pseudo-terminal no reader
+    /// recognises. A stored identity no reader can read (non-text,
+    /// or TEXT-typed invalid UTF-8), or no canonical write could
+    /// have stored (longer than the typed/bounds gate admits as a
+    /// value), likewise stamps unpaired, never its corrupt bytes:
+    /// copying an oversized identity into every stamp would
+    /// amplify the table by its size on each write through this
+    /// funnel, which typed setters reach without a capacity
+    /// question ever counting the stamp.
     pub fn set(conn: &Connection, key: &str, value: &str) -> Result<(), PlatformError> {
+        if !conn.is_autocommit() {
+            // The caller's transaction already serialises the
+            // identity read against the write.
+            return Self::set_stamped(conn, key, value);
+        }
+        // Standalone, the identity read and the stamped write must
+        // stay atomic against a concurrent identity change, as the
+        // single SQL statement this replaces was: resolving the
+        // identity in Rust (SQL TRIM is ASCII-charset and cannot
+        // judge UTF-8) must not open a window where the stamp
+        // names a terminal this install no longer is.
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        match Self::set_stamped(conn, key, value) {
+            Ok(()) => match conn.execute_batch("COMMIT") {
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    let _ = conn.execute_batch("ROLLBACK");
+                    Err(e.into())
+                }
+            },
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+
+    /// [`Settings::set`] with a transaction (the caller's, or the
+    /// standalone `BEGIN IMMEDIATE` above) already open.
+    fn set_stamped(conn: &Connection, key: &str, value: &str) -> Result<(), PlatformError> {
+        // The bytes are read as a BLOB so a corrupt row is data to
+        // classify, not a decode error: only a text row whose bytes
+        // are valid UTF-8 names a terminal.
+        let identity = conn
+            .query_row(
+                "SELECT typeof(value), CAST(value AS BLOB) FROM settings \
+                 WHERE key = 'sync_terminal_id'",
+                [],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<Vec<u8>>>(1)?)),
+            )
+            .optional()?;
+        let origin_terminal_id = match identity {
+            Some((kind, Some(bytes))) if kind == "text" => std::str::from_utf8(&bytes)
+                .map(|id| id.trim().to_owned())
+                .ok()
+                // An identity longer than the canonical gate admits
+                // as a value is corrupt seeded data: stamping it
+                // would copy it into every row this funnel writes.
+                // It names no terminal for stamping, exactly like a
+                // non-text identity. The bound is the gate's own,
+                // asked through `settings_bounds_refusal` (the
+                // bounds half of `validated_value`; the identity
+                // key has no typed arm), not a second cap.
+                .filter(|id| {
+                    settings_bounds_refusal(crate::settings::keys::SYNC_TERMINAL_ID, id).is_none()
+                })
+                .unwrap_or_default(),
+            _ => String::default(),
+        };
         match conn.execute(
             "INSERT INTO settings (key, value, origin_created_at, origin_terminal_id)
-             VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
-                     TRIM(COALESCE((SELECT value FROM settings WHERE key = 'sync_terminal_id'), ''),
-                          char(9, 10, 11, 12, 13, 32)))
+             VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?3)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value,
                                             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
                                             origin_created_at = excluded.origin_created_at,
                                             origin_terminal_id = excluded.origin_terminal_id",
-            params![key, value],
+            params![key, value, origin_terminal_id],
         ) {
             Ok(_) => Ok(()),
             // An unmigrated fixture database (the raw-settings tests

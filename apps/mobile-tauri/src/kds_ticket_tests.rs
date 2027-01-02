@@ -267,6 +267,59 @@ fn recall_with_an_implausible_target_status_moves_nothing() {
     assert_eq!(ticket_status(&db), "preparing");
 }
 
+#[test]
+fn recall_with_an_unbelievable_stamp_moves_nothing() {
+    // The stamp is the stale-recall guard's only input: core discards
+    // a recall no newer than `served_at`, and an unreadable stamp
+    // counts as not newer -- but a far-future stamp defeats the
+    // guard outright, so a recall generated before the ticket was
+    // served, buffered by a peer whose clock is broken far ahead,
+    // read as newer than any `served_at` and un-served the finished
+    // ticket on this board. The pending -> preparing spelling has
+    // no core stamp check at all, so a garbled stamp moved it too.
+    // Refuse an unbelievable stamp whole, mirroring the desktop
+    // recall arm; the foundation default tolerance (24h) still
+    // admits a peer clock minutes fast.
+    for stamp in [
+        "9999-12-31T23:59:59Z",
+        "not-a-timestamp",
+        "1999-12-31T23:59:59Z",
+        "",
+        " 2026-12-28T10:00:00Z",
+    ] {
+        let db = kasirmu_core::migrations::fresh_db();
+        seed_served_ticket(&db);
+        let mut event = recalled(None);
+        event.occurred_at = stamp.into();
+        assert!(
+            !apply_recalled(&db, &event),
+            "stamp {stamp:?} must not report a board change"
+        );
+        assert_eq!(
+            ticket_status(&db),
+            "served",
+            "stamp {stamp:?} must not un-serve the ticket"
+        );
+    }
+    // No core stamp check guards the forward spelling either.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    db.execute(
+        "UPDATE kds_orders SET status = 'pending' WHERE id = 'kds-line-recall'",
+        [],
+    )
+    .unwrap();
+    let mut event = recalled(None);
+    event.occurred_at = "not-a-timestamp".into();
+    assert!(!apply_recalled(&db, &event));
+    assert_eq!(ticket_status(&db), "pending");
+    // A believable stamp still applies.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_served_ticket(&db);
+    assert!(apply_recalled(&db, &recalled(None)));
+    assert_eq!(ticket_status(&db), "preparing");
+}
+
 fn seed_pending_ticket(db: &rusqlite::Connection, order_id: &str, line_id: &str) {
     let mut order = discovered(1);
     order.id = order_id.into();
@@ -1146,5 +1199,170 @@ fn discovered_snapshot_of_only_a_residency_refused_carrier_lands_nothing() {
     assert!(
         store.get_kds_order("kds-b").unwrap().is_none(),
         "the carrier of a board-resident line id is refused"
+    );
+}
+
+#[test]
+fn lines_without_a_believable_display_name_refuse_the_whole_ticket() {
+    // The producer mints a line's display_name from the product row
+    // (core complete_sale_to_kds_fanout: product_name_by_sku, falling
+    // back to the sku), and every product write path stores the name
+    // trimmed, non-empty, and at most 255 characters (sku at most
+    // 50). A blank, padded, or longer name is a shape no producer
+    // emits: ingested whole it put an unnamed dish on the board
+    // (summary "2x "), and a re-place carrying one overwrote a real
+    // ticket's stored line name and summary with the blank. Refuse
+    // the ticket whole on both doors, like the other line gates.
+    for name in ["", "   ", " Soup", "Soup ", &"x".repeat(256)] {
+        let mut item = line("l-1", 1);
+        item.display_name = name.into();
+        assert!(
+            order_from_placed(&placed(vec![item.clone()])).is_none(),
+            "placed display_name {name:?} must refuse the ticket whole"
+        );
+        assert!(
+            !discovered_ticket_plausible(&discovered(1), &[item]),
+            "discovered display_name {name:?} must refuse the ticket whole"
+        );
+    }
+    // The producer's own ceiling still applies: a 255-character
+    // product name is a real dish and lands on both doors.
+    let mut item = line("l-1", 1);
+    item.display_name = "x".repeat(255);
+    assert!(order_from_placed(&placed(vec![item.clone()])).is_some());
+    assert!(discovered_ticket_plausible(&discovered(1), &[item]));
+    // And a refused re-place leaves the resident ticket's name and
+    // summary untouched.
+    let db = kasirmu_core::migrations::fresh_db();
+    assert!(apply_placed(&db, &placed(vec![line("l-1", 2)])));
+    let mut blank = line("l-1", 2);
+    blank.display_name = String::new();
+    assert!(!apply_placed(&db, &placed(vec![blank])));
+    let store = kasirmu_core::db::Store::new(&db);
+    let stored = store.get_kds_order_lines("kds-1").unwrap();
+    assert_eq!(stored[0].display_name, "Soup");
+    assert_eq!(
+        store.get_kds_order("kds-1").unwrap().unwrap().items_summary,
+        "2x Soup"
+    );
+}
+
+#[test]
+fn lines_without_a_believable_course_refuse_the_whole_ticket() {
+    // The producer normalizes a line's course at assignment
+    // (foundation normalize_course, via CartLine::set_course on every
+    // cart/checkout door): surrounding whitespace is trimmed, a blank
+    // course clears to None, and the legacy "drinks" spelling is
+    // rewritten to "beverage". A blank, padded, or "drinks" course is
+    // therefore a shape no producer emits: ingested verbatim it sorts
+    // into the board's ELSE bucket (after beverage) instead of its
+    // course slot, and a re-place carrying one overwrote a resident
+    // line's stored course, demoting an appetizer behind the whole
+    // ticket. Refuse the ticket whole on both doors.
+    for course in ["", "   ", " appetizer", "appetizer ", "drinks"] {
+        let mut item = line("l-1", 1);
+        item.course = Some(course.into());
+        assert!(
+            order_from_placed(&placed(vec![item.clone()])).is_none(),
+            "placed course {course:?} must refuse the ticket whole"
+        );
+        assert!(
+            !discovered_ticket_plausible(&discovered(1), &[item]),
+            "discovered course {course:?} must refuse the ticket whole"
+        );
+    }
+    // The vocabulary itself is not judged: normalization bounds the
+    // shape, not the words, so a trimmed custom course a producer
+    // assigned still lands, as does no course at all.
+    for course in [
+        None,
+        Some("appetizer"),
+        Some("beverage"),
+        Some("chef-special"),
+    ] {
+        let mut item = line("l-1", 1);
+        item.course = course.map(str::to_owned);
+        assert!(
+            order_from_placed(&placed(vec![item.clone()])).is_some(),
+            "placed course {course:?} is producer-mintable and lands"
+        );
+        assert!(
+            discovered_ticket_plausible(&discovered(1), &[item]),
+            "discovered course {course:?} is producer-mintable and lands"
+        );
+    }
+    // And a refused re-place leaves the resident line's course
+    // untouched.
+    let db = kasirmu_core::migrations::fresh_db();
+    let mut resident = line("l-1", 2);
+    resident.course = Some("appetizer".into());
+    assert!(apply_placed(&db, &placed(vec![resident])));
+    let mut padded = line("l-1", 2);
+    padded.course = Some(" appetizer".into());
+    assert!(!apply_placed(&db, &placed(vec![padded])));
+    let store = kasirmu_core::db::Store::new(&db);
+    let stored = store.get_kds_order_lines("kds-1").unwrap();
+    assert_eq!(stored[0].course.as_deref(), Some("appetizer"));
+}
+
+#[test]
+fn tickets_without_a_believable_ticket_prefix_refuse_the_whole_ticket() {
+    // The producer stamps a ticket's prefix from the location config
+    // through core `normalize_ticket_prefix` (reader and writer share
+    // it): surrounding whitespace is trimmed, the value is
+    // ASCII-uppercased, and a blank config stamps the empty
+    // no-prefix sentinel. A whitespace-only, padded, or
+    // ASCII-lowercase prefix is therefore a shape no producer
+    // emits: ingest upserts it verbatim, so a re-place carrying one
+    // relabelled a resident ticket (a blank spelling blanking its
+    // branch identity, a padded/lowercase spelling forking the
+    // canonical label the chit prints). Refuse the ticket whole on
+    // both doors, like the other header gates.
+    for prefix in ["   ", " KDS-A", "KDS-A ", "kds-a", "Kds-A"] {
+        let mut event = placed(vec![line("l-1", 1)]);
+        event.ticket_prefix = prefix.into();
+        assert!(
+            order_from_placed(&event).is_none(),
+            "placed ticket_prefix {prefix:?} must refuse the ticket whole"
+        );
+        let mut order = discovered(1);
+        order.ticket_prefix = prefix.into();
+        assert!(
+            !discovered_ticket_plausible(&order, &[line("l-1", 1)]),
+            "discovered ticket_prefix {prefix:?} must refuse the ticket whole"
+        );
+    }
+    // The vocabulary, length, and non-ASCII case are not judged:
+    // normalization bounds only trim and ASCII case, so the empty
+    // sentinel, a canonical prefix, an internal-space prefix, and
+    // a non-ASCII lowercase letter (ASCII-uppercasing leaves it)
+    // are all producer-mintable and still land.
+    for prefix in ["", "KDS-A", "KDS A", "KDS-\u{e9}"] {
+        let mut event = placed(vec![line("l-1", 1)]);
+        event.ticket_prefix = prefix.into();
+        assert!(
+            order_from_placed(&event).is_some(),
+            "placed ticket_prefix {prefix:?} is producer-mintable and lands"
+        );
+        let mut order = discovered(1);
+        order.ticket_prefix = prefix.into();
+        assert!(
+            discovered_ticket_plausible(&order, &[line("l-1", 1)]),
+            "discovered ticket_prefix {prefix:?} is producer-mintable and lands"
+        );
+    }
+    // And a refused re-place leaves the resident ticket's prefix
+    // untouched.
+    let db = kasirmu_core::migrations::fresh_db();
+    let mut resident = placed(vec![line("l-1", 2)]);
+    resident.ticket_prefix = "KDS-A".into();
+    assert!(apply_placed(&db, &resident));
+    let mut blanked = placed(vec![line("l-1", 2)]);
+    blanked.ticket_prefix = "   ".into();
+    assert!(!apply_placed(&db, &blanked));
+    let store = kasirmu_core::db::Store::new(&db);
+    assert_eq!(
+        store.get_kds_order("kds-1").unwrap().unwrap().ticket_prefix,
+        "KDS-A"
     );
 }

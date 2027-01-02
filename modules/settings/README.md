@@ -19,7 +19,7 @@
      (its absence is the point, so no path is cited); MSL-5's credential arm is now CLOSED —
      `set_refuses_every_deny_listed_credential_key`
      (`modules/settings/src/repository_tests.rs:74`) pins refusal on write and read; the funnel guard is
-     `Settings::cleartext_credential_refusal` (`platform/core/src/settings/raw.rs:689`); every
+     `Settings::cleartext_credential_refusal` (`platform/core/src/settings/raw.rs:771`); every
      §Currently Owns path resolves; manifest.json matches the table.
      · NOT re-measured: whether any caller reaches the mirror's setters at runtime. -->
 
@@ -75,10 +75,15 @@ canonicalised value it returns, so a planted `currency.default`, negative
 key/value refuses here exactly as there; the synthetic terminal id names
 this door for the validation question only and stamps no delta. Pinned by
 `set_asks_the_canonical_typed_and_bounds_gate`. The read door asks the same gate for the ten typed keys: a corrupt seeded row (negative `credit.max_limit`, garbage `currency.default`, unknown `tax.rounding_mode`) refuses `Validation` on `value` instead of presenting a value no write door would have admitted, and a valid non-canonical spelling reads canonicalised; an absent typed key stays `None` and ordinary keys read verbatim. Pinned by `get_refuses_corrupt_typed_rows_seeded_by_another_door`. The row carries the
-canonical local-write origin stamp (write instant + trimmed
-`sync_terminal_id`, exactly as `Settings::set`), so an older remote write
+canonical local-write origin stamp (write instant + the `sync_terminal_id`
+as the canonical reader `get_sync_terminal_id` reads it — Unicode-trimmed;
+a stored identity no reader can read, non-text or TEXT-typed invalid UTF-8,
+a whitespace-only or absent identity, and an identity longer than the canonical typed/bounds gate admits as a value (the same bound, asked through `canonical_value` here and `settings_bounds_refusal` in platform-core `Settings::set`, so an oversized identity is never copied into every stamp) stamp unpaired (empty), never
+corrupt bytes or a padded pseudo-terminal), so an older remote write
 cannot overwrite it and an overwrite never keeps the previous writer's
-origin; a pre-origin-stamp table degrades to the unstamped write.
+origin; a pre-origin-stamp table degrades to the unstamped write. Pinned by
+`set_stamps_unpaired_when_stored_terminal_identity_is_not_text`, `set_stamps_unpaired_when_stored_terminal_identity_is_oversized`, `origin_lww_set_stamps_unpaired_when_stored_terminal_identity_is_oversized`, and
+`set_stamps_the_identity_the_canonical_reader_reads`.
 Pinned by `set_refuses_every_deny_listed_credential_key` and
 `get_refuses_deny_listed_credential_key_even_if_row_exists` in
 `src/repository_tests.rs`.

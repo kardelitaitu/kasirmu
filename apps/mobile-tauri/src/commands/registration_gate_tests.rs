@@ -675,6 +675,10 @@ const GUARD_MARKERS: &[&str] = &[
     "authorize_tax_scope",
     "authorize_stored_tax_scope",
     "require_queue_read_permission",
+    // APK hash/name preflight is not an RBAC permission gate.
+    "require_verified_apk",
+    // Gates table reads on tables:read; added when the tables lane
+    // introduced it, so every command calling it stops counting as debt.
     "require_table_read",
 ];
 
@@ -2529,6 +2533,40 @@ fn classifier_reads_a_domain_permission_helper_as_a_gate_and_its_absence_as_debt
     );
 }
 
+/// The bound-instance validity check is not a permission gate, pinned in both
+/// directions like the domain-helper classifier above. `set_device_binding_scoped`
+/// is gated because it checks TERMINALS_EDIT, not because it also refuses a
+/// cross-store instance; a body carrying only the validity call must still read
+/// as debt, or the exemption in `drift_pin_guard_marker_vocabulary_is_closed`
+/// could be "fixed" by promoting the name into GUARD_MARKERS and every future
+/// door that merely validates its binding arguments would count as RBAC-gated.
+#[test]
+fn classifier_does_not_read_bound_instance_validity_as_a_permission_gate() {
+    let validity_only = "pub async fn set_device_binding_scoped(\n    session_token: String,\n) {\n    let session = state.resolve_session(&session_token)?;\n    require_bound_instance_in_bound_store(&state, &args)?;\n}\n";
+    assert!(
+        resolves_session(validity_only),
+        "the fixture must resolve a session, or it proves nothing"
+    );
+    assert!(
+        !names_permission(validity_only),
+        "validating that an instance belongs to its bound store names no \
+         permission; this body is authenticate-then-assume debt"
+    );
+
+    let gated = validity_only.replace(
+        "    require_bound_instance_in_bound_store(&state, &args)?;\n",
+        "    require_permission_for_session(&state, &session, permissions::TERMINALS_EDIT).await?;\n    require_bound_instance_in_bound_store(&state, &args)?;\n",
+    );
+    assert_ne!(
+        gated, validity_only,
+        "the planted gate must find its target"
+    );
+    assert!(
+        names_permission(&gated),
+        "the real TERMINALS_EDIT gate beside the validity check must read as gated"
+    );
+}
+
 /// Guard-shaped identifiers named anywhere in a line: `require_…` / `authorize_…`.
 /// Comment lines are skipped, because a doc comment that mentions a helper is not a
 /// call to it -- the same per-line comment rule that bit the `generate_handler!`
@@ -2609,6 +2647,18 @@ fn drift_pin_guard_marker_vocabulary_is_closed() {
         (
             "require_holder_live",
             "holder-liveness re-read, not a per-user permission check",
+        ),
+        // commands/terminals.rs: require_bound_instance_in_bound_store refuses a
+        // binding pair whose instance is not the bound store's own. That is
+        // binding validity, not a per-user permission check: it inspects no
+        // session, user or role, so a command calling only it would still be
+        // ungated. Its sole caller, set_device_binding_scoped, already gates
+        // on TERMINALS_EDIT via require_permission_for_session (plus the scoped
+        // re-check), which the sweep counts; marking this as a gate would let
+        // a future door read as RBAC-gated for validating its arguments.
+        (
+            "require_bound_instance_in_bound_store",
+            "bound-store instance validity check, not a per-user permission check",
         ),
     ]);
 

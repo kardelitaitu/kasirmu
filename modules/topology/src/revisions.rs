@@ -39,10 +39,43 @@ pub use foundation::topology_revision::{
 /// policy decision the repo keeps separate from schema (ADR #46 §9).
 const DEFAULT_TENANT_ID: &str = "default";
 
+/// Whether `value` renders as blank despite a non-empty spelling:
+/// every character is invisible (format characters judged through
+/// the foundation blank seam, plus the bidi marks/controls that
+/// seam omits). Any visible character makes it real text again.
+/// Shared by the change-note canonical form below and the
+/// replication unsigned-attribution gate, so the publish door and
+/// the terminal judge blankness by one predicate.
+pub(crate) fn renders_as_blank(value: &str) -> bool {
+    value.chars().all(|c| {
+        let mut buf = [0u8; 4];
+        foundation::identity::is_blank_identity(c.encode_utf8(&mut buf))
+            || matches!(
+                c,
+                '\u{061c}'
+                    | '\u{200e}'
+                    | '\u{200f}'
+                    | '\u{202a}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}'
+            )
+    })
+}
+
 /// Validate and normalise a merchant-supplied change note (ADR #46 §6);
-/// pure body in `foundation::topology_revision`.
+/// pure body in `foundation::topology_revision`, plus the blank
+/// canonical form: an invisible-only note renders as no note, so it
+/// stores as the empty note -- never as a non-empty spelling the
+/// replication door would refuse as non-canonical, and never as
+/// blank-looking history a legitimate empty-note replay then
+/// diverges from forever.
 pub fn normalize_topology_change_note(raw: Option<&str>) -> Result<String, TopologyError> {
-    foundation::topology_revision::normalize_topology_change_note(raw).map_err(Into::into)
+    let note = foundation::topology_revision::normalize_topology_change_note(raw)
+        .map_err(TopologyError::from)?;
+    if renders_as_blank(&note) {
+        Ok(String::default())
+    } else {
+        Ok(note)
+    }
 }
 
 // ── Reading history back ───────────────────────────────────────

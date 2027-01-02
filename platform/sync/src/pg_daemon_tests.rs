@@ -2900,6 +2900,86 @@ async fn harness_cursor_cycle_stops_the_pull() {
     );
 }
 
+/// Regressing-but-unseen cursor stop through the harness (engine
+/// parity): page 2 hands back a cursor behind the one it was
+/// fetched from, but one this tick never stood on, so the revisit
+/// guard alone does not fire. A server minting a fresh earlier
+/// cursor per page would paginate for ever in one tick; the
+/// position check (`cursor_stalled`) must stop the pull on the
+/// regressing page itself and surface the stall.
+#[tokio::test]
+async fn harness_regressing_unseen_cursor_stops_the_pull() {
+    let db = setup_db();
+    seed_harness_db(&db, Some("2026-01-01T00:00:00.000Z")).await;
+
+    let page = |id: &str, delta: i64, created_at: &str, next_cursor: Option<&str>| {
+        let mut item = remote_stock_adjustment(id, delta, created_at);
+        item.tenant_id = "tenant-a".into();
+        Ok(PullResponse {
+            items: vec![item],
+            next_cursor: next_cursor.map(str::to_owned),
+        })
+    };
+    let cursor_c = "2026-01-04T00:00:00.000Z|pg-harness-regress-3";
+    // Behind cursor_c, but never stood on this tick.
+    let cursor_b = "2026-01-03T00:00:00.000Z|pg-harness-regress-2";
+    let (transport, script) = PgTransport::scripted(
+        "tenant-a",
+        vec![],
+        vec![
+            page(
+                "pg-harness-regress-1",
+                10,
+                "2026-01-04T00:00:00.000Z",
+                Some(cursor_c),
+            ),
+            page(
+                "pg-harness-regress-2",
+                5,
+                "2026-01-03T00:00:00.000Z",
+                Some(cursor_b),
+            ),
+            // Must never be requested: without the position check
+            // the loop consumes this page and reports clean.
+            page(
+                "pg-harness-regress-4",
+                100,
+                "2026-01-05T00:00:00.000Z",
+                None,
+            ),
+        ],
+    );
+    let sink = noop_settings_sink();
+    let status = Arc::new(RwLock::new(PgDaemonStatus::default()));
+
+    run_harness_tick(&db, &status, &sink, &transport).await;
+
+    assert_eq!(
+        script.pull_calls().len(),
+        2,
+        "the regressing cursor stops the pull after page 2, got {:?}",
+        script.pull_calls()
+    );
+    let db_clone = db.clone();
+    let stock = tokio::task::spawn_blocking(move || {
+        let conn = db_clone.blocking_lock();
+        Store::new(&conn).get_stock("prod-coffee").unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        stock, 65,
+        "the two fetched pages applied; the third never did"
+    );
+    let status = status.read().await;
+    assert_eq!(status.last_pulled, 2);
+    assert!(
+        status.last_error.is_some(),
+        "the regression must surface, not report clean, got {:?}",
+        status.last_error
+    );
+}
+
 /// Push rejection/conflict outcomes through the harness: one tick pushes
 /// three pending items and the script answers, in queue order, a genuine
 /// rejection, a duplicate-id replay rejection, and a conflict. Each must

@@ -85,6 +85,82 @@ fn restore_topology_setting_writes_and_removes() {
 }
 
 #[test]
+fn restore_topology_setting_keeps_the_runtime_plan_paired_with_the_diagram() {
+    // Save and replication write diagram + compiled runtime plan as one
+    // atomic pair, and the KDS/stock-routing consumers read only the
+    // plan. Compensation restoring the diagram alone would leave those
+    // consumers routing by the compensated-away topology (a legacy
+    // recovery journal with no desired_topology reaches exactly this
+    // restore after a crash past the global commit).
+    let conn = conn();
+    let key = topology_setting_key(Some("main")).unwrap();
+    let runtime_key = topology_runtime_setting_key(&key).unwrap();
+    let stale_plan = serde_json::json!({
+        "schema_version": 1,
+        "branch_id": "main",
+        "routes": [{"wire_id": "w-new", "target_instance_id": "ws-compensated"}],
+    })
+    .to_string();
+    kasirmu_core::Settings::set(&conn, &runtime_key, &stale_plan).unwrap();
+
+    let previous = serde_json::json!({
+        "schema_version": 1,
+        "revision": 3,
+        "nodes": [
+            {"id": "store-1", "type": "store"},
+            {"id": "ws-previous", "type": "warehouse"},
+        ],
+        "wires": [{
+            "id": "w-old",
+            "from_node_id": "store-1",
+            "to_node_id": "ws-previous",
+            "from_port_id": "stock-out",
+            "to_port_id": "stock-in",
+            "relationship_type": "stock-routing",
+        }],
+    })
+    .to_string();
+    restore_topology_setting(&conn, &key, Some(&previous)).unwrap();
+    assert_eq!(
+        kasirmu_core::Settings::get(&conn, &key).unwrap().as_deref(),
+        Some(previous.as_str()),
+        "the exact previous bytes are restored"
+    );
+    let plan: Value = serde_json::from_str(
+        &kasirmu_core::Settings::get(&conn, &runtime_key)
+            .unwrap()
+            .expect("a restored diagram keeps a runtime plan"),
+    )
+    .unwrap();
+    assert_eq!(plan["branch_id"], "main");
+    assert_eq!(plan["routes"][0]["wire_id"], "w-old");
+    assert_eq!(plan["routes"][0]["target_instance_id"], "ws-previous");
+
+    // No previous diagram (first Apply compensated): the plan goes too,
+    // or routing keeps targeting the deleted creations.
+    restore_topology_setting(&conn, &key, None).unwrap();
+    assert_eq!(kasirmu_core::Settings::get(&conn, &key).unwrap(), None);
+    assert_eq!(
+        kasirmu_core::Settings::get(&conn, &runtime_key).unwrap(),
+        None,
+        "no diagram means no runtime plan routing by it"
+    );
+
+    // A legacy previous envelope with no compilable graph still restores
+    // byte-for-byte, but must not keep a stale plan either.
+    kasirmu_core::Settings::set(&conn, &runtime_key, &stale_plan).unwrap();
+    restore_topology_setting(&conn, &key, Some("{\"legacy\":true}")).unwrap();
+    assert_eq!(
+        kasirmu_core::Settings::get(&conn, &key).unwrap().as_deref(),
+        Some("{\"legacy\":true}")
+    );
+    assert_eq!(
+        kasirmu_core::Settings::get(&conn, &runtime_key).unwrap(),
+        None
+    );
+}
+
+#[test]
 fn warehouse_quota_refusal_is_permission_denied() {
     use kasirmu_core::subscription::SubscriptionTier;
     let nodes = vec![

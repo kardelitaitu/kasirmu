@@ -183,7 +183,7 @@ pub mod error;
 
 #[cfg(test)]
 use deadline_guards::MAX_OS_DATE_DIRECTIVES;
-use deadline_guards::install_deadline_guards;
+use deadline_guards::{check_invocation_deadline, install_deadline_guards, install_poison_hook};
 
 pub use bridge::LuaEventBridge;
 pub use error::LuaError;
@@ -301,16 +301,7 @@ fn install_budget_hook(lua: &mlua::Lua, state: &Arc<Mutex<InvocationState>>) -> 
             match breach {
                 None => Ok(mlua::VmState::Continue),
                 Some(message) => {
-                    let poison_message = message.clone();
-                    // If the poison hook cannot be installed the counting
-                    // hook remains and `poisoned` makes it error again at
-                    // the next interval, so the abort stays bounded.
-                    if let Err(e) = lua.set_hook(
-                        mlua::HookTriggers::new().every_nth_instruction(1),
-                        move |_, _| Err(mlua::Error::RuntimeError(poison_message.clone())),
-                    ) {
-                        tracing::error!(error = %e, "failed to install Lua poison hook");
-                    }
+                    install_poison_hook(lua, &message);
                     Err(mlua::Error::RuntimeError(message))
                 }
             }
@@ -442,28 +433,6 @@ fn check_pattern_budget(subject_len: usize, pattern: &[u8], plain: bool) -> mlua
     Ok(())
 }
 
-/// The deadline half of the pattern guard: the counting hook only
-/// fires every [`HOOK_INTERVAL`] instructions, so a loop of
-/// individually admitted C calls could otherwise run far past the
-/// invocation deadline before any check. Checking here bounds the
-/// overshoot to the single call already in flight. A breach
-/// poisons the invocation exactly as the hook's does.
-pub(crate) fn check_invocation_deadline(state: &Arc<Mutex<InvocationState>>) -> mlua::Result<()> {
-    let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
-    if state.poisoned {
-        return Err(mlua::Error::RuntimeError(
-            "script aborted: invocation budget exceeded".to_string(),
-        ));
-    }
-    if state.deadline.is_some_and(|d| Instant::now() >= d) {
-        state.poisoned = true;
-        return Err(mlua::Error::RuntimeError(
-            "script aborted: invocation deadline exceeded".to_string(),
-        ));
-    }
-    Ok(())
-}
-
 /// Byte length of a value the string library would coerce to a
 /// string (strings and numbers), or `None` for values the real
 /// function refuses instantly with a type error. The coercion is
@@ -518,7 +487,7 @@ fn install_pattern_guards(
         let wrapper = lua
             .create_function(
                 move |lua, args: mlua::Variadic<mlua::Value>| -> mlua::Result<mlua::Variadic<mlua::Value>> {
-                    check_invocation_deadline(&state)?;
+                    check_invocation_deadline(lua, &state)?;
                     let mut args: Vec<mlua::Value> = args.into_iter().collect();
                     // A metatable replacement table is looked up
                     // once per match in C: a deep `__index` table
@@ -559,8 +528,8 @@ fn install_pattern_guards(
                     {
                         let state = Arc::clone(&state);
                         let guarded = lua.create_function(
-                            move |_, args: mlua::Variadic<mlua::Value>| -> mlua::Result<mlua::Variadic<mlua::Value>> {
-                                check_invocation_deadline(&state)?;
+                            move |lua, args: mlua::Variadic<mlua::Value>| -> mlua::Result<mlua::Variadic<mlua::Value>> {
+                                check_invocation_deadline(lua, &state)?;
                                 replacement.call(args)
                             },
                         )?;
@@ -587,8 +556,8 @@ fn install_pattern_guards(
                     {
                         let state = Arc::clone(&state);
                         let guarded = lua.create_function(
-                            move |_, args: mlua::Variadic<mlua::Value>| -> mlua::Result<mlua::Variadic<mlua::Value>> {
-                                check_invocation_deadline(&state)?;
+                            move |lua, args: mlua::Variadic<mlua::Value>| -> mlua::Result<mlua::Variadic<mlua::Value>> {
+                                check_invocation_deadline(lua, &state)?;
                                 iterator.call(args)
                             },
                         )?;
@@ -739,10 +708,10 @@ fn install_sort_guard(
     let state = Arc::clone(state);
     let wrapper = lua
         .create_function(
-            move |_,
+            move |lua,
                   args: mlua::Variadic<mlua::Value>|
                   -> mlua::Result<mlua::Variadic<mlua::Value>> {
-                check_invocation_deadline(&state)?;
+                check_invocation_deadline(lua, &state)?;
                 if let Some(mlua::Value::Table(table)) = args.first() {
                     check_sort_budget(table, args.get(1))?;
                 }
@@ -860,7 +829,7 @@ fn install_table_guards(
         let wrapper = lua
             .create_function(
                 move |lua, args: mlua::Variadic<mlua::Value>| -> mlua::Result<mlua::Variadic<mlua::Value>> {
-                    check_invocation_deadline(&state)?;
+                    check_invocation_deadline(lua, &state)?;
                     if name != "move" {
                         if let Some(mlua::Value::Table(table)) = args.first() {
                             check_plain_array(table, &format!("table.{name}"))?;
@@ -1343,27 +1312,39 @@ impl LuaRuntime {
         // load live and fail only when first called. (This
         // refusal used to fall out of the load wrapper's own
         // `pcall` lookup failing in a bare env; the wrapper is
-        // gone, so the check is explicit.)
+        // gone, so the check is explicit.) A present `__index`
+        // that is neither a table nor a function is the same
+        // non-chain: Lua resolves nothing through it, so it
+        // refuses identically instead of admitting the hook
+        // behind a load that reports success.
         let Some(env_mt) = env.metatable() else {
             return Err(LuaError::Script(
                 "plugin environment has no metatable chaining __index to the sandboxed globals"
                     .to_string(),
             ));
         };
-        if matches!(
+        if !matches!(
             env_mt
                 .raw_get::<mlua::Value>("__index")
                 .map_err(script_error)?,
-            mlua::Value::Nil
+            mlua::Value::Table(_) | mlua::Value::Function(_)
         ) {
             return Err(LuaError::Script(
                 "plugin environment metatable does not chain __index to the sandboxed globals"
                     .to_string(),
             ));
         }
-        env.set("_G", env.clone()).map_err(script_error)?;
+        // Raw writes: a `__newindex` on the env metatable (or on
+        // the metatable's own metatable) must not be able to
+        // refuse or silently swallow either protection write --
+        // a swallowed `_G` pin leaves `_G` resolving to the
+        // shared globals through the chain, and a swallowed
+        // `__metatable` pin hands the plugin the real env
+        // metatable with the globals table in its `__index`.
+        // Same bypass `restore_top_level` already uses.
+        env.raw_set("_G", env.clone()).map_err(script_error)?;
         env_mt
-            .set("__metatable", "protected")
+            .raw_set("__metatable", "protected")
             .map_err(script_error)?;
         // Direct chunk load, as in `load_str`: a Lua-level
         // wrapper's re-raise lookup would resolve in this env.
@@ -1395,6 +1376,12 @@ impl LuaRuntime {
     }
 
     /// Load all `.lua` files from a directory (non-recursive).
+    /// The extension match is case-insensitive (`.LUA`/`.Lua`
+    /// load too): on the case-insensitive filesystems merchants
+    /// copy plugin folders from, an uppercase extension is the
+    /// same script kind, and skipping it silently behind an
+    /// `Ok(())` would leave its hooks absent while the load
+    /// reports success.
     ///
     /// All-or-nothing w.r.t. top-level definitions: if any file
     /// fails, globals are restored to their pre-`load_dir` state,
@@ -1414,7 +1401,12 @@ impl LuaRuntime {
         let mut entries: Vec<_> = std::fs::read_dir(dir)
             .map_err(|e| LuaError::Load(format!("read dir {dir:?}: {e}")))?
             .filter_map(|e| e.ok())
-            .filter(|e| e.path().extension().is_some_and(|ext| ext == "lua"))
+            .filter(|e| {
+                e.path()
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("lua"))
+            })
             .collect();
         entries.sort_by_key(|e| e.file_name());
 
@@ -1623,6 +1615,19 @@ const MAX_VALIDATION_ERROR_BYTES: usize = 64 * 1024;
 /// typed `pairs()` read below.
 fn parse_validation_errors(val: mlua::Value) -> Result<Vec<String>, LuaError> {
     match val {
+        // A metatable-bearing table must fail closed the same way:
+        // the raw-pairs read below cannot see errors a `__pairs`
+        // or `__index` proxy yields in Lua, so such a return read
+        // as an empty list -- "order is valid" -- while the hook
+        // was reporting errors (measured). The contract is a plain
+        // `string[]`; refusing is the plain-array rule the
+        // table-library doors already follow, and no measured
+        // length or iterator answer from a stateful metamethod
+        // would be honest to parse instead.
+        mlua::Value::Table(tbl) if tbl.metatable().is_some() => Err(LuaError::Script(
+            "validate_order must return a plain table of error strings, got a table with a metatable"
+                .to_string(),
+        )),
         mlua::Value::Table(tbl) => {
             let mut errors = Vec::new();
             let mut total_bytes = 0usize;

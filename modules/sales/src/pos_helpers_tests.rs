@@ -1091,3 +1091,155 @@ fn stamp_tender_states_canonicalizes_padded_method_names() {
         "pay_later"
     );
 }
+
+#[test]
+fn stamp_tender_states_canonicalizes_padded_explicit_gateway_status() {
+    // The explicit tender state is stored verbatim through
+    // `effective_gateway_status`, and the payments CHECK admits only
+    // the bare ADR-64 vocabulary: a wire status of " Settled " or
+    // "FAILED" therefore rolled the whole settlement transaction
+    // back at the payment INSERT, exactly like the blank status the
+    // stamp already treats as absent. Canonicalizing the spelling
+    // (trim + lowercase, the method treatment above) is not
+    // re-deriving the state: a failed tender stays failed, and an
+    // unknown state stays unknown for the CHECK to refuse.
+    let mut settled = split("card");
+    settled.gateway_status = Some(" Settled ".into());
+    let mut failed = split("card");
+    failed.gateway_status = Some("FAILED".into());
+    let mut unknown = split("card");
+    unknown.gateway_status = Some(" Bogus ".into());
+    let mut splits = vec![settled, failed, unknown];
+    stamp_tender_states(&mut splits);
+    let states: Vec<Option<&str>> = splits.iter().map(|s| s.gateway_status.as_deref()).collect();
+    assert_eq!(
+        states,
+        vec![Some("settled"), Some("failed"), Some("bogus")],
+        "explicit states keep their meaning in the stored vocabulary spelling"
+    );
+}
+
+#[test]
+fn stamp_tender_states_trims_padded_gateway_reference() {
+    // The reference is matched verbatim downstream, never trimmed:
+    // for a credit tender it carries the customer name, and the
+    // credit-ceiling check sums outstanding debt with
+    // `p.gateway_reference = ?name` (sales_checkout), so a padded
+    // name (" Budi ") matches no stored row and the ceiling is
+    // bypassed one padded spelling at a time -- new debt granted
+    // past the configured limit while the sale completes. The
+    // gift-card number rides the same field and is trimmed at
+    // redemption, so the stored row must carry that spelling too.
+    // Trim only: a reference is an identity, not vocabulary, so
+    // case and interior spacing are preserved.
+    let mut credit = split("credit");
+    credit.gateway_reference = Some("  Budi Santoso  ".into());
+    let mut card = split("card");
+    card.gateway_reference = Some(" Gw-123 ".into());
+    let mut splits = vec![credit, card];
+    stamp_tender_states(&mut splits);
+    assert_eq!(
+        splits[0].gateway_reference.as_deref(),
+        Some("Budi Santoso"),
+        "a padded credit name must stamp to the spelling the ceiling sum matches"
+    );
+    assert_eq!(splits[0].gateway_status.as_deref(), Some("pending"));
+    assert_eq!(
+        splits[1].gateway_reference.as_deref(),
+        Some("Gw-123"),
+        "reference case is identity and stays untouched"
+    );
+    assert_eq!(splits[1].gateway_status.as_deref(), Some("confirmed"));
+}
+
+#[test]
+fn catalog_unit_price_resolves_padded_sku_and_refuses_unusable_sku() {
+    // Privilege-bypass twin of the padded-identity guards: the
+    // shortfall-retry reconstruction passes the caller's raw SKU
+    // string here to decide whether an off-catalog price needs
+    // SALES_OVERRIDE_PRICE, then builds the cart line through
+    // `Sku::new`, which TRIMS. A padded catalog SKU (" LATTE ")
+    // therefore missed the exact-match catalog lookup, read as a
+    // free-text line exempt from the override privilege, and still
+    // landed in the cart under its canonical spelling -- a cashier
+    // without the privilege could sell a catalog item for one minor
+    // unit by padding its SKU. The lookup must resolve the same
+    // trimmed identity the cart line will carry. A blank or
+    // control-bearing SKU names no line at all (`Sku::new` panics on
+    // it downstream, the F08 shape), so it refuses as Invalid here
+    // instead of reading as free-text.
+    let conn = kasirmu_core::migrations::fresh_db();
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+             VALUES ('latte', 'LATTE', 'Latte', 1500, 'USD', 'retail');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    assert_eq!(
+        catalog_unit_price(&store, " LATTE ").unwrap(),
+        Some(Money {
+            minor_units: 1500,
+            currency: usd()
+        }),
+        "a padded catalog SKU must resolve to its catalog price, not free-text"
+    );
+    for bad in ["", "   ", "LAT\u{7}TE"] {
+        assert!(
+            matches!(
+                catalog_unit_price(&store, bad),
+                Err(PosHelperError::Invalid(_))
+            ),
+            "an unusable SKU {bad:?} must refuse, not read as free-text"
+        );
+    }
+    // A genuinely unknown SKU stays free-text.
+    assert_eq!(catalog_unit_price(&store, " SERVICE ").unwrap(), None);
+}
+
+#[test]
+fn catalog_unit_price_resolves_padded_stored_parent_sku() {
+    // Stored-identity twin of the padded wire SKU above: an unpriced
+    // variant inherits its parent product's price, resolved by exact
+    // match on the STORED `parent_sku`. A padded stored spelling
+    // (restored/imported row; the rebuilt table carries no FK back
+    // to `products(sku)`) missed that lookup, so the variant read as
+    // free-text (`None`) and any caller price passed without the
+    // override privilege -- the catalog item sold at the caller's
+    // price. The parent identity must resolve through the same
+    // trimmed spelling the cart line carries, and a blank or
+    // control-bearing stored parent names no product at all, so it
+    // refuses instead of reading as free-text.
+    let conn = kasirmu_core::migrations::fresh_db();
+    // Seeded with FK enforcement off, as a restore/import writes
+    // rows: the inexact stored spellings are the subject, and the
+    // live FK would refuse to create them through the front door.
+    conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+    conn.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, product_type)
+             VALUES ('parent', 'PARENT', 'Parent', 1000, 'USD', 'retail');
+         INSERT INTO product_variants (id, parent_sku, name, sku, price_minor, currency)
+             VALUES ('var-padded', ' PARENT ', 'Padded', 'PADDED', NULL, NULL),
+                    ('var-blank', '   ', 'Blank', 'BLANKPARENT', NULL, NULL),
+                    ('var-control', 'PAR' || char(7) || 'ENT', 'Control', 'CTRLPARENT', NULL, NULL);",
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+    let store = Store::new(&conn);
+    assert_eq!(
+        catalog_unit_price(&store, "PADDED").unwrap(),
+        Some(Money {
+            minor_units: 1000,
+            currency: usd()
+        }),
+        "a padded stored parent_sku must resolve to the parent catalog price, not free-text"
+    );
+    for sku in ["BLANKPARENT", "CTRLPARENT"] {
+        assert!(
+            matches!(
+                catalog_unit_price(&store, sku),
+                Err(PosHelperError::Invalid(_))
+            ),
+            "variant {sku} with an unusable stored parent_sku must refuse, not read as free-text"
+        );
+    }
+}

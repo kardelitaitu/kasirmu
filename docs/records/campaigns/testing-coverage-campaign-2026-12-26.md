@@ -21209,3 +21209,145 @@ Fresh triage found qris_listener.rs at 37/44 and license.rs at 17/19; their rema
 ## Round 532 — mobile customer update and audit failure arms
 
 Added two focused tests in apps/mobile-tauri/src/commands/customers_tests.rs: successful scoped update DTO and deletion surviving an audit INSERT failure. Same-filter customers.rs pair: 206/223 before, 208/223 after (+2 lines). Focused suite passed 47/47.
+
+## Round 533 — updater prune failure arm
+
+Added pruning_logs_and_keeps_an_owned_apk_directory_it_cannot_remove to apps/mobile-tauri/src/commands/updater_tests.rs. An APK-shaped directory exercises the best-effort remove failure warning while preserving the current download. Same-filter updater.rs pair: 468/750 before and 469/750 after (+1 line). Focused test passed.
+
+## Round 534 — mobile product currency validation
+
+Added create and update tests for invalid currency values. Both refuse before writes and preserve the existing product. Same-filter products.rs pair: 539/581 before and 541/581 after (+2 lines). Focused invalid-currency tests passed.
+
+
+## Round 542 — audit review wrapper coverage
+
+Added mark_reviewed_command_passes_the_tier_gate_without_panicking to apps/mobile-tauri/src/commands/audit_tests.rs. The authenticated Premium fixture now drives mark_audit_reviewed_scoped through its tablet command wrapper; the focused audit suite passed 19/19. A same-filter pair measured audit.rs at 72/90 (80.0%) before and 84/90 (93.3%) after, with identical denominators.
+
+
+## Round 546 — the clean mobile pair and the CI-shaped floor raise (2027-01-02)
+
+The tablet campaign now has a deterministic full pair. In a git-archive snapshot of 0.0.44 under /Volumes/External/kasirmu-tmp/worktrees/snapm546, two sequential cargo llvm-cov nextest -p kasirmu-mobile --lib runs followed cargo llvm-cov clean --profraw-only and each ran 1490 tests (1490 passed, 1 skipped). Both measured the mobile source set at 9644/11216 = 85.984% across 85 files, with identical denominators and coverage.
+
+The floor follows the CI command shape. The --all-targets run also passed 1490 tests (1 skipped) and measured 9644/11397 = 84.61875932262876% across 88 files. The extra 181 lines come from additional targets, including shell main code. Applying the raise-only rule gives 84.618759... - 2.0 = 82.618759..., truncated to 82.6. kasirmu-mobile therefore rises from 72.7 to 82.6.
+
+Reports: /Volumes/External/kasirmu-tmp/mob546a.json, mob546b.json, and mob546all.json. This floor records the tested level; it is not a target and does not claim the remaining shell surface is covered.
+
+## Round 547 — mobile LAN configure wiring
+
+Added configure_with_managed_state_starts_the_lan_daemons to apps/mobile-tauri/src/setup_lan_tests.rs. The existing suite only proved that missing managed state panics; this case builds a Tauri MockRuntime with AppState::for_test() managed and runs the real LAN configure path, exercising daemon wiring and no-config branches without requiring a native runtime.
+
+Evidence: focused test passed (1/1). Same-filter pair on setup_lan::tests: before 15 tests, 123/375 lines (32.80%); after 16 tests, 154/375 (41.07%); identical denominator, +31 covered lines. Reports: /Volumes/External/kasirmu-tmp/setup-lan552-before.json and /Volumes/External/kasirmu-tmp/setup-lan552-after.json.
+
+## Round 553 — mobile daemon configure on a migrated state
+
+Added `configure_with_a_migrated_state_runs_immediate_daemon_ticks` to `apps/mobile-tauri/src/setup_daemons_tests.rs`. The migrated fixture uses `fresh_db`, installs `AppState::for_test_with_conn` into a Tauri mock app, calls `configure`, and waits briefly for immediate daemon work; the focused test passed 1/1.
+
+An isolated git-archive same-filter pair avoided the shared checkout index lock. `setup_daemons.rs` moved from 83/125 (66.4%) to 87/125 (69.6%), identical denominator, +4 lines. Reports: `/Volumes/External/kasirmu-tmp/setup-daemon553-before.json` and `setup-daemon553-after.json`. The first checkout pair was aborted before measurement because another commit held `.git/index.lock`.
+
+## Round 554 — mobile LAN configure on a migrated state
+
+Added `configure_with_a_migrated_state_starts_the_lan_daemons` to `apps/mobile-tauri/src/setup_lan_tests.rs`. The migrated fixture uses `fresh_db`, installs `AppState::for_test_with_conn` into a Tauri mock app, calls `configure`, and waits briefly for daemon startup. The focused test passed 1/1.
+
+An isolated git-archive same-filter pair measured `setup_lan.rs` at 154/375 (41.07%) before and 155/375 (41.33%) after, identical denominator, +1 line. Reports: `/Volumes/External/kasirmu-tmp/setup-lan554-before.json` and `setup-lan554-after.json`.
+
+## Round 555 — cached image verification fail-closed paths
+
+Added `cached_image_verifies_missing_and_non_regular_entries_as_absent` to `apps/mobile-tauri/src/image_download_tests.rs`. The focused test passed 1/1 and pins both missing files and directory entries as absent without opening them as image data. An isolated same-filter pair measured `image_download.rs` at 464/516 (89.92%) before and 465/516 (90.12%) after, identical denominator, +1 line. Reports: `/Volumes/External/kasirmu-tmp/image555-before.json` and `/Volumes/External/kasirmu-tmp/image555-after.json`.
+
+## Round 107 — updater rejects untrusted verified APK records
+
+Added `record_verified_apk_rejects_an_untrusted_name_or_digest` to `apps/mobile-tauri/src/commands/updater_tests.rs`. The test drives the pure verification record boundary with a foreign APK name and a non hexadecimal digest, asserting both return `AppError::Invalid` containing "Refusing to record an unverified APK" and leave no launch voucher in the migrated database.
+
+A focused run passed 1/1. A clean same-filter pair for `commands::updater::tests` had identical 817-line denominators and 111 versus 112 tests: updater.rs moved from 521/817 (63.77%) to 524/817 (64.14%), closing three lines with no denominator movement. Reports: `/Volumes/External/kasirmu-tmp/pair107-updater/before.json` and `/Volumes/External/kasirmu-tmp/pair107-updater/after.json`.
+
+## Round 108 — exercise the configured LAN read path
+
+Added `a_configured_server_loads_the_static_identity_only_when_dialling` to `apps/mobile-tauri/src/setup_lan_tests.rs`. With a migrated in-memory database and a valid stored loopback address, the test verifies `read_lan_config` trims the terminal identity, returns the expected server, preserves an unset PSK as unauthenticated, and loads a stable Noise identity only after the dial decision accepts the pass.
+
+The focused test passed 1/1. A clean same-filter pair for `setup_lan::tests` had identical 375-line denominators and 17 versus 18 tests: setup_lan.rs moved from 155/375 (41.33%) to 164/375 (43.73%), closing nine lines. Reports: `/Volumes/External/kasirmu-tmp/pair108-lan/before.json` and `/Volumes/External/kasirmu-tmp/pair108-lan/after.json`.
+
+
+## Round 109 — authentication command lifecycle shims
+
+Added `auth_command_reads_and_session_lifecycle_cover_the_tablet_shims` to `apps/mobile-tauri/src/commands/auth_tests.rs`. The focused test passed and covers the tablet `has_users`, `verify_pin`, and `destroy_session` command paths, including idempotent replay of an already removed session.
+
+A clean git-archive same-filter pair for `commands::auth::tests` passed 32 tests before and 33 after. `auth.rs` moved from 80/117 (68.38%) to 98/117 (83.76%), identical denominators, closing 18 lines. Reports: `/Volumes/External/kasirmu-tmp/pair109-auth/before.json` and `/Volumes/External/kasirmu-tmp/pair109-auth/after.json`.
+
+
+## Round 110 — mobile memory-pressure command wrapper
+
+Added `notify_memory_pressure_command_updates_state_and_clamps` to `apps/mobile-tauri/src/commands/health_tests.rs`. The test drives the registered command through a Tauri MockRuntime, verifies the 255 input is clamped to Android’s maximum level, and confirms the shared sync gate receives it.
+
+A clean git-archive same-filter pair for `commands::health::tests` passed 29 tests before and 30 after. `health.rs` moved from 97/164 (59.15%) to 108/164 (65.85%), identical denominators, closing 11 lines. Reports: `/Volumes/External/kasirmu-tmp/pair110-health/before.json` and `/Volumes/External/kasirmu-tmp/pair110-health/after.json`.
+
+
+## Round 111 — mobile storage health command wrapper
+
+Added `get_storage_health_command_reports_the_database_volume` to `apps/mobile-tauri/src/commands/health_tests.rs`. The test drives the command with a MockRuntime and a temporary database path, asserting nonzero capacity, valid available/total ordering, and the 500 MiB threshold.
+
+A clean git-archive same-filter pair for `commands::health::tests` passed 30 tests before and 31 after. `health.rs` moved from 108/164 (65.85%) to 116/164 (70.73%), identical denominators, closing 8 lines. Reports: `/Volumes/External/kasirmu-tmp/pair111-storage/before.json` and `/Volumes/External/kasirmu-tmp/pair111-storage/after.json`.
+
+
+## Round 112 — mobile local-IP health command wrapper
+
+Added `get_local_ip_command_returns_a_nonempty_address` to `apps/mobile-tauri/src/commands/health_tests.rs`. The command-level test validates the returned address is nonempty and parses as an IP address.
+
+A clean git-archive same-filter pair for `commands::health::tests` passed 31 tests before and 32 after. `health.rs` moved from 116/164 (70.73%) to 122/164 (74.39%), identical denominators, closing 6 lines. Reports: `/Volumes/External/kasirmu-tmp/pair112-ip/before.json` and `/Volumes/External/kasirmu-tmp/pair112-ip/after.json`.
+
+
+## Round 113 — mobile LAN malformed address refusal
+
+Added `malformed_server_address_is_skipped_and_logged_once` to `apps/mobile-tauri/src/setup_lan_tests.rs`. The test stores an invalid LAN server address, verifies `read_lan_config` returns no dial configuration, and confirms the malformed-address warning is only marked once across repeated reads.
+
+A clean git-archive same-filter pair for `setup_lan::tests` passed 18 tests before and 19 after. `setup_lan.rs` moved from 164/375 (43.73%) to 165/375 (44.00%), identical denominators, closing 1 line. Reports: `/Volumes/External/kasirmu-tmp/pair113-lan/before.json` and `/Volumes/External/kasirmu-tmp/pair113-lan/after.json`.
+
+
+## Round 114 — mobile LAN unreadable PSK refusal
+
+Added `unreadable_lan_psk_refuses_dial_and_logs_once` to `apps/mobile-tauri/src/setup_lan_tests.rs`. A shaped but undecryptable stored PSK now proves the setup reader refuses the dial rather than downgrading to cleartext, and records the refusal once across repeated reads.
+
+A clean git-archive same-filter pair for `setup_lan::tests` passed 19 tests before and 20 after. `setup_lan.rs` moved from 165/375 (44.00%) to 166/375 (44.27%), identical denominators, closing 1 line. Reports: `/Volumes/External/kasirmu-tmp/pair114-lanpsk/before.json` and `/Volumes/External/kasirmu-tmp/pair114-lanpsk/after.json`.
+
+## Round 115 — LAN identity lock refusal (2027-01-02, mobile)
+
+Added apps/mobile-tauri/src/lan_identity_tests.rs (1 case): first_use_refuses_when_the_connection_already_holds_a_transaction begins a SQLite transaction before first-use identity creation and proves the loader fails closed with no secret, a one-time unavailable log, and the lock failure reason. This exercises the create_noise_static BEGIN IMMEDIATE refusal arm.
+
+Focused run: 1 passed. Clean same-filter pair (lan_identity::tests) had 15 -> 16 tests and closed lan_identity.rs from 50/55 (90.91%) to 51/55 (92.73%), identical denominator; reports are /Volumes/External/kasirmu-tmp/pair115-lan-identity/before.json and /Volumes/External/kasirmu-tmp/pair115-lan-identity/after.json.
+
+Open objectives: continue improving test coverage.
+
+## Round 117 — LAN dial bracket refusal (2027-01-02, mobile)
+
+Added the missing malformed address [::1 to the existing LAN dial matrix in apps/mobile-tauri/src/lan_dial_tests.rs. This reaches the unmatched-bracket refusal in dialable_server_addr.
+
+Focused LAN dial suite: 13/13 passed. Clean same-filter pair (lan_dial::tests) closed lan_dial.rs from 47/48 (97.92%) to 48/48 (100%), identical denominator; reports are /Volumes/External/kasirmu-tmp/pair117-dial/before.json and /Volumes/External/kasirmu-tmp/pair117-dial/after.json.
+
+Open objectives: continue improving test coverage.
+
+## Round 118 — terminal bound-instance database failure (2027-01-02, mobile)
+
+Added require_bound_instance_surfaces_a_store_database_failure to apps/mobile-tauri/src/commands/terminals_tests.rs. The fixture drops workspace_instances, releases the store mutex, and verifies require_bound_instance_in_bound_store maps the resulting database error to AppError::Core.
+
+Focused terminal doors: 8/8 before and 9/9 after passed. Clean same-filter pair (commands::terminals::tests::doors) closed terminals.rs from 341/477 (71.49%) to 342/477 (71.70%), identical denominator; reports are /Volumes/External/kasirmu-tmp/pair118-term/{before,after}.json.
+
+Open objectives: continue improving test coverage.
+
+## Round 119 — cached image symlink-loop refusal (2027-01-02, mobile)
+
+Added `cached_image_verifies_propagates_a_symlink_loop_error` to `apps/mobile-tauri/src/image_download_tests.rs`. A self-referential symlink makes metadata return an I/O error other than NotFound; the cache verifier propagates that error.
+
+Clean pair `/Volumes/External/kasirmu-tmp/pair119-img`: 54 tests before, 55 after; `image_download.rs` 465/516 -> 466/516, identical denominator. Reports: `before.json`, `after.json`.
+
+## Round 120 — updater refuses a vanished verified APK (2027-01-02, mobile)
+
+Extended `launch_refuses_an_apk_whose_bytes_no_longer_match_the_verified_digest` in `apps/mobile-tauri/src/commands/updater_tests.rs` to remove the recorded APK before hashing. The launch path now has direct coverage for the `sha256_file` failure mapping and confirms the refusal tells the caller to download again.
+
+Clean archive pair `/Volumes/External/kasirmu-tmp/pair120-updater`: 112 updater tests passed on both sides, identical 817-line denominator; `updater.rs` moved from 524/817 (64.137%) to 526/817 (64.382%), +2 counted lines. Reports: `before.json`, `after.json`.
+
+## Round 121 — picker-ticket wrapper refusal (2027-01-02, mobile)
+
+Added [0m[0mrefresh_picker_ticket_wrapper_rejects_an_unknown_session to apps/mobile-tauri/src/commands/auth_tests.rs. It calls the mounted tablet command wrapper with a ghost token and pins the AppError::InvalidSession mapping.
+
+Focused auth tests: 33 passed before, 34 after. Clean same-filter pair (commands::auth::tests) closed auth.rs from 98/117 (83.76%) to 106/117 (90.60%), identical denominator; reports are /Volumes/External/kasirmu-tmp/pair121-auth/{before,after}.json.
+
+Open objectives: continue improving test coverage.

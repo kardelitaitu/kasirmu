@@ -982,6 +982,82 @@ fn get_terminal_refuses_invisible_only_identity() {
     assert_eq!(visible.terminal_secret.as_deref(), Some("visible-secret"));
 }
 
+/// Bidirectional and format-control characters render as nothing
+/// too: bidi marks, embeddings, overrides and isolates
+/// (U+200E/U+200F, U+202A..U+202E, U+2066..U+2069), Mongolian free
+/// variation selectors (U+180B..U+180D, U+180F), shorthand format
+/// controls (U+1BCA0..U+1BCA3) and musical format controls
+/// (U+1D173..U+1D17A) are neither whitespace nor control, so they
+/// survive the exact-identity seam and the foundation blank set.
+/// The loyalty balance doors widened their renders-as-nothing
+/// supplement to name them (a64f54e99); this door kept the narrower
+/// set, so a terminal keyed by a bidi-only id resolved — secret
+/// included — to whoever presented the invisible spelling, a
+/// stored bidi-only name/device projected the same shared blank
+/// identity, and a format-control-only stored secret read as a
+/// present credential any blank presentation could match. Any
+/// visible character stays a real identity, matched byte-exactly.
+#[test]
+fn get_terminal_refuses_bidi_and_format_control_only_identity() {
+    let conn = fresh();
+    for (id, name, device, secret) in [
+        ("\u{202e}", "POS-bidi-id", "dev-a", "shared-secret"),
+        ("t-bidi-name", "\u{200e}\u{2066}", "dev-b", "shared-secret"),
+        ("t-bidi-device", "POS", "\u{2069}\u{202a}", "shared-secret"),
+        (
+            "t-format-secret",
+            "POS",
+            "dev-d",
+            "\u{1bca0}\u{1d173}\u{180b}",
+        ),
+        ("t\u{202e}1", "POS-visible", "dev-e", "visible-secret"),
+    ] {
+        conn.execute(
+            "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active) VALUES (?1, ?2, ?3, ?4, 1)",
+            rusqlite::params![id, name, device, secret],
+        )
+        .unwrap();
+    }
+    let repo = TerminalRepository::new(&conn);
+
+    for id in [
+        "\u{202e}",
+        "\u{200f}",
+        "\u{202a}",
+        "\u{2067}",
+        "\u{180d}",
+        "\u{180f}",
+        "\u{1bca3}",
+        "\u{1d17a}",
+    ] {
+        let err = repo.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Validation { field, .. } if field == "id"),
+            "bidi/format-control-only id {id:?}: expected Validation on id, got {err:?}"
+        );
+    }
+    for (id, field) in [("t-bidi-name", "name"), ("t-bidi-device", "device_id")] {
+        let err = repo.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Validation { field: got, .. } if got == field),
+            "{id}: expected Validation on {field}, got {err:?}"
+        );
+    }
+
+    let no_secret = repo.get_terminal("t-format-secret").unwrap().unwrap();
+    assert_eq!(
+        no_secret.terminal_secret, None,
+        "a format-control-only stored secret is no credential, reads absent"
+    );
+    assert!(no_secret.is_active);
+
+    // Any visible character makes it a real identity again, matched
+    // byte-exactly as spelled.
+    let visible = repo.get_terminal("t\u{202e}1").unwrap().unwrap();
+    assert_eq!(visible.name, "POS-visible");
+    assert_eq!(visible.terminal_secret.as_deref(), Some("visible-secret"));
+}
+
 /// A refusal must never disclose the stored secret: this lookup
 /// withholds the credential on every refusal door, but an error
 /// that embedded the row (or the secret) for operator context
@@ -1335,4 +1411,90 @@ fn get_terminal_refuses_remaining_renders_as_nothing_identity() {
             .as_deref(),
         Some("s\u{2800}")
     );
+}
+
+/// A locked database is an error, never absence: `Ok(None)` means "no
+/// such terminal", and a caller that reads absence as licence to
+/// provision would mint a fresh terminal identity over a register
+/// that exists merely because another terminal holds the write lock
+/// (heartbeat, registration) at lookup time. The dropped-table pin
+/// covers a gone table; a contended lock is the everyday fault with
+/// concurrent terminals and arrives through a different SQLite
+/// result (locked/busy, at prepare or step), for a missing id just
+/// as much as an existing one — the existence check before minting
+/// is exactly the lookup that must not answer `None` under lock.
+/// The failed lookups must also consume nothing: once the writer
+/// rolls back, replaying the same lookups resolves the exact
+/// original row (secret included) and the missing id is absent
+/// again, unchanged on replay.
+#[test]
+fn get_terminal_locked_database_errors_never_reports_absence_and_replay_recovers() {
+    // Shared-cache in-memory database so a second connection
+    // contends for the same table; the name is process-unique so
+    // parallel test processes never share it (shared cache is
+    // per-process anyway).
+    let uri = format!(
+        "file:terminal-locked-{}?mode=memory&cache=shared",
+        std::process::id()
+    );
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+        | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
+        | rusqlite::OpenFlags::SQLITE_OPEN_URI;
+    let mut writer = Connection::open_with_flags(&uri, flags).unwrap();
+    kasirmu_core::migrations::run(&mut writer).unwrap();
+    writer
+        .execute(
+            "INSERT INTO terminals (id, name, device_id, terminal_secret, is_active)
+             VALUES ('t-locked', 'POS-locked', 'dev-locked', 'locked-secret', 1)",
+            [],
+        )
+        .unwrap();
+
+    let reader = Connection::open_with_flags(&uri, flags).unwrap();
+    reader.pragma_update(None, "busy_timeout", "0").unwrap();
+    let repo = TerminalRepository::new(&reader);
+    assert_eq!(
+        repo.get_terminal("t-locked")
+            .unwrap()
+            .unwrap()
+            .terminal_secret
+            .as_deref(),
+        Some("locked-secret")
+    );
+    assert!(repo.get_terminal("t-new").unwrap().is_none());
+
+    // Another terminal mid-write on the terminals table.
+    writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    writer
+        .execute(
+            "UPDATE terminals SET name = 'POS-renamed' WHERE id = 't-locked'",
+            [],
+        )
+        .unwrap();
+
+    for id in ["t-locked", "t-new"] {
+        let err = repo.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Db(_) | TerminalError::Namespace(_))
+                && format!("{err}").contains("locked"),
+            "{id}: a locked terminals table must error as locked, never report absence, got {err:?}"
+        );
+        assert!(
+            !format!("{err} {err:?}").contains("locked-secret"),
+            "{id}: locked refusal must not disclose the stored secret, got {err:?}"
+        );
+    }
+
+    // The writer aborts; replaying the identical lookups recovers
+    // the exact original row — the failed attempts consumed
+    // nothing and the aborted rename never landed.
+    writer.execute_batch("ROLLBACK").unwrap();
+    for _ in 0..2 {
+        let terminal = repo.get_terminal("t-locked").unwrap().unwrap();
+        assert_eq!(terminal.name, "POS-locked");
+        assert_eq!(terminal.device_id, "dev-locked");
+        assert!(terminal.is_active);
+        assert_eq!(terminal.terminal_secret.as_deref(), Some("locked-secret"));
+        assert!(repo.get_terminal("t-new").unwrap().is_none());
+    }
 }

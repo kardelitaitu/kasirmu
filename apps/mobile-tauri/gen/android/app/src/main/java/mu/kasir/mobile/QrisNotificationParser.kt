@@ -58,7 +58,9 @@ object QrisNotificationParser {
         RegexOption.IGNORE_CASE
     )
     // Multiplier abbreviation directly after a figure (`Rp50rb`,
-    // `Rp 50 ribu`, `Rp 1jt`, `Rp50k`, `Rp2M` for miliar, and the
+    // `Rp 50 ribu`, `Rp 1jt`, `Rp50k`, `Rp2M` for miliar, the
+    // colloquial spellings of the same units `Rp50rebu`/`Rp1mio`
+    // and the old spelling `Rp2milyar`, and the
     // colloquial `-an` forms `Rp50ribuan`/`Rp1jtan`, with the
     // possessive `-nya` glued on or hyphenated after either form:
     // `Rp50rbnya`, `Rp50ribuannya`), separated by
@@ -72,7 +74,7 @@ object QrisNotificationParser {
     // it is a labelled balance/fee figure set aside there.
     private val MULTIPLIER_SUFFIX_REGEX = Regex(
         "^[\\s\\p{Z}\\p{Cf}]*" +
-            "(?:rb|rbu|ribu|jt|juta|miliar|k|m)(?:-?an)?(?:-?nya)?\\b",
+            "(?:rb|rbu|ribu|rebu|jt|juta|miliar|milyar|mio|k|m)(?:-?an)?(?:-?nya)?\\b",
         RegexOption.IGNORE_CASE
     )
     // Space-grouped thousands directly after a figure (`Rp 50 000`,
@@ -103,9 +105,19 @@ object QrisNotificationParser {
     // balance/fee figure set aside there. Exactly three digits not
     // followed by another digit, so the exact-amount notation
     // (`Rp 50.000,-`), a dash-separated date (`Rp 50.000-15/09`),
-    // or a year after a plain figure is not grouping.
+    // or a year after a plain figure is not grouping. The
+    // separator is any punctuation or symbol character, not an
+    // enumerated list: the same grouping spelled with a
+    // typographic apostrophe, a fullwidth colon/semicolon, an
+    // Arabic thousands separator or a one-dot leader truncated
+    // identically while the list spelled only some of them. A
+    // figure continuing in non-ASCII digits (fullwidth or
+    // Arabic-Indic zeros after an ASCII group) is the same
+    // truncation with no separator at all, so any following
+    // non-ASCII number character refuses too.
     private val SEPARATOR_GROUPED_SUFFIX_REGEX = Regex(
-        "^(?:[-/_':;\\u2013\\u2014\\u2212\\u00B7\\u2022]\\d{3}(?!\\d)" +
+        "^(?:[\\p{P}\\p{S}\\p{Lm}]\\d{3}(?!\\d)" +
+            "|[\\p{N}&&[^0-9]]" +
             "|[eE][+-]?\\d)"
     )
     // Invisible format characters that can hide inside a figure:
@@ -117,6 +129,34 @@ object QrisNotificationParser {
     // guards spell the same set \p{Cf}.
     private fun isFormatChar(c: Char): Boolean =
         c.category == CharCategory.FORMAT
+
+    // Punctuation/symbol grouping separator (see
+    // SEPARATOR_GROUPED_SUFFIX_REGEX), excluding the
+    // figure-internal dot and comma.
+    private fun isGroupingSeparator(c: Char): Boolean =
+        c != '.' && c != ',' && c.category in setOf(
+            CharCategory.CONNECTOR_PUNCTUATION,
+            CharCategory.DASH_PUNCTUATION,
+            CharCategory.START_PUNCTUATION,
+            CharCategory.END_PUNCTUATION,
+            CharCategory.INITIAL_QUOTE_PUNCTUATION,
+            CharCategory.FINAL_QUOTE_PUNCTUATION,
+            CharCategory.OTHER_PUNCTUATION,
+            CharCategory.MATH_SYMBOL,
+            CharCategory.CURRENCY_SYMBOL,
+            CharCategory.MODIFIER_SYMBOL,
+            CharCategory.OTHER_SYMBOL,
+            // Modifier letters spell the apostrophe-like
+            // separators (U+02BC) punctuation categories miss.
+            CharCategory.MODIFIER_LETTER
+        )
+
+    private fun isNonAsciiNumber(c: Char): Boolean =
+        c !in '0'..'9' && c.category in setOf(
+            CharCategory.DECIMAL_DIGIT_NUMBER,
+            CharCategory.LETTER_NUMBER,
+            CharCategory.OTHER_NUMBER
+        )
 
     // Keyword-scan normalisation (see keywordScanVariants): Unicode
     // whitespace -- NBSP and friends, U+0085 included as in the Rust
@@ -439,6 +479,43 @@ object QrisNotificationParser {
             """|\b(?:pembayaran|transfer|pengiriman)mu\b"""
     )
 
+    // Completed outgoing payment with the subject dropped, the
+    // title style e-wallet and bank apps use for the owner's own
+    // spending: "Berhasil membayar Rp 50.000 via QRIS", "Berhasil
+    // melakukan pembayaran QRIS sebesar ...", "Pembayaran QRIS
+    // berhasil dilakukan sebesar ..." and "Successfully paid ..."
+    // carry no anda/kamu/you subject for OUTGOING_SUBJECT_REGEX
+    // and name no ke/to destination for
+    // OUTGOING_DIRECTION_REGEX, so they matched only the
+    // qris/berhasil payment keywords and read as money arriving
+    // -- auto-confirming a pending sale against money that just
+    // left. "Sukses" as the auxiliary ("Anda sukses membayar
+    // ...") evaded the subject pattern the same way, its
+    // auxiliary chain spelling telah/sudah/baru/berhasil only.
+    // The received forms do not match: "berhasil diterima",
+    // "berhasil masuk" and a trailing "transaksi berhasil" carry
+    // no payer verb after the auxiliary, and "berhasil transfer
+    // masuk" is exempted like the subject pattern's transfer.
+    // A settled text in one of these shapes (a sender-subject
+    // "BUDI berhasil membayar ..., dana masuk") refuses and
+    // falls back to manual confirmation, never the reverse.
+    // Porting this pattern to the Rust twin is owed, as with
+    // the direction window and auxiliary bound above; never
+    // relax this side to match a weaker twin.
+    private val OUTGOING_COMPLETED_REGEX = Regex(
+        """\b(?:berhasil|sukses)\s+""" +
+            """(?:melakukan\s+(?:pembayaran|transfer|pengiriman)|""" +
+            """membayar(?:kan)?|bayar|mengirim(?:kan)?|""" +
+            """kirim(?:kan)?|mentransfer|""" +
+            """transfer(?!\s+masuk))\b""" +
+            """|\b(?:pembayaran|transfer|pengiriman)(?:\s+qris)?\s+""" +
+            """(?:berhasil\s+|telah\s+|sudah\s+)?dilakukan\b""" +
+            """|\bsuccessfully\s+(?:paid|sent|transferred|""" +
+            """completed\s+(?:a\s+)?(?:payment|transfer))\b""" +
+            """|\b(?:payment|transfer)\s+successfully\s+""" +
+            """(?:made|completed)\b"""
+    )
+
     /**
      * Returns null if the package is not an exact known bank/e-wallet
      * package (payment keywords alone are never sufficient: any app can
@@ -480,6 +557,9 @@ object QrisNotificationParser {
             return null
         }
         if (refusalTexts.any { OUTGOING_SUBJECT_REGEX.containsMatchIn(it) }) {
+            return null
+        }
+        if (refusalTexts.any { OUTGOING_COMPLETED_REGEX.containsMatchIn(it) }) {
             return null
         }
 
@@ -680,35 +760,57 @@ object QrisNotificationParser {
     }
 
     /**
-     * Whether the figure at [span] is the trailing group of a
-     * space-grouped amount in suffix form (`50 500 Rp` captured as
-     * `500`): a plain three-digit figure immediately preceded by a
-     * one-to-three-digit group and a grouping space. A figure after
+     * Whether the figure at [span] is a trailing group of a larger
+     * grouped amount rather than the amount itself: either glued to
+     * the preceding group (see [hasGluedGroupingPrefix]) or the
+     * trailing three-digit group of a space-grouped amount in
+     * suffix form (`50 500 Rp` captured as `500`). A figure after
      * `Rp ` or a word is not grouped.
      */
-    private fun hasSpaceGroupedPrefix(text: String, span: IntRange): Boolean {
-        // Separator-grouped or exponent suffix form (`50/500 Rp`
-        // captured as `500`, `5e4 Rp` as `4`): a grouping separator
-        // or exponent marker immediately before the figure, itself
-        // preceded by a digit. The separator set mirrors
-        // SEPARATOR_GROUPED_SUFFIX_REGEX (the hyphen forms are
-        // already poisoned as signed figures). A prefix-form figure
-        // is preceded by the currency token or whitespace, never by
-        // this shape.
+    private fun hasSpaceGroupedPrefix(text: String, span: IntRange): Boolean =
+        hasGluedGroupingPrefix(text, span) ||
+            isTrailingSpaceGroup(text, span)
+
+    /**
+     * Whether the figure at [span] is glued to a preceding group:
+     * separator-grouped or exponent suffix form (`50/500 Rp`
+     * captured as `500`, `5e4 Rp` as `4`), i.e. a grouping
+     * separator or exponent marker immediately before the figure,
+     * itself preceded by a digit. The separator set mirrors
+     * SEPARATOR_GROUPED_SUFFIX_REGEX -- any punctuation or symbol
+     * character except the figure-internal dot/comma (the hyphen
+     * forms are already poisoned as signed figures) -- and a
+     * non-ASCII digit immediately before the figure is a group
+     * continuing in another script. A format character between a
+     * digit and the figure glues the same way. A prefix-form
+     * figure is preceded by the currency token or whitespace,
+     * never by this shape.
+     */
+    private fun hasGluedGroupingPrefix(text: String, span: IntRange): Boolean {
         val beforeIndex = span.first - 1
+        if (beforeIndex >= 0 && isNonAsciiNumber(text[beforeIndex])) {
+            return true
+        }
         if (beforeIndex >= 1 &&
-            (text[beforeIndex] in "/_':;\u2013\u2014\u2212\u00B7\u2022" ||
+            (isGroupingSeparator(text[beforeIndex]) ||
                 text[beforeIndex] in "eE") &&
             text[beforeIndex - 1].isDigit()
         ) {
             return true
         }
-        val sepIndex = span.first - 1
-        if (sepIndex >= 1 && isFormatChar(text[sepIndex]) &&
-            text[sepIndex - 1].isDigit()
-        ) {
-            return true
-        }
+        return beforeIndex >= 1 && isFormatChar(text[beforeIndex]) &&
+            text[beforeIndex - 1].isDigit()
+    }
+
+    /**
+     * Whether the figure at [span] is the trailing group of a
+     * space-grouped amount in suffix form (`50 500 Rp` captured as
+     * `500`): a plain three-digit figure immediately preceded by a
+     * one-to-three-digit group and a grouping space (a format
+     * character glues the group the same way). A figure after
+     * `Rp ` or a word is not grouped.
+     */
+    private fun isTrailingSpaceGroup(text: String, span: IntRange): Boolean {
         val figure = text.substring(span)
         if (figure.length != 3 || figure.any { !it.isDigit() }) return false
         val spaceIndex = span.first - 1

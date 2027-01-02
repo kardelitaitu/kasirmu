@@ -344,11 +344,20 @@ fn reporting_handlers_stay_unwired() {
     // resurrecting a handler in a shell that owns no domain surface,
     // and nothing else in this crate would notice — the file is
     // doc-comments only, so it compiles clean the moment it is wired.
-    let lib = include_str!("lib.rs");
-    for wiring in ["\nmod handlers;", "\npub mod handlers;"] {
+    // Any visibility (`pub(crate)`, `pub(super)`, ...) and any
+    // `#[path = "handlers.rs"]` attribute under another module name
+    // wire the record back in just as surely as a plain `mod`, and
+    // both spellings survived the earlier exact-string check
+    // (mutation-proven), so scan code lines for the module name and
+    // the file name themselves rather than two literal spellings.
+    for line in include_str!("lib.rs").lines() {
+        let line = line.trim();
+        if line.starts_with("//") {
+            continue;
+        }
         assert!(
-            !lib.contains(wiring),
-            "lib.rs wires the retired handlers record back into the crate"
+            !line.contains("mod handlers") && !line.contains("handlers.rs"),
+            "lib.rs wires the retired handlers record back into the crate: {line}"
         );
     }
 }
@@ -414,25 +423,40 @@ fn reporting_handlers_record_stays_comment_only() {
     // nowhere and no test notices — until someone wires it back in
     // and the dormant code goes live unreviewed. The record must stay
     // prose: every non-empty line is a comment.
+    // Code after a closing `*/` on the same line is live code too:
+    // `/* record */ pub fn dormant() {}` survived the earlier
+    // line-granular check (mutation-proven), so walk each line
+    // segment by segment and require every segment outside a block
+    // comment to be empty or a `//` comment.
     let mut in_block_comment = false;
-    for (index, line) in include_str!("handlers.rs").lines().enumerate() {
-        let line = line.trim();
-        let comment = if in_block_comment {
-            if line.contains("*/") {
-                in_block_comment = false;
+    for (index, raw) in include_str!("handlers.rs").lines().enumerate() {
+        let mut rest = raw.trim();
+        loop {
+            if in_block_comment {
+                match rest.find("*/") {
+                    Some(end) => {
+                        in_block_comment = false;
+                        rest = rest[end + 2..].trim();
+                    }
+                    None => break,
+                }
+            } else if rest.is_empty() || rest.starts_with("//") {
+                break;
+            } else if let Some(after_open) = rest.strip_prefix("/*") {
+                match after_open.find("*/") {
+                    Some(end) => rest = after_open[end + 2..].trim(),
+                    None => {
+                        in_block_comment = true;
+                        break;
+                    }
+                }
+            } else {
+                panic!(
+                    "handlers.rs line {} is live code in a comment-only record: {raw}",
+                    index + 1
+                );
             }
-            true
-        } else if line.starts_with("/*") {
-            in_block_comment = !line.contains("*/");
-            true
-        } else {
-            line.is_empty() || line.starts_with("//")
-        };
-        assert!(
-            comment,
-            "handlers.rs line {} is live code in a comment-only record: {line}",
-            index + 1
-        );
+        }
     }
     assert!(!in_block_comment, "handlers.rs block comment never closes");
 }
@@ -557,4 +581,138 @@ fn reporting_readme_manifest_and_log_lines_match_shipped_files() {
             "README Lifecycle {hook} entry quotes the wrong log line: {quoted}"
         );
     }
+}
+
+#[test]
+fn reporting_shell_public_surface_and_context_hook_stay_closed() {
+    // The shell's whole public surface is the retired-surface anchor,
+    // the module type, and its constructor. A new `pub` item (a
+    // re-export, a helper, a DTO) is a domain surface returning
+    // through the front door, and an `on_context` override is how
+    // the shell would start consuming granted capabilities; neither
+    // was noticed by any earlier pin (mutation-proven: a leaked
+    // `pub fn` and an `on_context` override both stayed green).
+    // Census the `pub` lines of lib.rs exactly so widening either
+    // is a deliberate edit to this pin.
+    let lib = include_str!("lib.rs");
+    let public: Vec<&str> = lib
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("pub ") || line.starts_with("pub("))
+        .collect();
+    assert_eq!(
+        public,
+        [
+            "pub const HAS_DOMAIN_SURFACE: bool = false;",
+            "pub struct ReportingModule;",
+            "pub fn new() -> Self {",
+        ]
+    );
+    assert!(
+        !lib.lines()
+            .map(str::trim)
+            .any(|line| !line.starts_with("//") && line.contains("fn on_context")),
+        "lib.rs overrides on_context: the shell must not consume capabilities"
+    );
+}
+
+#[test]
+fn reporting_readme_registration_snippet_names_dependency_prerequisite() {
+    // Twin parity: `dependencies()` declares inventory and sales, and
+    // the kernel refuses `load_all` when either is unregistered (see
+    // `reporting_module_load_refuses_each_missing_dependency_by_name`).
+    // The README Registration snippet is what operators copy, so it
+    // must not show a fresh kernel registering only `reporting` and
+    // then loading/starting it -- that sequence always errors. It
+    // must name every declared dependency as a registration
+    // prerequisite, and its code block must stay at reporting's own
+    // registration line rather than a lone-kernel lifecycle.
+    let readme = include_str!("../README.md");
+    let registration = readme
+        .split("## Registration")
+        .nth(1)
+        .and_then(|rest| rest.split("\n## ").next())
+        .expect("README must carry a Registration section");
+    for dep in ReportingModule::new().dependencies() {
+        assert!(
+            registration.contains(&format!("`{dep}`")),
+            "README Registration section does not name the `{dep}` \
+             dependency prerequisite: {registration}"
+        );
+    }
+    let snippet = registration
+        .split("```rust")
+        .nth(1)
+        .and_then(|rest| rest.split("```").next())
+        .expect("README Registration section must carry a rust snippet");
+    assert!(
+        snippet.contains("ReportingModule::new()"),
+        "README Registration snippet lost reporting's registration: {snippet}"
+    );
+    for lifecycle in ["load_all", "start_all"] {
+        assert!(
+            !snippet.contains(lifecycle),
+            "README Registration snippet calls {lifecycle} on a kernel \
+             holding only reporting, which dependency resolution \
+             refuses: {snippet}"
+        );
+    }
+}
+
+#[test]
+fn reporting_readme_header_states_shell_only_truth() {
+    // Phase 3 P3.1 retired the read-only domain surface and
+    // HAS_DOMAIN_SURFACE pins that decision in code, but the README
+    // header kept advertising "Active (read-only report queries)"
+    // and an overview claiming the module "generates and exports"
+    // reports. That is the first thing a maintainer reads, and it
+    // points new query/export work at a shell that must not grow a
+    // facade-bypassing surface: aggregates live in
+    // `kasirmu_core::db::reports`, and the export door is enforced
+    // by the bridge, not implemented here. Pin the header and
+    // overview to the shell truth, and the Event Handlers section
+    // to handlers.rs being an unwired record, not a module.
+    let readme = include_str!("../README.md");
+    let header = readme
+        .split("## Module Info")
+        .next()
+        .expect("README must carry a Module Info section");
+    let status = header
+        .lines()
+        .find(|line| line.starts_with("**Status:**"))
+        .expect("README header must carry a Status line");
+    assert_eq!(
+        status,
+        "**Status:** Lifecycle stub — registered shell with no domain \
+         surface; aggregates live in `kasirmu_core::db::reports`"
+    );
+    for false_claim in ["read-only report queries", "generates and exports"] {
+        assert!(
+            !header.contains(false_claim),
+            "README header still claims a retired surface: {false_claim}"
+        );
+    }
+    let overview = header
+        .split("## Overview")
+        .nth(1)
+        .expect("README must carry an Overview section");
+    assert!(
+        overview.contains("no domain surface"),
+        "README Overview dropped the shell-only truth: {overview}"
+    );
+    let handlers = readme
+        .split("## Event Handlers")
+        .nth(1)
+        .and_then(|rest| rest.split("\n## ").next())
+        .expect("README must carry an Event Handlers section");
+    assert!(
+        handlers.contains("not wired into the crate"),
+        "README Event Handlers section does not state handlers.rs is \
+         unwired: {handlers}"
+    );
+    assert!(
+        !handlers.contains("empty module"),
+        "README Event Handlers section calls the unwired record a \
+         module: {handlers}"
+    );
 }

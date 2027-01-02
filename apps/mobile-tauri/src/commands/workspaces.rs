@@ -300,9 +300,14 @@ fn resolve_boot_store_core(
                 // primary-store fallback. Any OTHER read failure means the
                 // bound store could not be read at all, and collapsing it into
                 // "not found" silently re-pinned the device to the primary
-                // store; it must refuse instead.
+                // store; it must refuse instead. Existence is not enough
+                // either: cross-store instance rows live in a store file, and
+                // the set-binding door gates only the bound store, so a
+                // signed pair can name another store's instance — that row
+                // must fall back like an absent one, never auto-boot the
+                // tablet into a mismatched store+instance pair.
                 match store.get_workspace_instance(&bound_instance_id, None) {
-                    Ok(_) => true,
+                    Ok(dto) => dto.store_id == bound_store_id,
                     Err(kasirmu_core::CoreError::Db(rusqlite::Error::QueryReturnedNoRows)) => false,
                     Err(e) => return Err(e.into()),
                 }

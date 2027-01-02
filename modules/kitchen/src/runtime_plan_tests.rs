@@ -272,3 +272,110 @@ fn blank_or_padded_store_id_refuses_instead_of_legacy_downgrade() {
         "a well-formed store without a plan stays legacy"
     );
 }
+
+#[test]
+fn operation_route_to_non_workspace_target_is_not_a_kds_feed() {
+    // The generic operation-out -> operation-in pairing has two
+    // semantic endpoints: restaurant-pos -> workspace:kds and
+    // store-pos -> warehouse (topologySemantics.json). The sales
+    // twin already reads target_node_kind to claim the warehouse
+    // arm as a stock target; this door ignored the annotation, so
+    // a warehouse (or hardware / branch) target was selected as a
+    // KDS display and the ticket was stamped for an instance that
+    // never shows it, with ticket creation still enabled. An
+    // annotated non-workspace target is not a KDS feed; a legacy
+    // route without the annotation keeps selecting as before.
+    let route = |target: &str, kind: Option<serde_json::Value>| {
+        let mut route = serde_json::json!({
+            "source_instance_id": "pos-main",
+            "target_instance_id": target,
+            "from_port_id": "operation-out",
+            "to_port_id": "operation-in",
+            "relationship_type": "generic",
+        });
+        if let Some(kind) = kind {
+            route["target_node_kind"] = kind;
+        }
+        route
+    };
+    let plan = serde_json::json!({"routes": [
+        route("wh-main", Some(serde_json::json!("warehouse"))),
+        route("printer-main", Some(serde_json::json!("hardware"))),
+        route("branch-main", Some(serde_json::json!("branch-location"))),
+        route("kds-annotated", Some(serde_json::json!("workspace"))),
+        route("kds-legacy", None),
+    ]});
+    assert_eq!(
+        runtime_kds_target_instances(&plan, "pos-main"),
+        vec!["kds-annotated", "kds-legacy"],
+        "only workspace (or legacy unannotated) targets are KDS feeds"
+    );
+
+    // A warehouse-only operation route enables no ticket creation:
+    // it is the store-pos stock arm, not a kitchen feed.
+    let warehouse_only = serde_json::json!({"routes": [
+        route("wh-main", Some(serde_json::json!("warehouse"))),
+    ]});
+    let targets = runtime_kds_target_instances(&warehouse_only, "pos-main");
+    assert!(targets.is_empty());
+    assert!(!should_create_kds_tickets(Some(&targets)));
+}
+
+#[test]
+fn ticket_route_to_non_hardware_target_is_not_a_chit_endpoint() {
+    // Twin of the operation-route kind gate above: the ticket-routing
+    // pairing is workspace:kds -> hardware only (topologySemantics.json),
+    // and the compiler annotates every route with target_node_kind.
+    // This door ignored the annotation, so a ticket route whose target
+    // is annotated workspace / warehouse / branch-location (or carries
+    // a blank kind, which the compiler emits for a typeless node) was
+    // still selected as a hardware endpoint: a chit job was built for
+    // an instance that is not a printer, so the chit silently never
+    // printed (or, on an id collision with a registered printer,
+    // printed on hardware the route never named). Only an annotated
+    // hardware target is a chit endpoint; a legacy route without the
+    // annotation keeps selecting as before.
+    let route = |target: &str, kind: Option<serde_json::Value>| {
+        let mut route = serde_json::json!({
+            "source_instance_id": "kds-main",
+            "target_instance_id": target,
+            "from_port_id": "ticket-out",
+            "to_port_id": "ticket-in",
+            "relationship_type": "ticket-routing",
+        });
+        if let Some(kind) = kind {
+            route["target_node_kind"] = kind;
+        }
+        route
+    };
+    let plan = serde_json::json!({"routes": [
+        route("kds-expo", Some(serde_json::json!("workspace"))),
+        route("wh-main", Some(serde_json::json!("warehouse"))),
+        route("branch-main", Some(serde_json::json!("branch-location"))),
+        route("typeless", Some(serde_json::json!(""))),
+        route("printer-annotated", Some(serde_json::json!("hardware"))),
+        route("printer-legacy", None),
+    ]});
+    assert_eq!(
+        runtime_kds_hardware_targets(&plan, &["kds-main".into()]),
+        vec![
+            ("kds-main".into(), "printer-annotated".into()),
+            ("kds-main".into(), "printer-legacy".into()),
+        ],
+        "only hardware (or legacy unannotated) targets are chit endpoints"
+    );
+
+    // A non-hardware-only ticket route builds no chit job at all.
+    let workspace_only = serde_json::json!({"routes": [
+        route("kds-expo", Some(serde_json::json!("workspace"))),
+    ]});
+    assert!(
+        build_kds_chit_jobs(
+            &[job_order("order-1")],
+            &["kds-main".into()],
+            &workspace_only
+        )
+        .is_empty(),
+        "no chit job for a non-hardware target"
+    );
+}

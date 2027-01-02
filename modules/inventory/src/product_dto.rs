@@ -32,16 +32,25 @@ use kasirmu_core::db::{ProductWithDetails, Store};
 /// `tax_rate_ids`, or checkout would price the items untaxed.
 /// Also refuses a product whose price currency is not a valid
 /// code rather than relabelling the price, an overlong SKU,
-/// and a blank or overlong name, a negative or
+/// and a blank, overlong, or control-bearing name, a negative or
 /// over-ceiling price or a negative or over-ceiling cost, a
 /// non-finite/negative popularity score, or an image slot
-/// outside 1..=5 / claimed twice, or an `image_hash` mirror
+/// outside 1..=5 / claimed twice / carrying a hash outside
+/// the 16-lowercase-hex grammar, or an `image_hash` mirror
 /// disagreeing with the slot-1 image, rather than laundering
 /// any of them onto the wire (see `product_dto`), and a list
 /// carrying two products under one id, one SKU, or one barcode
 /// rather than forwarding an ambiguous catalog identity, and a
-/// product carrying one tax rate assigned twice rather than
-/// forwarding a catalog that would charge that tax twice.
+/// product carrying one tax rate assigned twice or under a
+/// blank/padded/control-bearing id rather than forwarding a
+/// catalog that would charge that tax twice or silently fall
+/// through to the category/default rate, and a product under a
+/// blank/padded/control-bearing id rather than forwarding an
+/// identity no exact-match door can resolve, and a product
+/// under a blank/padded/control-bearing `category_id` or
+/// `default_supplier_id` reference rather than forwarding a
+/// sellable entry whose category tax / supplier silently
+/// resolve to nothing.
 pub fn map_products_to_dtos(
     store: &Store<'_>,
     products: Vec<ProductWithDetails>,
@@ -117,13 +126,17 @@ pub fn map_products_to_dtos(
 ///
 /// Returns the store's [`CoreError`] when the tax-assignment read
 /// fails (see [`map_products_to_dtos`]), and refuses an invalid
-/// price currency, an overlong SKU, a blank or overlong name,
+/// price currency, an overlong SKU, a blank, overlong, or
+/// control-bearing name,
 /// a negative or over-ceiling price, a
 /// negative or over-ceiling cost, a non-finite/negative
 /// popularity score, an out-of-range /
-/// duplicate image slot, an `image_hash` mirror disagreeing
-/// with the slot-1 image, or one tax rate assigned twice the
-/// same way.
+/// duplicate image slot or an out-of-grammar image hash, an
+/// `image_hash` mirror disagreeing
+/// with the slot-1 image, one tax rate assigned twice
+/// or under a noncanonical id, a blank/padded/control-bearing
+/// product id, or a noncanonical `category_id` /
+/// `default_supplier_id` reference the same way.
 pub fn map_pwd_to_dto(
     store: &Store<'_>,
     pwd: Option<ProductWithDetails>,
@@ -140,16 +153,21 @@ pub fn map_pwd_to_dto(
 ///
 /// # Errors
 ///
-/// Refuses with [`CoreError::Validation`] naming `sku` when it
-/// is over 50 chars, naming `name` when it is blank or over
-/// 255 chars, naming `price` when it is
+/// Refuses with [`CoreError::Validation`] naming `id` when the
+/// product id is blank, padded, or control-bearing, naming `sku` when it
+/// is over 50 chars, naming `name` when it is blank, over
+/// 255 chars, or control-bearing, naming `price` when it is
 /// negative or over the money ceiling, naming `cost_minor`
 /// when it is negative or over the money ceiling, naming
 /// `popularity_score` when it is non-finite or negative, naming
-/// `images` when an image slot is outside 1..=5 or claimed
-/// twice, naming `image_hash` when the mirror disagrees with
+/// `images` when an image slot is outside 1..=5, claimed
+/// twice, or carrying a hash outside the 16-lowercase-hex
+/// grammar, naming `image_hash` when the mirror disagrees with
 /// the slot-1 image assignment, naming `tax_rate_ids` when one
-/// tax rate is assigned more than once, and naming `currency`
+/// tax rate is assigned more than once or under a
+/// blank/padded/control-bearing id, naming `category_id` /
+/// `default_supplier_id` when either reference is blank,
+/// padded, or control-bearing, and naming `currency`
 /// when the price currency bytes are not a valid currency code.
 /// The
 /// store read path parses currency fail-closed, so this shape
@@ -162,6 +180,64 @@ fn product_dto(
     pwd: ProductWithDetails,
     tax_rate_ids: Vec<String>,
 ) -> Result<ProductDto, CoreError> {
+    // Noncanonical-identity guard, twin of the repository lookup
+    // door (`InventoryRepository::get_product` refuses the same
+    // spellings): product ids are minted unpadded with no controls
+    // and matched exactly downstream, but `products.id` is
+    // unconstrained TEXT, so a restored/imported row (or a
+    // caller-constructed input) can carry a blank, padded, or
+    // control-bearing id. Forwarding it puts a sellable tile on the
+    // wire whose identity no exact-match door can resolve — and a
+    // padded twin (`" p1 "`) evades the batch duplicate guard,
+    // which compares ids verbatim, so one catalog can carry two
+    // entries for one identity at different prices. The id itself
+    // is not echoed: it is caller-controlled and may carry control
+    // characters into logs and the wire. A legacy interior-space id
+    // stays legitimate, as at the repository door.
+    if foundation::validate_identity_exact("id", &pwd.product.id).is_err() {
+        return Err(CoreError::Validation {
+            field: "id",
+            message: "product id must not be blank, padded, or contain control characters; refusing to forward a catalog identity no exact-match door can resolve".to_string(),
+        });
+    }
+    // Noncanonical-reference guard, twin of the repository
+    // door's stored-reference guard: `category_id` and
+    // `default_supplier_id` are matched exactly downstream --
+    // the category-tax resolver keys on `category_id` verbatim
+    // (a miss silently falls through to the default tax rate
+    // and drops KDS category routing), and supplier lookup keys
+    // on `default_supplier_id` verbatim, which this mapper also
+    // puts on the wire. Both columns are FKs, so a blank,
+    // padded, or control-bearing spelling arrives only via a
+    // restored/imported row (or a caller-constructed input);
+    // forwarding it puts a sellable entry on the wire whose
+    // category tax and supplier silently resolve to nothing.
+    // The values themselves are not echoed: they are
+    // caller-controlled and may carry control characters into
+    // logs and the wire. Absent references and a legacy
+    // interior-space spelling stay legitimate.
+    if foundation::validate_optional_identity_exact(
+        "category_id",
+        pwd.product.category_id.as_deref(),
+    )
+    .is_err()
+    {
+        return Err(CoreError::Validation {
+            field: "category_id",
+            message: "product category id must not be blank, padded, or contain control characters; refusing to forward a catalog entry whose category tax cannot resolve".to_string(),
+        });
+    }
+    if foundation::validate_optional_identity_exact(
+        "default_supplier_id",
+        pwd.product.default_supplier_id.as_deref(),
+    )
+    .is_err()
+    {
+        return Err(CoreError::Validation {
+            field: "default_supplier_id",
+            message: "product default supplier id must not be blank, padded, or contain control characters; refusing to forward a catalog entry whose supplier cannot resolve".to_string(),
+        });
+    }
     // Stored-SKU guard, twin of the stored-name guard below:
     // every producer door caps the SKU at 50 chars (core create,
     // PG create, snapshot sync-apply in both engines), but
@@ -211,6 +287,21 @@ fn product_dto(
                 "product name must not exceed 255 characters, got {}",
                 pwd.product.name.chars().count()
             ),
+        });
+    }
+    // Control-bearing-name guard, twin of the repository door's
+    // stored-name guard: the wire name is what the grid renders
+    // and the receipt prints verbatim, so an ESC byte in it is a
+    // printer command (ESC p kicks the cash drawer) and a newline
+    // forges an extra receipt line. No legitimate catalog name
+    // carries a control character, but a restored/imported row
+    // (or a caller-constructed input) can. Refuse by field name
+    // without echoing the stored value; non-ASCII letters and
+    // interior plain space stay legitimate.
+    if pwd.product.name.chars().any(char::is_control) {
+        return Err(CoreError::Validation {
+            field: "name",
+            message: "product name must not contain control characters; refusing to forward a name receipts print verbatim".to_string(),
         });
     }
     // Money-sign guard, same fail-closed shape as the currency
@@ -313,6 +404,27 @@ fn product_dto(
             });
         }
         seen_slots[image.slot as usize] = true;
+        // Hash-grammar guard, twin of the slot guard above: the
+        // only writer parses every hash through `Hash16` (exactly
+        // 16 lowercase hex) because consumers interpolate it into
+        // `{hash}.webp` filesystem paths and image URLs -- the POS
+        // grid builds its tile path from the DTO `image_hash` and
+        // the detail view from each slot hash. `product_images.hash`
+        // is unconstrained TEXT with no CHECK, so a restored or
+        // imported row (or a caller-constructed input) can carry a
+        // traversal-shaped, uppercase, or truncated hash; forwarding
+        // it puts a path outside the image cache on the wire. The
+        // mirror needs no separate check: it must equal the slot-1
+        // hash (guard below) or be absent. The hash itself is not
+        // echoed: it is caller-controlled and may carry control
+        // characters into logs and the wire.
+        if !kasirmu_core::db::Hash16::is_valid(&image.hash) {
+            return Err(CoreError::Validation {
+                field: "images",
+                message: "product image hash must be 16 lowercase hex characters; refusing to forward a hash consumers interpolate into image paths"
+                    .to_string(),
+            });
+        }
     }
     // Mirror-agreement guard, twin of the slot guard above:
     // `products.image_hash` is a denormalized mirror of the slot-1
@@ -352,6 +464,23 @@ fn product_dto(
     // unremarked. Distinct assigned rates stay legitimate.
     let mut seen_tax_rate_ids = std::collections::HashSet::with_capacity(tax_rate_ids.len());
     for tax_rate_id in &tax_rate_ids {
+        // Noncanonical-assignment twin of the duplicate guard
+        // below: every assignment write door resolves each id
+        // against active `tax_rates` by exact match, so a blank,
+        // padded, or control-bearing stored id (restored/imported
+        // `product_taxes` rebuilt without its FK) names no rate
+        // the sale-tax resolver can find. The resolver silently
+        // skips the miss and falls through to the category/default
+        // rate, so the till charges a different tax than the
+        // product assignment claims. Refuse by field name; the id
+        // itself is not echoed, as it is caller-controlled and may
+        // carry control characters into logs and the wire.
+        if foundation::validate_identity_exact("tax_rate_ids", tax_rate_id).is_err() {
+            return Err(CoreError::Validation {
+                field: "tax_rate_ids",
+                message: "tax rate assignment id must not be blank, padded, or contain control characters; refusing to forward a catalog whose assigned tax cannot resolve".to_string(),
+            });
+        }
         if !seen_tax_rate_ids.insert(tax_rate_id.as_str()) {
             return Err(CoreError::Validation {
                 field: "tax_rate_ids",

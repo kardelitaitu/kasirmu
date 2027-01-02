@@ -3,6 +3,11 @@
 //! transport: batch wiring, pin-hash handling, and error mapping.
 
 use super::*;
+
+/// Environment variable carrying the real-Postgres URL for the
+/// `pg-tests` cases below; one definition so the name cannot drift
+/// between call sites.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
 // ── PgTransport::new() ────────────────────────────────────────────
 
 #[test]
@@ -792,7 +797,7 @@ async fn pull_updates_both_with_and_without_since() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pull_updates_scopes_to_tenant() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let ns = format!("pg-isolation-{}", std::process::id());
     let tenant_a = format!("{ns}-a");
@@ -874,7 +879,7 @@ async fn pull_updates_scopes_to_tenant() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pull_updates_excludes_self_origin_rows() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let ns = format!("pg-origin-{}", std::process::id());
     let tenant = format!("{ns}-t");
@@ -1000,7 +1005,7 @@ async fn pull_updates_excludes_self_origin_rows() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn push_items_batches_across_chunk_boundaries() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let ns = format!("pg-push-batch-{}", std::process::id());
     let tenant = format!("{ns}-t");
@@ -1150,12 +1155,123 @@ async fn push_items_batches_across_chunk_boundaries() {
         .await
         .ok();
 }
+/// A failed chunk must not take its neighbours down with it. All chunks
+/// share ONE transaction, and in PostgreSQL any statement error aborts
+/// that transaction: without a savepoint per chunk, a poison item in
+/// chunk 2 makes COMMIT roll back chunk 1 (COMMIT of an aborted
+/// transaction is a rollback, not an error) while its outcomes already
+/// said `Accepted` — the daemon marks those items synced and the
+/// mutations are silently lost. Chunk 3 never even runs. The honest
+/// contract: the poisoned chunk is `Rejected`, every other chunk is
+/// `Accepted` AND durable.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn push_chunk_failure_must_not_roll_back_accepted_chunks() {
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let ns = format!("pg-push-chunk-fail-{}", std::process::id());
+    let tenant = format!("{ns}-t");
+    let transport = match PgTransport::new_raw(&url, &tenant) {
+        Ok(t) => t,
+        Err(_) => {
+            eprintln!("push chunk failure test skipped: cannot create raw pool");
+            #[cfg(not(feature = "pg-tests"))]
+            return;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    };
+    let pool = transport.pool.clone();
+    let client = match pool.get().await {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("push chunk failure test skipped: {e}");
+            #[cfg(not(feature = "pg-tests"))]
+            return;
+            #[cfg(feature = "pg-tests")]
+            panic!("PG test enabled but the resource is unreachable - see the skip message above");
+        }
+    };
+
+    // Three chunks: a full first, a full second carrying one poison
+    // item, and a short third. PostgreSQL TEXT cannot hold a NUL, so
+    // the poison payload fails its chunk's INSERT on the server.
+    let count = 2 * PG_INSERT_CHUNK_ROWS + 5;
+    let mut items = push_fixture(count, &tenant);
+    for (i, item) in items.iter_mut().enumerate() {
+        item.id = format!("{ns}-{i}");
+    }
+    items[PG_INSERT_CHUNK_ROWS].payload = "{\"n\":0}\u{0}".to_owned();
+
+    client
+        .batch_execute(&format!(
+            "CREATE TABLE IF NOT EXISTS offline_queue (
+                    id TEXT PRIMARY KEY,
+                    action TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    retry_count BIGINT NOT NULL DEFAULT 0,
+                    last_error TEXT,
+                    tenant_id TEXT NOT NULL DEFAULT 'default',
+                    created_at TEXT NOT NULL DEFAULT 'epoch',
+                    synced_at TEXT,
+                    origin_terminal_id TEXT
+                 );
+                 DELETE FROM offline_queue WHERE tenant_id LIKE '{ns}%';"
+        ))
+        .await
+        .unwrap();
+
+    let outcomes = transport.push_items(&items).await.unwrap();
+    let stored: i64 = client
+        .query_one(
+            "SELECT count(*) FROM offline_queue WHERE tenant_id = $1",
+            &[&tenant],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    client
+        .batch_execute(&format!(
+            "DELETE FROM offline_queue WHERE tenant_id LIKE '{ns}%';"
+        ))
+        .await
+        .ok();
+
+    assert_eq!(outcomes.len(), count, "one outcome per input item");
+    // The load-bearing assertion: every Accepted item is DURABLE. A
+    // count below the accepted total means COMMIT rolled back chunks
+    // the outcomes called Accepted, and the daemon would mark them
+    // synced over mutations the server never kept.
+    assert_eq!(
+        stored,
+        (PG_INSERT_CHUNK_ROWS + 5) as i64,
+        "accepted chunks must survive the poisoned chunk's failure"
+    );
+    for (index, outcome) in outcomes.iter().enumerate() {
+        if (PG_INSERT_CHUNK_ROWS..2 * PG_INSERT_CHUNK_ROWS).contains(&index) {
+            assert!(
+                matches!(
+                    outcome,
+                    super::super::transport::PushOutcome::Rejected { .. }
+                ),
+                "poisoned-chunk item {index} must be rejected, got {outcome:?}"
+            );
+        } else {
+            assert!(
+                matches!(outcome, super::super::transport::PushOutcome::Accepted),
+                "item {index} outside the poisoned chunk must be accepted, got {outcome:?}"
+            );
+        }
+    }
+}
+
 /// RED: `fetch_snapshot` must scope products/tax_rates/users to the
 /// tenant. Same direct-connection leak as pull.
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn fetch_snapshot_scopes_to_tenant() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let ns = format!("pg-snap-isolation-{}", std::process::id());
     let tenant_a = format!("{ns}-a");

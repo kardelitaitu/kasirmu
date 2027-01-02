@@ -19,7 +19,12 @@
 //! 2. the **canonicalised** declared permission set (sorted, deduplicated — the
 //!    same canonicalisation `hash_plugin_set` documents, because the manager tests
 //!    each permission independently so order and duplicates cannot change behaviour),
-//! 3. each resolved script's **relative path** and its **exact bytes**.
+//! 3. each resolved script's **relative path** and its **exact bytes**, in
+//!    **execution (manifest declaration) order** -- scripts run into one
+//!    shared environment in that order, so a later script can redefine a
+//!    global or legacy hook an earlier one set; a digest that sorted the
+//!    scripts would let a signed plugin be reordered on disk, changing
+//!    which definition wins, and still verify.
 //!
 //! Relative rather than absolute paths, deliberately: an absolute path embeds the
 //! installation directory, so a plugin signed on one machine would fail to verify
@@ -97,8 +102,11 @@ const MIN_RSA_KEY_BITS: usize = 2048;
 /// Compute the SHA-256 digest a plugin's signature must cover.
 ///
 /// See the module docs for why each part is included. `scripts` must be pairs of
-/// (path **relative to the plugin directory**, contents). The caller resolves the
-/// paths; this function only orders and hashes, so it is pure and testable.
+/// (path **relative to the plugin directory**, contents) **in execution
+/// order**: the digest hashes them in the order given and never sorts,
+/// because reordering the manifest changes which script's definitions win
+/// in the shared environment. The caller resolves the paths; this function
+/// only hashes, so it is pure and testable.
 ///
 /// The parts are length-prefixed and separated by a field marker rather than
 /// concatenated raw: without that, plugin id `"ab"` + version `"c"` and id
@@ -134,11 +142,9 @@ pub fn plugin_digest(
     granted.dedup();
     field(&mut hasher, "permissions", granted.join(",").as_bytes());
 
-    // Scripts in path order, so a reordered directory listing is not a
-    // different digest but a changed byte is.
-    let mut ordered: Vec<&(String, Vec<u8>)> = scripts.iter().collect();
-    ordered.sort_by(|a, b| a.0.cmp(&b.0));
-    for (path, contents) in ordered {
+    // Scripts in execution order, never sorted (see the fn docs):
+    // declaration order is behaviour, so it is signed behaviour.
+    for (path, contents) in scripts {
         field(&mut hasher, "script-path", path.as_bytes());
         field(&mut hasher, "script-body", contents);
     }

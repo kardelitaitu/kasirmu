@@ -2615,7 +2615,7 @@
     "3. Consequences",
     "4. Open questions"
    ],
-   "keywords": "announces apply apps cart claim desktop event frame holder identity kds lease line mobile nothing peer psk refused release setup snapshot src stamp status still store table tablet tauri terminal ticket toko uplink v1 v2"
+   "keywords": "announces apply apps cart claim desktop frame holder identity kds lease line mobile nothing peer penjualan psk refused release row sale setup snapshot src stamp status still store table tablet tauri terminal ticket toko v1 v2"
   },
   {
    "path": "docs/decisions/2026-12-26-adr86-tls-transport-policy.md",
@@ -2788,7 +2788,7 @@
     "9. kasir CLI (local batch scripting)",
     "10. Known gaps (verified 2026-09-03)"
    ],
-   "keywords": "above address against amplop answers any app attempt audit auth back bearer below bind body both bound cannot capture carries cashier certificate changed class client closed contract crates created credential data days default delivery door empty enable enabled entity envelope error event every exactly exchange fails failure fields fingerprint full grantable header host http identity images invalid json kasirmu keep legacy limit list listener live location lokasi loopback may memos missing mode must name needs never non nothing openapi operations operator opname order pair panel payment pem pembayaran penjualan permissions ping plan port pos post produk put rate rates receiver reference refund refused refuses register reports required retry retur revoked router row sales scope scripts secret send served settings signature signed sinkronisasi sku src start still stok store stored tenant toko topology type unknown until updated v1 v7 validation view window writes",
+   "keywords": "above address against amplop answers any app attempt audit auth back bearer below bind body both bound cannot capture carries cashier certificate changed class client closed contract crates created credential data days default delivery door empty enable enabled entity envelope error event every exactly exchange fails failure fields fingerprint full grantable header host http identity images invalid json kasirmu keep legacy limit list listener live location lokasi loopback may memos missing mode must name needs never non nothing openapi operations operator opname order pair panel payment pem pembayaran penjualan permissions ping plan port pos post produk rate rates receiver reference refund refused refuses register reports required retry retur revision revoked router row sales scope scripts secret send served settings signature signed sinkronisasi sku src start still stok store stored tenant toko topology type unknown until updated v1 v7 validation view window writes",
    "audited": "2026-12-09"
   },
   {
@@ -2924,7 +2924,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (0 names)"
    ],
-   "keywords": "account active adr amplop any apps bindings blank both caller cancel cannot cashier check control count create default delete desktop device dinamis directly door envelope every jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas must name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied port produk quota rather read refused refuses registered requires resolved resume retur revalidation role row sale sales scoped session set shells sinkronisasi specta status still stock stok store stored table tenant ticket token toko trashed update user validation variant windowed write",
+   "keywords": "account active adr amplop any apps bindings blank both caller cancel cannot cashier check control count create delete desktop device dinamis directly door envelope every gate jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas name never nothing opname order pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted port produk quota rather read refused refuses registered requires resolved resume retur revalidation role row sale scoped session set shells sinkronisasi specta status still stock stok store stored table tenant ticket token toko trashed update user validation variant whole windowed write",
    "audited": "2026-10-11"
   },
   {
@@ -2965,7 +2965,7 @@
    "path": "docs/guides/developer/plugin-guide.md",
    "class": "claims",
    "title": "kasir.mu Plugin System",
-   "lines": 395,
+   "lines": 406,
    "headings": [
     "kasir.mu Plugin System",
     "Plugin Manifest (plugin.toml)",
@@ -2987,7 +2987,7 @@
     "Testing Plugins",
     "Troubleshooting"
    ],
-   "keywords": "any apply bindings budget bytes call cart case cashier diskon entry error every fail file function kasirmu key load loaded log lua must name naming never pajak pos read refused refuses register script signature string tax v1 write",
+   "keywords": "any bindings budget bytes call cannot cart case cashier diskon entry error every fail file function kasirmu key load loaded log lua must name names naming never pajak pos read refused refuses scripts signature string tax v1 write",
    "audited": "2026-10-11"
   },
   {
@@ -3500,7 +3500,7 @@
     "Benefits",
     "Conclusion"
    ],
-   "keywords": "across android apps behind bindings cashier crates curtain data drivers every feature integration kasirmu layer lua merchant multi part performance platform pos postgresql produk redis rust safety sinkronisasi small sqlite store sync system tauri today toko transaction v2",
+   "keywords": "android apps behind bindings cashier crates curtain data drivers every feature integration kasirmu key layer lua merchant multi part performance platform pos postgresql produk reads redis rust safety sinkronisasi small sqlite store sync system tauri today toko transaction v2",
    "audited": "2026-12-09"
   },
   {
@@ -3634,7 +3634,7 @@
     "Terminal status",
     "LAN terminal approval"
    ],
-   "keywords": "again another back bill cannot cashier counts customer decision edit enter form lanjutkan list min name never open pelanggan pembayaran pengguna penjualan print produk read refund refused repeated resume retry retur saved screen section stamp stays still stored tab table tap tender",
+   "keywords": "again another back bill budi cannot cashier counts customer decision edit enter lanjutkan list min name never open pelanggan pembayaran pengguna penjualan print produk read refund refused repeated resume retry retur saved screen section stamp stays still stored tab table tap tender",
    "audited": "2026-10-11"
   },
   {
@@ -4338,7 +4338,7 @@
     "11.9 Aftermath",
     "12. Re-verification, 2026-12-09 — scope, and one enumeration repaired"
    ],
-   "keywords": "above account action against already amplop answers api applies back because bootstrap bridge build cadangan call candidate carries cashier client cloud code column commands copy core count crates database day default dev device dir directory docker drops edit either email empty envelope event exactly false full github holds host image init instead itself jeda job json kasirmu keep lanjutkan licence license limiter line lisensi local longer means mobile must name names needs non none note nothing open origin paddle pairing password path pause pembayaran pending permission platform production push rather read records recovery refuses registered registration release reports restart resume scripts section server session set settings shell since sinkronisasi smtp sql src stale state status stays still store stored table tauri terminal tests three toko total trigger true ttl unset until v0 v02 v1 v2 value verify wal warning web window without workflow yml",
+   "keywords": "above account action against already amplop answers api applies back because bootstrap bridge build cadangan call candidate carries cashier client cloud code column commands copy core count crates database day default dev device dir directory docker drops edit either email empty envelope event exactly false github holds host image init instead itself jeda job json kasirmu keep lanjutkan licence license limiter line lisensi local longer means missing mobile must name names needs non none note nothing open origin paddle pairing password path pause pembayaran pending permission platform production push rather read records recovery refuses registered registration release reports restart resume scripts section server session set settings shell since sinkronisasi smtp sql src stale state status stays still store stored table tauri terminal tests three toko total trigger true ttl unset until v0 v02 v1 v2 value verify wal warning web window without workflow yml",
    "audited": "2026-12-17"
   },
   {
@@ -4362,7 +4362,7 @@
     "Step 3: Database Compatibility Check & Restore",
     "Step 4: Launch and Re-Verify v0.0.42"
    ],
-   "keywords": "amplop app boot build candidate cashier core data dmg envelope exits install installer json karyawan kasir lock migrations msi must nsis path plugin pos rather read request run schema settings src staff store tauri toko update updater v2 windows without",
+   "keywords": "amplop any app boot build candidate cashier core data dmg envelope exist exits file install installer json karyawan kasir lock migrations msi nsis path pos rather request run schema settings src staff store tauri toko update updater v2 windows without",
    "audited": "2026-12-18"
   },
   {
@@ -16442,7 +16442,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 21212,
+   "lines": 21354,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16904,7 +16904,29 @@
     "Round 518 — product update cost permission gate",
     "Round 519 — updater missing APK path",
     "Round 523 — repair tablet registration floor drift",
-    "Round 532 — mobile customer update and audit failure arms"
+    "Round 532 — mobile customer update and audit failure arms",
+    "Round 533 — updater prune failure arm",
+    "Round 534 — mobile product currency validation",
+    "Round 542 — audit review wrapper coverage",
+    "Round 546 — the clean mobile pair and the CI-shaped floor raise (2027-01-02)",
+    "Round 547 — mobile LAN configure wiring",
+    "Round 553 — mobile daemon configure on a migrated state",
+    "Round 554 — mobile LAN configure on a migrated state",
+    "Round 555 — cached image verification fail-closed paths",
+    "Round 107 — updater rejects untrusted verified APK records",
+    "Round 108 — exercise the configured LAN read path",
+    "Round 109 — authentication command lifecycle shims",
+    "Round 110 — mobile memory-pressure command wrapper",
+    "Round 111 — mobile storage health command wrapper",
+    "Round 112 — mobile local-IP health command wrapper",
+    "Round 113 — mobile LAN malformed address refusal",
+    "Round 114 — mobile LAN unreadable PSK refusal",
+    "Round 115 — LAN identity lock refusal (2027-01-02, mobile)",
+    "Round 117 — LAN dial bracket refusal (2027-01-02, mobile)",
+    "Round 118 — terminal bound-instance database failure (2027-01-02, mobile)",
+    "Round 119 — cached image symlink-loop refusal (2027-01-02, mobile)",
+    "Round 120 — updater refuses a vanished verified APK (2027-01-02, mobile)",
+    "Round 121 — picker-ticket wrapper refusal (2027-01-02, mobile)"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda json karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas name opname outlet pajak pause pelanggan pembayaran pencabutan penjualan printing produk retur return sinkronisasi src still stok struk tauri tmp toko v1 v2"
   },

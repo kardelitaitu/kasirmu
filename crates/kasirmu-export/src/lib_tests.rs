@@ -772,6 +772,49 @@ fn bundle_csv_reexport_replaces_readonly_section_atomically() {
     assert_eq!(parent_entries, vec!["bundle".to_string()]);
 }
 
+#[cfg(unix)]
+#[test]
+fn bundle_staging_write_refuses_planted_symlink_instead_of_clobbering_target() {
+    // The staging directory sits beside the destination (or inside
+    // it on the in-place path), where another process sharing the
+    // export folder can see it appear. A symlink planted in staging
+    // under a bundle file name must not be followed: a truncating
+    // create would overwrite whatever file the link names, outside
+    // the export directory, and still report a complete bundle.
+    // Staged files are created exclusively, so a pre-existing entry
+    // of any kind refuses the export with the target untouched.
+    // This calls the private staging seam directly, which is the
+    // state the public entry point is in once staging exists.
+    let scratch = kasirmu_test_support::ScratchDir::new("export-lib-staging-symlink");
+    for (label, bundle, planted) in [
+        ("section", full_bundle(), "daily_revenue.csv"),
+        ("marker", empty_bundle(), "metadata.json"),
+    ] {
+        let staging = scratch.path().join(format!("staging-{label}"));
+        std::fs::create_dir_all(&staging).unwrap();
+        let victim = scratch.path().join(format!("victim-{label}.txt"));
+        std::fs::write(&victim, b"sentinel-victim").unwrap();
+        std::os::unix::fs::symlink(&victim, staging.join(planted)).unwrap();
+
+        let err = write_bundle_into(&bundle, &staging)
+            .expect_err("a planted symlink in staging must refuse the export");
+
+        assert!(matches!(err, ExportError::Internal(_)), "got {err:?}");
+        assert_eq!(
+            std::fs::read(&victim).unwrap(),
+            b"sentinel-victim",
+            "staged {planted} write followed the planted symlink and clobbered its target"
+        );
+        assert!(
+            std::fs::symlink_metadata(staging.join(planted))
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the planted symlink itself must be left as found"
+        );
+    }
+}
+
 #[test]
 fn bundle_csv_reexport_preserves_unrelated_files() {
     // The destination may hold files that are not part of the bundle;
@@ -1762,9 +1805,16 @@ fn write_bundle_into_refuses_squatting_directory_per_section() {
     let err = write_bundle_into(&empty_bundle(), &staging)
         .expect_err("a squatting marker directory must refuse staging");
     let message = internal_message(err);
+    // The marker is staged through the same exclusive create as
+    // every section, so a squatting entry refuses at create time
+    // (never truncating or following it), not at write time.
     assert!(
-        message.contains("failed to write metadata.json"),
+        message.contains("failed to create metadata.json"),
         "message: {message}"
+    );
+    assert!(
+        staging.join("metadata.json").is_dir(),
+        "the squatting marker directory must be left as found"
     );
 }
 

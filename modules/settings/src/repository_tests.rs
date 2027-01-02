@@ -1662,3 +1662,577 @@ fn get_refuses_corrupt_typed_rows_seeded_by_another_door() {
     .unwrap();
     assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("  Toko  "));
 }
+
+/// Every pure write refusal is decided before `set` opens its
+/// `BEGIN IMMEDIATE`, not just the credential arm pinned above: the
+/// manager-owned, device-identity, and peer-named hazard questions
+/// are pure functions of the key, and the canonical typed/bounds
+/// gate is a pure function of key and value, so a caller already
+/// holding a transaction must get the same Validation refusal it
+/// would get outside one — never the nested-BEGIN storage error,
+/// which would send the caller hunting a transaction bug for what
+/// is really a refused key or value (the tracked funnel pins the
+/// same ordering for its credential and typed arms). Capacity is
+/// deliberately not in this list: it reads the table, so it stays
+/// inside the transaction. Mutation target: moving the BEGIN above
+/// any of these checks turns that arm's answer into a Db error
+/// inside a caller transaction while every outside-transaction test
+/// stays green.
+#[test]
+fn set_write_refusals_precede_begin_inside_caller_transaction() {
+    let mut conn = fresh();
+    let tx = conn.transaction().unwrap();
+    let repo = SettingsRepository::new(&tx);
+
+    for (key, value, field) in [
+        // Manager-owned: fail-open intent behind its manager.
+        ("local_api.enabled", "true", "key"),
+        // Device identity: re-identifies the install.
+        ("sync_terminal_id", "planted-identity", "key"),
+        // Peer-named hazard: where the sync bearer is sent.
+        ("sync_server_url", "https://planted.example", "key"),
+        // Typed gate: a negative ceiling reads as no ceiling.
+        ("credit.max_limit", "-1", "value"),
+        // Typed gate: an unknown rounding mode falls back silently.
+        ("tax.rounding_mode", "HALF_UP", "value"),
+        // Bounds gate: out-of-charset key shape.
+        ("store name!", "Toko", "value"),
+    ] {
+        let err = repo
+            .set(key, value)
+            .expect_err("refused write must refuse inside a caller transaction too");
+        assert!(
+            matches!(err, SettingsError::Validation { field: f, .. } if f == field),
+            "expected {field}-field validation refusal for {key} inside a caller \
+             transaction, got {err:?}"
+        );
+    }
+
+    // The caller's transaction is untouched by the refusals: its own
+    // write still lands and commits.
+    tx.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES ('caller.note', 'kept', '')",
+        [],
+    )
+    .unwrap();
+    drop(repo);
+    tx.commit().unwrap();
+
+    let repo = SettingsRepository::new(&conn);
+    assert_eq!(
+        repo.get("caller.note").unwrap().as_deref(),
+        Some("kept"),
+        "the caller's own transaction must survive the refusals"
+    );
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 1, "no refused write may land");
+    // And the ordinary door still works once no transaction is open.
+    repo.set("store.name", "Toko").unwrap();
+    assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("Toko"));
+}
+
+/// Refused-overwrite preservation (2027-01-02): every refusal class
+/// on the mirror write door must leave a pre-existing row WHOLE --
+/// value, `updated_at`, and both origin-stamp columns byte-identical,
+/// and no sibling row added. The per-class tests above pin that each
+/// class refuses; most do not seed a prior row under the refused key,
+/// so a regression that touched the row before refusing (a
+/// stamp-on-attempt update, an UPSERT moved above a check) would
+/// report the same refusal while silently rewriting the stored
+/// value or its LWW origin -- for `credit.max_limit` that is the
+/// ceiling itself, for `sync_server_url` the destination the sync
+/// bearer token is sent to. Capacity is the one class decided inside
+/// the write transaction, so its leg also pins that the refusal
+/// rolls the transaction back rather than committing a partial
+/// overwrite. Mutation target: any write to the row before the
+/// refusal is decided.
+#[test]
+fn refused_overwrite_preserves_prior_row_whole_across_refusal_classes() {
+    type Row = (String, String, Option<String>, Option<String>);
+    fn snapshot(conn: &Connection, key: &str) -> Row {
+        conn.query_row(
+            "SELECT value, updated_at, origin_created_at, origin_terminal_id \
+             FROM settings WHERE key = ?1",
+            rusqlite::params![key],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap()
+    }
+    fn seed(conn: &Connection, key: &str, value: &str) {
+        conn.execute(
+            "INSERT INTO settings \
+             (key, value, updated_at, origin_created_at, origin_terminal_id) \
+             VALUES (?1, ?2, '2027-01-01T00:00:00.000Z', \
+                     '2027-01-01T00:00:00.000Z', 'term-prior')",
+            rusqlite::params![key, value],
+        )
+        .unwrap();
+    }
+
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    // (key, prior value, refused overwrite, expected error field)
+    let oversized = "x".repeat(64 * 1024 + 1);
+    let cases: [(&str, &str, &str, &str); 7] = [
+        // Credential: cleartext secret must not be replaced either.
+        ("stripe.api_key", "prior-secret", "planted-secret", "key"),
+        // Manager-owned: fail-open intent behind its manager.
+        ("local_api.enabled", "false", "true", "key"),
+        // Device identity: re-identifies the install.
+        ("sync_terminal_id", "term-prior", "planted-identity", "key"),
+        // Peer-named hazard: where the sync bearer token is sent.
+        (
+            "sync_server_url",
+            "https://prior.example",
+            "https://planted.example",
+            "key",
+        ),
+        // Typed gate: a negative ceiling reads as no ceiling.
+        ("credit.max_limit", "100", "-1", "value"),
+        // Typed gate: an unknown rounding mode falls back silently.
+        ("tax.rounding_mode", "half_up", "HALF_UP", "value"),
+        // Bounds gate: value over the per-value byte cap.
+        ("store.name", "Toko", oversized.as_str(), "value"),
+    ];
+    for (key, prior, refused, field) in cases {
+        seed(&conn, key, prior);
+        let before = snapshot(&conn, key);
+        let err = repo
+            .set(key, refused)
+            .expect_err("refused overwrite must refuse");
+        assert!(
+            matches!(err, SettingsError::Validation { field: f, .. } if f == field),
+            "expected {field}-field validation refusal for {key}, got {err:?}"
+        );
+        assert_eq!(
+            snapshot(&conn, key),
+            before,
+            "refused overwrite of {key} must preserve the prior row whole"
+        );
+    }
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 7, "no refused overwrite may add a row");
+
+    // Capacity: growth past the total-bytes cap refuses inside the
+    // write transaction; the prior row survives the rollback whole.
+    // Seeded blobs sit exactly at the 16 MiB cap in aggregate, so a
+    // 60 KiB overwrite of a 4-byte value projects past it while
+    // staying under the per-value bounds cap.
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO settings \
+         (key, value, updated_at, origin_created_at, origin_terminal_id) \
+         VALUES ('store.name', 'Toko', '2027-01-01T00:00:00.000Z', \
+                 '2027-01-01T00:00:00.000Z', 'term-prior'); \
+         WITH RECURSIVE seq(n) AS ( \
+             SELECT 0 UNION ALL SELECT n + 1 FROM seq WHERE n < 7 \
+         ) \
+         INSERT INTO settings (key, value, updated_at) \
+         SELECT 'flood.big' || n, zeroblob(2 * 1024 * 1024), '' FROM seq;",
+    )
+    .unwrap();
+    let repo = SettingsRepository::new(&conn);
+    let before = snapshot(&conn, "store.name");
+    let err = repo
+        .set("store.name", &"x".repeat(60_000))
+        .expect_err("growth past the total-bytes cap must refuse");
+    assert!(
+        matches!(err, SettingsError::Validation { field: "value", .. }),
+        "expected value-field capacity refusal, got {err:?}"
+    );
+    assert_eq!(
+        snapshot(&conn, "store.name"),
+        before,
+        "capacity-refused overwrite must preserve the prior row whole"
+    );
+    // A shrinking overwrite still lands on the over-cap table: the
+    // refusal above was the growth, not a poisoned connection.
+    repo.set("store.name", "To").unwrap();
+    assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("To"));
+}
+
+/// Drift guard for the mirror's hand-carried `TYPED_KEYS` list
+/// (2027-01-02): the read door only canonicalises keys that list
+/// names, and `validate_key` only refuses case variants of keys it
+/// names, so a typed arm added to the canonical gate without the
+/// mirror list gaining the key would silently reopen both holes for
+/// that key -- a corrupt seeded row (the next money/tax setting)
+/// reading back verbatim, and its case variant landing as an inert
+/// row. Nothing at runtime can enumerate the gate's arms, so the
+/// pin grades the three source lists that must agree: the canonical
+/// gate's own `TYPED_SETTING_KEYS`, the `match key` arms of
+/// `validated_value` itself (a typed arm added to the match alone
+/// drifts from both lists), and this mirror's `TYPED_KEYS`. The
+/// legacy currency key is the one spelling the mirror carries as a
+/// literal because its constant is crate-private upstream; it is
+/// normalised to that constant's name here. Mutation target:
+/// dropping (or duplicating) any entry in the mirror list, which
+/// every behavioural test above survives for the keys it does not
+/// enumerate.
+#[test]
+fn typed_keys_mirror_the_canonical_gate_without_drift() {
+    use std::collections::BTreeSet;
+
+    /// Constant names named after a `::` in `block`, in order.
+    fn qualified_consts(block: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut rest = block;
+        while let Some(at) = rest.find("::") {
+            rest = &rest[at + 2..];
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == '_')
+                .collect();
+            if name.len() > 2 {
+                names.push(name);
+            }
+        }
+        names
+    }
+
+    fn as_set(names: &[String], what: &str) -> BTreeSet<String> {
+        let set: BTreeSet<String> = names.iter().cloned().collect();
+        assert_eq!(
+            set.len(),
+            names.len(),
+            "{what} names a typed key twice: {names:?}"
+        );
+        assert!(
+            set.contains("CREDIT_MAX_LIMIT"),
+            "premise broken: {what} extraction found no credit ceiling, \
+             so this guard pins nothing: {names:?}"
+        );
+        set
+    }
+
+    let canonical = source("../../platform/core/src/settings/raw.rs");
+    let (_, after_list) = canonical
+        .split_once("const TYPED_SETTING_KEYS")
+        .expect("canonical gate still declares TYPED_SETTING_KEYS");
+    let (list_block, _) = after_list
+        .split_once("];")
+        .expect("TYPED_SETTING_KEYS list still closes");
+    let canonical_list = as_set(
+        &qualified_consts(list_block),
+        "canonical TYPED_SETTING_KEYS",
+    );
+
+    let (_, after_gate) = canonical
+        .split_once("pub fn validated_value(")
+        .expect("canonical gate still defines validated_value");
+    let (_, after_match) = after_gate
+        .split_once("match key {")
+        .expect("validated_value still matches on the key");
+    let (match_block, _) = after_match
+        .split_once("_ => Ok(value.to_string())")
+        .expect("validated_value still passes ordinary keys through verbatim");
+    let gate_arms = as_set(&qualified_consts(match_block), "validated_value match arms");
+
+    let mirror = source("src/repository.rs");
+    let (_, after_mirror) = mirror
+        .split_once("const TYPED_KEYS")
+        .expect("mirror still declares TYPED_KEYS");
+    let (mirror_block, _) = after_mirror
+        .split_once("];")
+        .expect("mirror TYPED_KEYS list still closes");
+    let mut mirror_names: Vec<String> = mirror_block
+        .split(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+        .filter(|word| word.len() > 2)
+        .map(str::to_string)
+        .collect();
+    if mirror_block.contains("\"store.default_currency\"") {
+        mirror_names.push("OLD_DEFAULT_CURRENCY".to_string());
+    }
+    let mirror_list = as_set(&mirror_names, "mirror TYPED_KEYS");
+
+    assert_eq!(
+        gate_arms, canonical_list,
+        "validated_value types a key its own TYPED_SETTING_KEYS does not name \
+         (or the reverse): its case-variant refusal would miss that key"
+    );
+    assert_eq!(
+        mirror_list, canonical_list,
+        "mirror TYPED_KEYS drifted from the canonical typed gate: a key the \
+         gate types but the mirror does not name reads back corrupt-verbatim \
+         through get and admits case variants; add it to TYPED_KEYS in the \
+         same change that adds the typed arm"
+    );
+    // The runtime list and the graded source list are the same list:
+    // every name above resolves to a row the read door canonicalises.
+    assert_eq!(
+        TYPED_KEYS.len(),
+        mirror_list.len(),
+        "runtime TYPED_KEYS and its source census disagree"
+    );
+}
+
+/// Failure injection (2027-01-02): the stored terminal identity is a
+/// BLOB seeded by another door — corrupt data the read door already
+/// surfaces (`get` refuses the non-text row) and the canonical
+/// identity reader cannot read. The write door nevertheless fed the
+/// raw bytes through SQLite `TRIM`, which retypes them as TEXT
+/// without making them UTF-8, and stamped that pseudo-terminal into
+/// every row it wrote: `origin_stamp` readers then fail decoding
+/// the stamp, and the equal-instant LWW tie-break compares garbage
+/// bytes against real terminal ids. A non-text identity names no
+/// terminal, exactly like a whitespace-only one: the stamp is the
+/// empty unpaired id at the write instant, never the corrupt bytes.
+#[test]
+fn set_stamps_unpaired_when_stored_terminal_identity_is_not_text() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) \
+         VALUES ('sync_terminal_id', x'00ff', '')",
+        [],
+    )
+    .unwrap();
+    // Premise: the identity row is corrupt, not a readable terminal.
+    assert!(
+        repo.get("sync_terminal_id").is_err(),
+        "premise broken: a BLOB identity must not read as a terminal id"
+    );
+
+    // Insert arm.
+    repo.set("store.name", "Toko").unwrap();
+    let (terminal, terminal_type, created, updated): (
+        Option<String>,
+        String,
+        Option<String>,
+        String,
+    ) = conn
+        .query_row(
+            "SELECT origin_terminal_id, typeof(origin_terminal_id), \
+                    origin_created_at, updated_at \
+             FROM settings WHERE key = 'store.name'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        terminal.as_deref(),
+        Some(""),
+        "a non-text identity stamps as unpaired, not as corrupt bytes"
+    );
+    assert_eq!(terminal_type, "text");
+    assert_eq!(
+        created.as_deref(),
+        Some(updated.as_str()),
+        "the write instant still stamps; only the identity is unpaired"
+    );
+    assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("Toko"));
+
+    // Overwrite arm: restamping must not re-plant the corrupt bytes
+    // over a row that carried a real writer's origin.
+    conn.execute(
+        "UPDATE settings SET origin_terminal_id = 'term-old' \
+         WHERE key = 'store.name'",
+        [],
+    )
+    .unwrap();
+    repo.set("store.name", "Toko Baru").unwrap();
+    let terminal: Option<String> = conn
+        .query_row(
+            "SELECT origin_terminal_id FROM settings WHERE key = 'store.name'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        terminal.as_deref(),
+        Some(""),
+        "overwrite restamps unpaired, never the corrupt identity bytes"
+    );
+}
+
+/// Twin of the non-text identity fix (2027-01-02): the stamp trim
+/// runs in SQL over an ASCII charset, but the canonical identity
+/// reader (`get_sync_terminal_id`) trims with Rust's Unicode
+/// whitespace. A stored identity padded with em spaces — plantable
+/// verbatim through the canonical setter, which does not trim on
+/// write — reads as `term-a` yet stamped the padded pseudo-terminal
+/// no reader recognises, so the equal-instant LWW tie-break compared
+/// a different identity than the one this install mints credentials
+/// with. A TEXT-typed row carrying invalid UTF-8 bytes (seeded via
+/// `CAST(x'00ff' AS TEXT)`) slipped the `typeof` guard the same way
+/// and stamped corrupt bytes. The stamp must be the identity the
+/// reader reads, or unpaired when no reader can read one.
+#[test]
+fn set_stamps_the_identity_the_canonical_reader_reads() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, '')",
+        rusqlite::params!["sync_terminal_id", "\u{2003}term-a\u{2003}"],
+    )
+    .unwrap();
+    // Premise: the canonical reader trims Unicode whitespace.
+    assert_eq!(
+        kasirmu_core::settings::Settings::get_sync_terminal_id(&conn)
+            .unwrap()
+            .as_deref(),
+        Some("term-a"),
+        "premise broken: the identity reader must read term-a"
+    );
+    repo.set("store.name", "Toko").unwrap();
+    let terminal: Option<String> = conn
+        .query_row(
+            "SELECT origin_terminal_id FROM settings WHERE key = 'store.name'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        terminal.as_deref(),
+        Some("term-a"),
+        "Unicode-whitespace padding must not reach the origin stamp"
+    );
+
+    // Unicode-whitespace-only reads as unpaired: empty id.
+    conn.execute(
+        "UPDATE settings SET value = ?1 WHERE key = 'sync_terminal_id'",
+        rusqlite::params!["\u{2003}\u{00a0}"],
+    )
+    .unwrap();
+    repo.set("store.city", "Kediri").unwrap();
+    let terminal: Option<String> = conn
+        .query_row(
+            "SELECT origin_terminal_id FROM settings WHERE key = 'store.city'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        terminal.as_deref(),
+        Some(""),
+        "a Unicode-whitespace-only identity stamps as unpaired"
+    );
+
+    // TEXT-typed invalid UTF-8 names no terminal either.
+    conn.execute(
+        "UPDATE settings SET value = CAST(x'00ff' AS TEXT) \
+         WHERE key = 'sync_terminal_id'",
+        [],
+    )
+    .unwrap();
+    repo.set("store.region", "Jawa Timur").unwrap();
+    let (terminal, terminal_type): (Option<String>, String) = conn
+        .query_row(
+            "SELECT origin_terminal_id, typeof(origin_terminal_id) \
+             FROM settings WHERE key = 'store.region'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        terminal.as_deref(),
+        Some(""),
+        "invalid-UTF-8 identity bytes must not reach the origin stamp"
+    );
+    assert_eq!(terminal_type, "text");
+}
+
+/// Failure injection (2027-01-02): the stored terminal identity is
+/// longer than any value the canonical typed/bounds gate admits
+/// (64 KiB for an ordinary key), so no canonical write door could
+/// have stored it -- it is corrupt seeded data, like the non-text
+/// and invalid-UTF-8 identities above. The write door nevertheless
+/// copied it verbatim into the origin stamp of every row it wrote:
+/// the capacity question counts key and value only, so each mirror
+/// write amplified the table by the identity's size while the
+/// total-bytes cap approved the write, and the LWW tie-break
+/// compared a pseudo-terminal no credential was ever minted for.
+/// An identity the canonical gate refuses names no terminal for
+/// stamping: the stamp is the empty unpaired id, never the
+/// oversized bytes. An identity exactly at the gate's cap still
+/// stamps, so the bound is the gate's, not a second invented one.
+#[test]
+fn set_stamps_unpaired_when_stored_terminal_identity_is_oversized() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    let oversized = "t".repeat(64 * 1024 + 1);
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, '')",
+        rusqlite::params!["sync_terminal_id", oversized],
+    )
+    .unwrap();
+    // Premise: the canonical gate refuses this identity as a value.
+    assert!(
+        kasirmu_core::settings::Settings::validated_value(
+            "sync_terminal_id",
+            &oversized,
+            "settings-mirror",
+        )
+        .is_err(),
+        "premise broken: the gate must refuse an over-cap identity value"
+    );
+
+    repo.set("store.name", "Toko").unwrap();
+    let (terminal, created, updated): (Option<String>, Option<String>, String) = conn
+        .query_row(
+            "SELECT origin_terminal_id, origin_created_at, updated_at \
+             FROM settings WHERE key = 'store.name'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        terminal.as_deref(),
+        Some(""),
+        "an oversized identity stamps as unpaired, not as copied bytes"
+    );
+    assert_eq!(
+        created.as_deref(),
+        Some(updated.as_str()),
+        "the write instant still stamps; only the identity is unpaired"
+    );
+    assert_eq!(repo.get("store.name").unwrap().as_deref(), Some("Toko"));
+
+    // Overwrite arm: restamping must not plant the oversized bytes
+    // over a row that carried a real writer's origin.
+    conn.execute(
+        "UPDATE settings SET origin_terminal_id = 'term-old' \
+         WHERE key = 'store.name'",
+        [],
+    )
+    .unwrap();
+    repo.set("store.name", "Toko Baru").unwrap();
+    let terminal: Option<String> = conn
+        .query_row(
+            "SELECT origin_terminal_id FROM settings WHERE key = 'store.name'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        terminal.as_deref(),
+        Some(""),
+        "overwrite restamps unpaired, never the oversized identity"
+    );
+
+    // Counter-pin: an identity exactly at the gate's value cap is a
+    // value a canonical door admits, and it still stamps verbatim.
+    let at_cap = "t".repeat(64 * 1024);
+    conn.execute(
+        "UPDATE settings SET value = ?1 WHERE key = 'sync_terminal_id'",
+        rusqlite::params![at_cap],
+    )
+    .unwrap();
+    repo.set("store.city", "Kediri").unwrap();
+    let terminal: Option<String> = conn
+        .query_row(
+            "SELECT origin_terminal_id FROM settings WHERE key = 'store.city'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        terminal.as_deref(),
+        Some(at_cap.as_str()),
+        "an at-cap identity still stamps; the bound is the gate's own"
+    );
+}

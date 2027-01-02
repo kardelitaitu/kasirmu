@@ -35,8 +35,8 @@ use crate::error::PaymentError;
 use crate::types::{PaymentReceipt, PaymentRequest, PaymentResult};
 use kasirmu_hal::types::DeviceInfo;
 
-/// Refuse an amount outside `1..=MAX_MINOR_UNITS` before any gateway
-/// call.
+/// Refuse an amount outside `1..=MAX_MINOR_UNITS`, or carrying
+/// non-canonical currency bytes, before any gateway call.
 ///
 /// A gateway charge/refund of zero or less is never legitimate — a free
 /// sale does not go through a processor at all (the one production
@@ -49,10 +49,31 @@ use kasirmu_hal::types::DeviceInfo;
 /// and QRIS kept the positivity-only twin and sent/booked
 /// over-ceiling amounts. Every driver runs this first, mock
 /// included, so tests cannot mask what production refuses.
+///
+/// The currency must be canonical (uppercase ISO-4217 alpha-3) for
+/// the same reason: `Currency` bytes are pub, so a caller can mint
+/// `Currency(*b"usd")` -- or garbage -- bypassing `FromStr`, the
+/// shape foundation's `Serialize` guards canonical-or-refuse. The
+/// drivers send the raw bytes and cross-check the gateway echo
+/// against the raw request, so a lowercase code reaches Stripe,
+/// creates the intent/hold, and only then fails verify against the
+/// canonical echo -- a live hold behind an error -- while garbage
+/// bytes draw a gateway invalid-request that classifies `Transient`
+/// and invites keyed retry / fallback advance. Refusing here is a
+/// terminal `InvalidAmount` before any money moves.
 pub(crate) fn require_bounded_amount(
     amount: &foundation::Money,
     operation: &str,
 ) -> Result<(), PaymentError> {
+    let canonical = std::str::from_utf8(&amount.currency.0)
+        .ok()
+        .and_then(|raw| raw.parse::<foundation::Currency>().ok());
+    if canonical != Some(amount.currency) {
+        return Err(PaymentError::InvalidAmount(format!(
+            "{operation} currency bytes {:?} are not a canonical ISO-4217 code",
+            String::from_utf8_lossy(&amount.currency.0)
+        )));
+    }
     if amount.minor_units <= 0 || amount.minor_units > foundation::money::MAX_MINOR_UNITS {
         return Err(PaymentError::InvalidAmount(format!(
             "{operation} amount must be between 1 and {} {} minor units, got {}",
@@ -86,9 +107,9 @@ pub trait PaymentProcessor: Send + Sync {
     /// Authorize a payment (hold funds without capturing them yet).
     ///
     /// Returns a [`PaymentResult`] with a `transaction_id` on success.
-    /// A `request.amount` outside `1..=MAX_MINOR_UNITS` is refused
-    /// locally with [`PaymentError::InvalidAmount`] before any
-    /// gateway call.
+    /// A `request.amount` outside `1..=MAX_MINOR_UNITS`, or carrying
+    /// non-canonical currency bytes, is refused locally with
+    /// [`PaymentError::InvalidAmount`] before any gateway call.
     async fn authorize(&self, request: &PaymentRequest) -> Result<PaymentResult, PaymentError>;
 
     /// Capture an authorized payment that was previously held.
@@ -159,7 +180,8 @@ pub trait PaymentProcessor: Send + Sync {
     /// Refund a previously captured payment.
     ///
     /// If `amount` is `None` the full amount is refunded. An amount
-    /// outside `1..=MAX_MINOR_UNITS`, or one whose currency differs
+    /// outside `1..=MAX_MINOR_UNITS`, carrying non-canonical currency
+    /// bytes, or one whose currency differs
     /// from the original charge, is refused with [`PaymentError::InvalidAmount`]
     /// before the refund is submitted — gateways interpret the bare
     /// minor units in the charge currency, so a mismatched currency

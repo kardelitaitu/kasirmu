@@ -37,7 +37,16 @@ use crate::error::KitchenError;
 /// # Errors
 ///
 /// Returns [`KitchenError::OrderNotFound`] when the order does not
-/// exist, and propagates [`KitchenError::Core`] from the store reads.
+/// exist, [`KitchenError::Validation`] when stored active rules
+/// contradict at equal rank for a line of this order, or carry a
+/// padded/control matcher or station spelling that bears on a line
+/// of this order, or when an active device's stored `station_ids`
+/// carry a padded/control spelling of a station a line resolves
+/// to without also claiming it exactly (registration refuses that
+/// shape, but a row stored before that gate or written by another
+/// path must not silently miss its ticket or broadcast it to
+/// every display through the unclaimed-station catch-all), and
+/// propagates [`KitchenError::Core`] from the store reads.
 pub fn resolve_targets(
     conn: &Connection,
     restaurant_pos_id: &str,
@@ -89,6 +98,157 @@ pub fn resolve_targets(
         }
     }
 
+    // Stored-set gates, mirroring the save door for sets already
+    // in the table. Two shapes must not reach the pure router when
+    // they bear on a line of this order:
+    //
+    // 1. An inexact (padded/control) matcher spelling whose trimmed
+    //    form names this line's SKU or category. It never matches
+    //    verbatim, so the line would silently fall back to the zone
+    //    default and the station the operator named never sees the
+    //    ticket. A matcher that matches nothing on this order, an
+    //    inactive one, and a Tag rule (never matches while tags are
+    //    unmodeled) stay legitimate.
+    // 2. Contradictory or inexact-station winners: per line, the
+    //    top-ranked active matching rules (priority, then matcher
+    //    specificity — the pure router's ranking) must agree on the
+    //    station, and that station must be spelled exactly. On a
+    //    contradiction the router's remaining tie-break is list
+    //    order over created_at and the id tail, so the same stored
+    //    set could send the line to either station and the loser
+    //    never sees it; an inexact station matches no device, so
+    //    the unclaimed-station catch-all would broadcast the ticket
+    //    to every display instead of the named station. A
+    //    lower-ranked disagreement or inexact station stays
+    //    legitimate because it cannot win the line.
+    //
+    // The stations lines actually resolve to are collected along
+    // the way for the device-side twin gate below.
+    let mut needed_stations: Vec<String> = Vec::new();
+    for item in &line_items {
+        for rule in rules.iter().filter(|rule| rule.is_active) {
+            let fact = match rule.matcher {
+                KdsRuleMatcher::Sku => Some(item.sku.as_str()),
+                KdsRuleMatcher::Category => sku_to_category
+                    .get(&item.sku)
+                    .and_then(|category| category.as_deref()),
+                KdsRuleMatcher::Tag => None,
+            };
+            if let Some(fact) = fact
+                && rule.matcher_value.trim() == fact
+                && foundation::identity::validate_identity_exact(
+                    "matcher_value",
+                    &rule.matcher_value,
+                )
+                .is_err()
+            {
+                return Err(KitchenError::Validation {
+                    field: "matcher_value",
+                    message: format!(
+                        "stored routing rule matcher for {} is padded or control-bearing and can never match; re-save the rule set with the exact spelling",
+                        item.sku
+                    ),
+                });
+            }
+        }
+        let matching: Vec<&KdsRoutingRule> = rules
+            .iter()
+            .filter(|rule| rule.is_active)
+            .filter(|rule| match rule.matcher {
+                KdsRuleMatcher::Sku => rule.matcher_value == item.sku,
+                KdsRuleMatcher::Category => sku_to_category
+                    .get(&item.sku)
+                    .cloned()
+                    .flatten()
+                    .is_some_and(|category| category == rule.matcher_value),
+                // Tags are not modeled in the catalog yet, exactly as
+                // in the pure router: a Tag rule never matches.
+                KdsRuleMatcher::Tag => false,
+            })
+            .collect();
+        let rank = |rule: &KdsRoutingRule| {
+            (
+                rule.priority,
+                match rule.matcher {
+                    KdsRuleMatcher::Sku => 0,
+                    KdsRuleMatcher::Category => 1,
+                    KdsRuleMatcher::Tag => 2,
+                },
+            )
+        };
+        let Some(top) = matching.iter().map(|rule| rank(rule)).min() else {
+            if let Some(zone) = sku_to_station.get(&item.sku).cloned().flatten()
+                && !needed_stations.contains(&zone)
+            {
+                needed_stations.push(zone);
+            }
+            continue;
+        };
+        if matching
+            .iter()
+            .filter(|rule| rank(rule) == top)
+            .any(|rule| {
+                foundation::identity::validate_identity_exact(
+                    "target_station",
+                    &rule.target_station,
+                )
+                .is_err()
+            })
+        {
+            return Err(KitchenError::Validation {
+                field: "target_station",
+                message: format!(
+                    "stored routing rule station for {} is blank, padded or control-bearing and matches no device; re-save the rule set with the exact spelling",
+                    item.sku
+                ),
+            });
+        }
+        let mut stations = matching
+            .iter()
+            .filter(|rule| rank(rule) == top)
+            .map(|rule| rule.target_station.as_str());
+        if let Some(first) = stations.next() {
+            if stations.any(|station| station != first) {
+                return Err(KitchenError::Validation {
+                    field: "priority",
+                    message: format!(
+                        "stored routing rules contradict at the same priority for {}; re-save the rule set with distinct priorities",
+                        item.sku
+                    ),
+                });
+            }
+            if !needed_stations.iter().any(|station| station == first) {
+                needed_stations.push(first.to_owned());
+            }
+        }
+    }
+
+    // Device-side twin of the stored-rule gates: an active device
+    // whose stored `station_ids` spell a needed station inexactly
+    // (padded/control) without also claiming it exactly claims
+    // nothing verbatim, so the ticket either broadcasts to every
+    // display through the unclaimed-station catch-all or never
+    // reaches the display bound to that station. Refuse instead.
+    // An unrelated inexact entry, an inactive device, and an
+    // inexact entry shadowed by an exact claim on the same device
+    // stay legitimate because none of them misroutes this order.
+    for device in &active_devices {
+        for station_id in &device.station_ids {
+            let trimmed = station_id.trim();
+            if needed_stations.iter().any(|station| station == trimmed)
+                && !device.station_ids.iter().any(|claim| claim == trimmed)
+                && foundation::identity::validate_identity_exact("station_ids", station_id).is_err()
+            {
+                return Err(KitchenError::Validation {
+                    field: "station_ids",
+                    message: format!(
+                        "stored KDS device station {station_id:?} is padded or control-bearing and claims no station; re-register the device with the exact spelling"
+                    ),
+                });
+            }
+        }
+    }
+
     // Use the pure routing function with the real lookups. The pure
     // router collects into a HashSet, so sort here: the same order
     // must resolve to the same device order on every call, or sync
@@ -127,8 +287,13 @@ pub fn list_rules(
 ///
 /// # Errors
 ///
-/// Returns [`KitchenError::Validation`] when the scope, a matcher
-/// value or a target station is padded or control-bearing — every
+/// Returns [`KitchenError::Validation`] when two active rules
+/// contradict at equal rank (same priority, matcher and matcher
+/// value, different target stations — the router cannot rank them,
+/// so the winner would be decided by list order over identical
+/// batch timestamps and random id tails), or when the scope, a
+/// matcher value or a target station is padded or control-bearing
+/// — every
 /// one is matched verbatim downstream (scope against the session,
 /// matcher against the line SKU / product category, station
 /// against device `station_ids`), so such a spelling would save
@@ -158,6 +323,33 @@ pub fn save_rules(
     for rule in rules {
         exact("matcher_value", &rule.matcher_value)?;
         exact("target_station", &rule.target_station)?;
+    }
+    // Equal-rank contradiction gate: priority and matcher
+    // specificity are the only ranks the router has, so two active rules
+    // tying on both while naming different stations leave the
+    // winner to list order — identical batch created_at, then
+    // the random tail of the server-assigned ids. Refuse the set
+    // instead of routing by coin flip; an inactive twin never
+    // routes and an exact duplicate agrees with itself.
+    for (i, rule) in rules.iter().enumerate() {
+        if !rule.is_active {
+            continue;
+        }
+        let contradicts = rules[..i].iter().any(|earlier| {
+            earlier.is_active
+                && earlier.priority == rule.priority
+                && earlier.matcher == rule.matcher
+                && earlier.matcher_value == rule.matcher_value
+                && earlier.target_station != rule.target_station
+        });
+        if contradicts {
+            return Err(KitchenError::Validation {
+                field: "priority",
+                message: format!(
+                    "rule at index {i} contradicts an earlier active rule at the same priority for the same matcher value; give one a different priority"
+                ),
+            });
+        }
     }
     Ok(Store::new(conn).save_kds_routing_rules(restaurant_pos_id, rules)?)
 }

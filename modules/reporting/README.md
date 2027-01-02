@@ -10,11 +10,12 @@
 
 # Reporting Module
 
-**Status:** Active (read-only report queries)
+**Status:** Lifecycle stub — registered shell with no domain surface; aggregates live in `kasirmu_core::db::reports`
 
 ## Overview
 
-The reporting module generates and exports sales, inventory, and financial reports.
+The reporting module is a registered shell only: it has no domain surface,
+no event handlers, and no report queries or exports of its own.
 
 It owns no event handlers. It previously subscribed `SaleCompletedReporter` to
 `sale.completed` to maintain a `report_sales` projection; that table had **no
@@ -41,7 +42,8 @@ join refunds `FULL OUTER` so a refund-only day still produces a row (REP-04).
 
 None. The `sale.completed` subscription and its `report_sales` projection were
 removed with MSL-11 (see Overview). `modules/reporting/src/handlers.rs` is kept
-at the same path as an intentionally empty module so the crate layout is stable.
+at the same path as a record of why; it is not wired into the crate
+(`lib.rs` declares no `mod handlers`), so nothing in it compiles.
 
 ## Lifecycle
 
@@ -53,16 +55,15 @@ The module implements `foundation::contracts::Module`. Its lifecycle hooks are *
 
 ## Registration
 
-Registered with the kernel during application setup:
+Registered with the kernel during application setup, alongside its
+`inventory` and `sales` dependencies: both must also be registered or
+dependency resolution refuses to load reporting. Reporting's own
+registration is:
 
 ```rust
 use modules_reporting::ReportingModule;
-use platform_kernel::Kernel;
 
-let mut kernel = Kernel::new();
 kernel.register(Box::new(ReportingModule::new()))?;
-kernel.load_all()?;
-kernel.start_all()?;
 ```
 
 ## Manifest

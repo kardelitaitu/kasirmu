@@ -285,3 +285,53 @@ fn bounded_amount_accepts_the_exact_ceiling() {
         );
     }
 }
+
+#[test]
+fn bounded_amount_refuses_noncanonical_currency_bytes() {
+    // `Currency` bytes are pub, so a caller can mint `Currency(*b"usd")`
+    // -- or garbage -- bypassing `FromStr` (the shape foundation's
+    // Serialize guards canonical-or-refuse). The drivers send the raw
+    // bytes and cross-check the gateway echo against the raw request:
+    // Stripe accepts "usd", creates the intent/hold, and only then
+    // does verify refuse the canonical USD echo as a mismatch, leaving
+    // a live hold behind an error; garbage bytes draw a gateway
+    // invalid-request that classifies Transient and invites keyed
+    // retry / fallback advance. Refuse locally, before any gateway
+    // call, as a terminal InvalidAmount -- the mock included, so tests
+    // cannot mask what production refuses.
+    for bytes in [b"usd", b"Usd", b"U1D", b"US ", b"\0\0\0"] {
+        let amount = Money {
+            minor_units: 1000,
+            currency: Currency(*bytes),
+        };
+        assert!(
+            matches!(
+                super::require_bounded_amount(&amount, "charge"),
+                Err(PaymentError::InvalidAmount(_))
+            ),
+            "currency bytes {bytes:?} must refuse preflight"
+        );
+    }
+    let canonical = Money {
+        minor_units: 1000,
+        currency: usd(),
+    };
+    assert!(super::require_bounded_amount(&canonical, "charge").is_ok());
+}
+
+#[tokio::test]
+async fn mock_authorize_refuses_noncanonical_currency_before_counting_a_call() {
+    let proc = MockPaymentProcessor::new();
+    let req = PaymentRequest {
+        amount: Money {
+            minor_units: 1000,
+            currency: Currency(*b"usd"),
+        },
+        reference: None,
+        description: None,
+        idempotency_key: None,
+    };
+    let err = proc.authorize(&req).await.unwrap_err();
+    assert!(matches!(err, PaymentError::InvalidAmount(_)), "got {err:?}");
+    assert_eq!(proc.authorize_calls(), 0);
+}

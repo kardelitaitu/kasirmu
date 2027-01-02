@@ -422,3 +422,263 @@ fn attempted_snapshot_that_landed_nothing_is_not_announced() {
         "a snapshot with a landed ticket must be announced to the UI"
     );
 }
+
+fn snapshot_table() -> kasirmu_core::Table {
+    kasirmu_core::Table {
+        id: "table-1".into(),
+        name: "Table 1".into(),
+        capacity: 4,
+        pos_x: 10.0,
+        pos_y: 20.0,
+        shape: "rectangle".into(),
+        width: 10.0,
+        height: 10.0,
+        status: "occupied".into(),
+        active_sale_id: Some("sale-1".into()),
+        section: "Indoor".into(),
+        active: true,
+        sort_order: 1,
+        created_at: "2027-01-01T00:00:00.000Z".into(),
+        updated_at: "2027-01-01T00:00:00.000Z".into(),
+    }
+}
+
+/// The discovery snapshot is the twin of the live table-status arm:
+/// core stores a snapshot row's `active_sale_id` verbatim and mints
+/// a fresh UUID for a blank `id`, so a garbled row wedged the floor
+/// plan to a sale no terminal holds -- occupied, yet unopenable --
+/// and a blank-id row created a new phantom table on every
+/// reconnect snapshot. Such rows must be refused before the store,
+/// per row, so the clean rows beside them still land; a free table
+/// (absent sale link) stays legitimate.
+#[test]
+fn garbled_snapshot_table_rows_are_refused_per_row() {
+    type TablePoison = Box<dyn Fn(&mut kasirmu_core::Table)>;
+    let poisons: Vec<(&str, TablePoison)> = vec![
+        ("blank table id", Box::new(|t| t.id = String::new())),
+        ("whitespace table id", Box::new(|t| t.id = "   ".into())),
+        ("padded table id", Box::new(|t| t.id = " table-1".into())),
+        (
+            "control table id",
+            Box::new(|t| t.id = "table\u{7}1".into()),
+        ),
+        (
+            "blank sale link",
+            Box::new(|t| t.active_sale_id = Some(String::new())),
+        ),
+        (
+            "padded sale link",
+            Box::new(|t| t.active_sale_id = Some("sale-1 ".into())),
+        ),
+        (
+            "control sale link",
+            Box::new(|t| t.active_sale_id = Some("sale\u{7}1".into())),
+        ),
+    ];
+    for (label, poison) in &poisons {
+        let mut garbled = snapshot_table();
+        poison(&mut garbled);
+        assert!(
+            !discovered_table_may_apply(&garbled),
+            "{label} must be refused before the store"
+        );
+        let mut clean = snapshot_table();
+        clean.id = "table-2".into();
+        let landed = applyable_discovered_tables(&[garbled, clean]);
+        assert_eq!(
+            landed.len(),
+            1,
+            "{label}: the clean row beside it must still land"
+        );
+        assert_eq!(landed[0].id, "table-2");
+    }
+    assert!(discovered_table_may_apply(&snapshot_table()));
+    let mut free = snapshot_table();
+    free.status = "available".into();
+    free.active_sale_id = None;
+    assert!(
+        discovered_table_may_apply(&free),
+        "a free table carries no sale link and stays legitimate"
+    );
+}
+
+/// Core's snapshot apply stores a present `updated_at` verbatim and
+/// judges freshness by it, falling back to text order when it does
+/// not parse: a garbled stamp that sorts after every RFC-3339 year
+/// ("zzzz...") or a far-future one applied, parked the row's
+/// freshness beyond every legitimate later edit and status
+/// transition, and froze the tablet floor plan on the garbled
+/// frame's status and sale link. The desktop producer already
+/// withholds such rows from discovery; the receiver is the same
+/// wire from any peer, so it refuses them per row here, clean rows
+/// beside them still landing. A blank stamp stays the legacy
+/// spelling of absent, which core treats as create-only.
+#[test]
+fn snapshot_table_rows_with_unbelievable_stamps_are_refused_per_row() {
+    type TablePoison = Box<dyn Fn(&mut kasirmu_core::Table)>;
+    let poisons: Vec<(&str, TablePoison)> = vec![
+        (
+            "garbled updated_at",
+            Box::new(|t| t.updated_at = "zzzzzzzz".into()),
+        ),
+        (
+            "padded updated_at",
+            Box::new(|t| t.updated_at = " 2027-01-01T00:00:00.000Z".into()),
+        ),
+        (
+            "naive updated_at",
+            Box::new(|t| t.updated_at = "2027-01-01T00:00:00".into()),
+        ),
+        (
+            "far-future updated_at",
+            Box::new(|t| t.updated_at = "9999-01-01T00:00:00.000Z".into()),
+        ),
+        (
+            "pre-floor updated_at",
+            Box::new(|t| {
+                t.created_at = "1999-01-01T00:00:00.000Z".into();
+                t.updated_at = "1999-06-01T00:00:00.000Z".into();
+            }),
+        ),
+        (
+            "garbled created_at",
+            Box::new(|t| t.created_at = "zzzzzzzz".into()),
+        ),
+        (
+            "created after updated",
+            Box::new(|t| t.created_at = "2027-06-01T00:00:00.000Z".into()),
+        ),
+    ];
+    for (label, poison) in &poisons {
+        let mut garbled = snapshot_table();
+        poison(&mut garbled);
+        assert!(
+            !discovered_table_may_apply(&garbled),
+            "{label} must be refused before the store"
+        );
+        let mut clean = snapshot_table();
+        clean.id = "table-2".into();
+        let landed = applyable_discovered_tables(&[garbled, clean]);
+        assert_eq!(
+            landed.len(),
+            1,
+            "{label}: the clean row beside it must still land"
+        );
+        assert_eq!(landed[0].id, "table-2");
+    }
+    for blank in ["", "   "] {
+        let mut unstamped = snapshot_table();
+        unstamped.updated_at = blank.into();
+        assert!(
+            discovered_table_may_apply(&unstamped),
+            "a blank updated_at is the legacy absent spelling and stays create-only in core"
+        );
+    }
+}
+
+/// Core's snapshot apply validates name, capacity, geometry, and
+/// status for the WHOLE batch before any write, so one row failing
+/// those checks rejects every clean row beside it -- and the same
+/// poisoned row rides every reconnect snapshot, so the tablet
+/// floor plan never lands at all. The per-row filter here must
+/// judge those fields too, refusing only the bad row. Boundary
+/// values core accepts (capacity 0, geometry at 0/100, minimum
+/// 2% size) stay legitimate.
+#[test]
+fn core_invalid_snapshot_table_rows_are_refused_per_row() {
+    type TablePoison = Box<dyn Fn(&mut kasirmu_core::Table)>;
+    let poisons: Vec<(&str, TablePoison)> = vec![
+        ("blank name", Box::new(|t| t.name = "   ".into())),
+        ("negative capacity", Box::new(|t| t.capacity = -1)),
+        ("garbled status", Box::new(|t| t.status = "Occupied".into())),
+        ("blank status", Box::new(|t| t.status = String::new())),
+        ("pos_x below floor", Box::new(|t| t.pos_x = -0.5)),
+        ("pos_y above ceiling", Box::new(|t| t.pos_y = 100.5)),
+        ("width below minimum", Box::new(|t| t.width = 1.5)),
+        ("height below minimum", Box::new(|t| t.height = 0.0)),
+        ("width above ceiling", Box::new(|t| t.width = 101.0)),
+        ("non-finite pos_x", Box::new(|t| t.pos_x = f64::NAN)),
+        ("infinite height", Box::new(|t| t.height = f64::INFINITY)),
+    ];
+    for (label, poison) in &poisons {
+        let mut garbled = snapshot_table();
+        poison(&mut garbled);
+        assert!(
+            !discovered_table_may_apply(&garbled),
+            "{label} must be refused before the store, not poison the batch"
+        );
+        let mut clean = snapshot_table();
+        clean.id = "table-2".into();
+        let landed = applyable_discovered_tables(&[garbled, clean]);
+        assert_eq!(
+            landed.len(),
+            1,
+            "{label}: the clean row beside it must still land"
+        );
+        assert_eq!(landed[0].id, "table-2");
+    }
+    let mut boundary = snapshot_table();
+    boundary.capacity = 0;
+    boundary.pos_x = 0.0;
+    boundary.pos_y = 100.0;
+    boundary.width = 2.0;
+    boundary.height = 100.0;
+    assert!(
+        discovered_table_may_apply(&boundary),
+        "core-accepted boundary geometry and capacity stay legitimate"
+    );
+}
+
+/// Core applies snapshot rows sequentially against the evolving
+/// local row, so a table id carried twice in one snapshot has no
+/// sound winner: equal-stamp copies are first-wins (occupied with
+/// a sale link vs free is decided by wire order alone), and an
+/// unstamped first copy creates the row stamped "now", after
+/// which its stamped twin loses the freshness comparison. The
+/// snapshot is one capture of a primary-keyed table, so a repeat
+/// is wire drift or a forged batch -- the same verdict the KDS
+/// queue snapshot reaches: refuse every copy of a duplicated id,
+/// keep whatever the floor plan already holds, and let the
+/// unambiguous rows beside them land. A copy already refused
+/// per row does not incriminate its clean twin: that twin is
+/// the only applyable row for the id and lands.
+#[test]
+fn duplicated_snapshot_table_ids_are_refused_per_id() {
+    let occupied = snapshot_table();
+    let mut free = snapshot_table();
+    free.status = "available".into();
+    free.active_sale_id = None;
+    let mut clean = snapshot_table();
+    clean.id = "table-2".into();
+    for batch in [
+        vec![occupied.clone(), free.clone(), clean.clone()],
+        vec![free.clone(), occupied.clone(), clean.clone()],
+        // Even byte-identical copies: one capture cannot carry a
+        // primary key twice, so neither copy is trustworthy.
+        vec![occupied.clone(), occupied.clone(), clean.clone()],
+        vec![
+            occupied.clone(),
+            free.clone(),
+            occupied.clone(),
+            clean.clone(),
+        ],
+    ] {
+        let landed = applyable_discovered_tables(&batch);
+        assert_eq!(
+            landed.len(),
+            1,
+            "every copy of a duplicated id must be refused, clean rows land"
+        );
+        assert_eq!(landed[0].id, "table-2");
+    }
+    let mut garbled = snapshot_table();
+    garbled.name = "   ".into();
+    let landed = applyable_discovered_tables(&[garbled, occupied]);
+    assert_eq!(
+        landed.len(),
+        1,
+        "a per-row-refused copy must not incriminate its clean twin"
+    );
+    assert_eq!(landed[0].id, "table-1");
+    assert_eq!(landed[0].status, "occupied");
+}

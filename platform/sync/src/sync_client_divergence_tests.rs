@@ -539,8 +539,8 @@ fn re_merging_distinct_envelopes_keeps_every_delta() {
 /// is_duplicate_id_rejection and route it to synced:
 ///   * consumer 1, sync_client::apply_sync_outcomes (crates/kasirmu-core/src/sync_client.rs:105)
 ///   * the SQLite daemon, daemon::apply_push_results (platform/sync/src/daemon.rs:657)
-///   * the PostgreSQL daemon, pg_daemon::apply_push_outcomes (platform/sync/src/pg_daemon.rs:1276)
-///   * the embedder, lib.rs::apply_push_outcomes (platform/sync/src/lib.rs:486)
+///   * the PostgreSQL daemon, pg_daemon::apply_push_outcomes (platform/sync/src/pg_daemon.rs:607)
+///   * the embedder, lib.rs::apply_push_outcomes (platform/sync/src/lib.rs:548)
 ///
 /// The two gaps this note USED to record as open are now closed, and each is
 /// pinned by a test rather than by reading:
@@ -548,7 +548,7 @@ fn re_merging_distinct_envelopes_keeps_every_delta() {
 ///     pg_daemon_tests::pg_apply_push_outcomes_duplicate_id_replay_marks_synced
 ///     (and its negative twin ..._genuine_rejection_marks_failed);
 ///   * the SyncEngine arm was added in the same sweep and is pinned here plus
-///     in lib_tests.rs:1627.
+///     in lib_tests.rs:2148.
 ///
 /// docs/decisions/2026-07-20-sync-conflict-resolution-strategy.md, "Activation
 /// and Ownership" and its "Second parity gap" appendix, still describe both as
@@ -579,7 +579,7 @@ fn duplicate_id_rejection_is_synced_on_all_four_appliers() {
     );
     assert_eq!(
         result.failed, 0,
-        "and not to the terminal failed state - all four appliers now share the predicate (pg_daemon.rs:760, lib.rs:239, daemon.rs:408)"
+        "and not to the terminal failed state - all four appliers now share the predicate (pg_daemon.rs:635, lib.rs:584, daemon.rs:684)"
     );
     let row = store
         .list_all_offline()

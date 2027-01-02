@@ -241,12 +241,102 @@ pub async fn start_desktop_link(
         .json()
         .await
         .map_err(|e| LicenseError::Internal(format!("link start response: {e}")))?;
-    if body.authorize_url.is_empty() {
+    if !consent_url_binds_attempt(&body.authorize_url, state, verifier) {
         return Err(LicenseError::Internal(
-            "link start answered without a consent URL".to_string(),
+            "link start answered with a consent URL that is not Google's for this link attempt"
+                .to_string(),
         ));
     }
     Ok(body.authorize_url)
+}
+
+/// Whether a link-start success names Google's consent endpoint
+/// FOR THIS ATTEMPT, the only shape the producer mints
+/// (`oauthAuthorizeURL` in apps/license-server/web_oauth_google.go,
+/// called from desktop_link_google.go with this attempt's state
+/// and the S256 of its verifier). The desktop opener accepts any
+/// public https host, so without this gate a compromised or
+/// misconfigured server could aim the browser the app itself
+/// opened at a credential-harvesting lookalike -- plain,
+/// userinfo-confused (`accounts.google.com@evil.example`), a
+/// lookalike subdomain, or fragment-smuggled -- and the merchant
+/// would type their Google password into it mid-link. Host alone
+/// is not enough either: a genuine Google URL carrying another
+/// flow's state and challenge binds the merchant's consent to
+/// that flow's pending record (another tenant/machine), and a
+/// widened scope, `access_type=offline`, or a missing
+/// `prompt=select_account` asks Google for more -- or for
+/// whoever a shared browser is already signed in as -- than the
+/// identity-only, explicit-choice consent the producer mints.
+/// So the parameter set is the producer's exactly, each name
+/// once: state and challenge bound to this attempt, S256, code,
+/// identity scope, explicit account choice, a named client, and
+/// a redirect back to the licence callback path. Judged with a
+/// real parser, not by splitting on '/': whitespace, control
+/// characters and backslashes are refused outright rather than
+/// left for the parser to strip or fold into a different URL
+/// than the string carries, and credentials, a non-default port
+/// and a fragment are shapes the producer never emits. The
+/// refused URL is never echoed: it may carry credentials.
+#[cfg(feature = "sync-http")]
+fn consent_url_binds_attempt(url: &str, state: &str, verifier: &str) -> bool {
+    if url.is_empty()
+        || url
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return false;
+    }
+    let Ok(u) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if u.scheme() != "https"
+        || u.host_str() != Some("accounts.google.com")
+        || !u.username().is_empty()
+        || u.password().is_some()
+        || u.port().is_some()
+        || u.fragment().is_some()
+        || u.path() != "/o/oauth2/v2/auth"
+    {
+        return false;
+    }
+    let params: Vec<(String, String)> = u
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    // Exactly one value for `name`, or the shape is not the
+    // producer's: a duplicated name is how a second state rides
+    // behind the checked one.
+    let get = |name: &str| {
+        let mut found = params.iter().filter(|(k, _)| k == name);
+        match (found.next(), found.next()) {
+            (Some((_, v)), None) => Some(v.as_str()),
+            _ => None,
+        }
+    };
+    let challenge = pkce_challenge(verifier);
+    // Eight names, each judged below: with the count pinned, no
+    // ninth parameter (access_type, login_hint, ...) can ride
+    // along unjudged.
+    params.len() == 8
+        && get("state") == Some(state)
+        && get("code_challenge") == Some(challenge.as_str())
+        && get("code_challenge_method") == Some("S256")
+        && get("response_type") == Some("code")
+        && get("scope") == Some("openid email profile")
+        && get("prompt") == Some("select_account")
+        && get("client_id").is_some_and(|v| !v.trim().is_empty())
+        && get("redirect_uri").is_some_and(|v| {
+            reqwest::Url::parse(v).is_ok_and(|r| {
+                r.scheme() == "https"
+                    && r.host_str().is_some_and(|h| !h.is_empty())
+                    && r.username().is_empty()
+                    && r.password().is_none()
+                    && r.query().is_none()
+                    && r.fragment().is_none()
+                    && r.path() == "/api/v1/desktop/link/google/callback"
+            })
+        })
 }
 
 /// Exchanges the loopback code for the linked account.

@@ -923,7 +923,56 @@ fn write_contained(
     data: &[u8],
 ) -> Result<(), PluginError> {
     if let Some(parent) = target_path.parent() {
-        std::fs::create_dir_all(parent)?;
+        // Create the parent one component at a time, judging each
+        // pre-existing component before creating anything beneath
+        // it. `create_dir_all(parent)` first and canonicalising
+        // afterwards refused correctly but too late: for
+        // `link/sub/evil.lua` with `link` pointing outside, it had
+        // already created `outside/sub` before the check ran.
+        // A symlink component is resolved and must stay inside
+        // `canonical_dest` (and name a directory) before the walk
+        // continues from its target; a missing component is created
+        // with `create_dir`, which fails rather than following if
+        // the name was swapped in after the metadata check.
+        let relative = parent.strip_prefix(canonical_dest).map_err(|_| {
+            PluginError::Archive(format!(
+                "entry '{name}' resolves outside the destination directory — rejected"
+            ))
+        })?;
+        let mut current = canonical_dest.to_path_buf();
+        for component in relative.components() {
+            let std::path::Component::Normal(part) = component else {
+                return Err(PluginError::Archive(format!(
+                    "entry '{name}' resolves outside the destination directory — rejected"
+                )));
+            };
+            current.push(part);
+            match std::fs::symlink_metadata(&current) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    let resolved = std::fs::canonicalize(&current).map_err(|_| {
+                        PluginError::Archive(format!(
+                            "entry '{name}' resolves outside the destination directory — rejected"
+                        ))
+                    })?;
+                    if !resolved.starts_with(canonical_dest) || !resolved.is_dir() {
+                        return Err(PluginError::Archive(format!(
+                            "entry '{name}' resolves outside the destination directory — rejected"
+                        )));
+                    }
+                    current = resolved;
+                }
+                Ok(meta) if meta.is_dir() => {}
+                Ok(_) => {
+                    return Err(PluginError::Archive(format!(
+                        "entry '{name}' would extract through a non-directory in the destination — rejected"
+                    )));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    std::fs::create_dir(&current)?;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
         let canonical_parent = std::fs::canonicalize(parent)?;
         if !canonical_parent.starts_with(canonical_dest) {
             return Err(PluginError::Archive(format!(
@@ -996,10 +1045,30 @@ fn write_contained(
     })?;
     // Re-check on the opened handle before truncating: whatever
     // the path named by open time, only a regular file is written.
-    if !file.metadata()?.is_file() {
+    let opened = file.metadata()?;
+    if !opened.is_file() {
         return Err(PluginError::Archive(format!(
             "entry '{name}' would overwrite a non-regular file in the destination — rejected"
         )));
+    }
+    // A multi-link regular file is the symlink escape without a
+    // symlink: every lexical/canonical check sees a file inside
+    // the destination, but truncating it in place rewrites the
+    // same inode under any outside name it is hard-linked to.
+    // Judged on the opened handle, so a target swapped for a hard
+    // link after the pre-check above is refused before truncation
+    // too. Extraction creates single-link files, so a legitimate
+    // prior extraction never trips this. (Unix-only: std exposes
+    // no stable link count on Windows, where the pre-check plus
+    // `O_NOFOLLOW`-equivalent behaviour is the residual.)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if opened.nlink() > 1 {
+            return Err(PluginError::Archive(format!(
+                "entry '{name}' would overwrite a hard-linked file in the destination — rejected"
+            )));
+        }
     }
     file.set_len(0)?;
     use std::io::Write as _;

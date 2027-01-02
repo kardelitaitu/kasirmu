@@ -532,6 +532,44 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun colloquialMultiplierSpellingsNeverTruncateToSmallFigure() {
+        // The multiplier refusal spelled the formal units (rb/ribu,
+        // jt/juta, miliar, k, m), but casual e-wallet phrasing uses
+        // the colloquial spellings of the same units: "rebu" for
+        // ribu, "mio" for juta, and the old spelling "milyar" for
+        // miliar. None matched -- "m" alone fails its word-boundary
+        // against the following "i" -- so "Rp50rebu" read as a
+        // 50-rupiah payment and "Rp1mio" as 1 rupiah. A truncated
+        // figure is a wrong amount that could auto-confirm a
+        // mismatched sale, so these abbreviated figures refuse like
+        // the formal spellings, "-an"/"-nya" forms included.
+        for (text in listOf(
+            "Pembayaran QRIS Rp50rebu berhasil diterima",
+            "Pembayaran QRIS Rp 50 rebu berhasil diterima",
+            "Pembayaran QRIS Rp50rebuan berhasil diterima",
+            "Pembayaran QRIS Rp1mio berhasil diterima",
+            "Pembayaran QRIS Rp 1 mio berhasil diterima",
+            "Pembayaran QRIS Rp1mionya berhasil diterima",
+            "Pembayaran QRIS Rp2milyar berhasil diterima",
+            "Pembayaran QRIS Rp 2 milyar berhasil diterima"
+        )) {
+            assertNull(text, QrisNotificationParser.extractAmount(text))
+            assertNull(text, QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // An abbreviated labelled balance beside a real payment stays
+        // set aside, and a full figure still parses.
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "Saldo Rp1mio. QRIS masuk Rp 50.000"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "Pembayaran QRIS Rp 50.000 berhasil diterima"))
+    }
+
+    @Test
     fun nonSettledQrisStatesNeverParseAsPayment() {
         // Merchant apps also notify the non-settled states of a QRIS
         // invoice: awaiting payment, processing, failed, cancelled,
@@ -1742,6 +1780,121 @@ class QrisNotificationParserTest {
             )
             assertNotNull(text, settled)
             assertEquals(text, 50000L, requireNotNull(settled) { text }.amountMinor)
+        }
+    }
+
+    @Test
+    fun unicodeSeparatorAndDigitContinuationNeverTruncatesFigure() {
+        // The separator-grouped guard enumerated ASCII and a few
+        // dash/dot spellings, so the same thousands grouping spelled
+        // with a typographic apostrophe, a fullwidth colon or
+        // semicolon, an Arabic thousands separator, a one-dot leader
+        // or another punctuation/symbol character ("Rp 50\u2019000"
+        // is 50.000) captured only the first group and read as a
+        // 50-rupiah payment, and the suffix form ("50\u2019500 Rp")
+        // read as 500. A figure continuing in non-ASCII digits
+        // ("Rp 50" + fullwidth or Arabic-Indic zeros) truncated the
+        // same way. Either could auto-confirm a small pending sale
+        // against a payment that was never for that amount, so
+        // these refuse rather than guessing which group is the
+        // amount; a settled payment in that format falls back to
+        // manual confirmation.
+        for (text in listOf(
+            "Pembayaran QRIS Rp 50\u2019000 berhasil diterima",
+            "Pembayaran QRIS Rp 50\u02BC000 berhasil diterima",
+            "Pembayaran QRIS Rp 50\uFF1A000 berhasil diterima",
+            "Pembayaran QRIS Rp 50\uFF1B000 berhasil diterima",
+            "Pembayaran QRIS Rp 50\u066C000 berhasil diterima",
+            "Pembayaran QRIS Rp 50\u2024000 berhasil diterima",
+            "Pembayaran QRIS Rp 50|000 berhasil diterima",
+            "Pembayaran QRIS Rp 50~000 berhasil diterima",
+            "Pembayaran QRIS Rp 50+000 berhasil diterima",
+            "Pembayaran QRIS Rp 50`000 berhasil diterima",
+            "Pembayaran QRIS Rp 50\\000 berhasil diterima",
+            "Pembayaran QRIS Rp 50\uFF10\uFF10\uFF10 berhasil diterima",
+            "Pembayaran QRIS Rp 50\u0660\u0660\u0660 berhasil diterima",
+            "Pembayaran QRIS 50\u2019500 Rp berhasil diterima",
+            "Pembayaran QRIS 50\uFF1A500 Rp berhasil diterima",
+            "Pembayaran QRIS \uFF15\uFF10" + "500 Rp berhasil diterima"
+        )) {
+            assertNull(text, QrisNotificationParser.extractAmount(text))
+            assertNull(text, QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // A typographic-separator labelled balance beside a real
+        // payment stays set aside, like a dash-grouped balance.
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "Saldo Rp 1\u2019000\u2019000. QRIS masuk Rp 50.000"))
+        // Punctuation after a plain figure that does not group a
+        // three-digit continuation still parses: the exact-amount
+        // notation, a closing parenthesis, and a time.
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "QRIS masuk Rp 50.000,- diterima"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "QRIS masuk (Rp 50.000) dari BUDI pukul 13:00"))
+    }
+
+    @Test
+    fun subjectlessCompletedOutgoingFormsNeverParseAsPayment() {
+        // The subject pattern anchors anda/kamu (or you) before the
+        // payer verb, but e-wallet and bank titles routinely drop
+        // the subject: "Berhasil membayar Rp 50.000 via QRIS",
+        // "Pembayaran QRIS berhasil dilakukan sebesar Rp 50.000"
+        // and "Successfully paid ..." name no destination for the
+        // direction pattern either, so money the owner just paid
+        // out matched only the qris/berhasil payment keywords and
+        // read as money arriving -- auto-confirming a pending
+        // sale of that amount. "Sukses" as the auxiliary
+        // ("Anda sukses membayar ...") evaded the subject pattern
+        // the same way. Refusing is fail-safe: a settled text in
+        // one of these shapes falls back to manual confirmation,
+        // while the received forms below still parse.
+        for ((pkg, text) in listOf(
+            "id.dana" to "Berhasil membayar Rp 50.000 via QRIS",
+            "id.dana" to
+                "Berhasil melakukan pembayaran QRIS sebesar Rp 50.000",
+            "ovo.id" to
+                "Berhasil mengirim Rp 50.000, transaksi berhasil",
+            "id.dana" to "Berhasil transfer Rp 50.000",
+            "com.bca" to
+                "Sukses membayar Rp 50.000 via QRIS, pembayaran berhasil",
+            "com.bca" to
+                "Anda sukses membayar Rp 50.000, transaksi berhasil",
+            "id.dana" to
+                "Pembayaran QRIS berhasil dilakukan sebesar Rp 50.000",
+            "com.bca" to
+                "Pembayaran telah dilakukan sebesar Rp 50.000, " +
+                "transaksi berhasil",
+            "id.dana" to
+                "Successfully paid Rp 50.000 via QRIS, payment received",
+            "id.dana" to
+                "Payment successfully made: Rp 50.000 via QRIS"
+        )) {
+            assertNull(text, QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        for (text in listOf(
+            "Pembayaran QRIS Rp 50.000 berhasil diterima dari BUDI",
+            "Dana berhasil masuk Rp 50.000 dari BUDI",
+            "Transfer masuk Rp 50.000 dari BUDI, transaksi berhasil",
+            "Transaksi QRIS sebesar Rp 50.000 berhasil"
+        )) {
+            val settled = QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            )
+            assertNotNull(text, settled)
+            assertEquals(text, 50000L, requireNotNull(settled).amountMinor)
         }
     }
 

@@ -2576,6 +2576,57 @@ async fn engine_stops_pulling_when_the_server_cycles_the_cursor() {
     );
 }
 
+/// The regressing-but-unseen form of the stall: page 2 hands back
+/// a cursor BEHIND the one it was fetched from, but one this cycle
+/// never stood on, so the revisit guard alone does not fire. A
+/// server minting a fresh earlier cursor per page would paginate
+/// for ever inside one cycle (and persist a regressing anchor each
+/// page); the position check the HTTP daemon uses across ticks
+/// (`cursor_stalled`) must stop this lane on the regressing page
+/// itself, before a third page is requested.
+#[tokio::test]
+async fn engine_stops_pulling_when_the_server_regresses_to_an_unseen_cursor() {
+    use kasirmu_core::db::Store;
+    use kasirmu_core::migrations;
+
+    let (server_url, pulls) = crate::test_helpers::spawn_regressing_cursor_server().await;
+    let db = migrations::fresh_db();
+    db.execute_batch(
+        "INSERT INTO products (id, sku, name, price_minor, currency, created_at, updated_at)
+         VALUES ('prod-coffee', 'COFFEE', 'Coffee', 350, 'USD', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+         INSERT INTO inventory (product_id, qty, updated_at)
+         VALUES ('prod-coffee', 50, '2026-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&db);
+    let engine = SyncEngine::new(SyncConfig {
+        server_url,
+        api_key: None,
+    });
+
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        engine.run_sync_cycle(&store),
+    )
+    .await
+    .expect("the engine must stop on a regressing cursor instead of looping for ever");
+
+    assert!(
+        matches!(result, Err(SyncError::Transport(_))),
+        "pages applied, but the regression must surface, not report clean: {result:?}"
+    );
+    assert_eq!(
+        pulls.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "the regressing cursor stops the pull after page 2"
+    );
+    assert_eq!(
+        store.get_stock("prod-coffee").unwrap(),
+        65,
+        "the two fetched pages applied; the third never did"
+    );
+}
+
 #[test]
 fn cursor_stalled_is_true_for_a_repeated_or_regressing_non_null_cursor() {
     assert!(

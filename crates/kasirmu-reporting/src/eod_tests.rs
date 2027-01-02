@@ -1181,3 +1181,61 @@ fn eod_empty_day_headlines_the_store_default_currency() {
     let report = build_eod_report(&conn).unwrap();
     assert_eq!(report.currency, "USD");
 }
+
+/// The headline slice is the one carrying the day's largest amount,
+/// and a negative total carries money too (pinned above): ranking
+/// slices by signed total headlines a +100 USD day over a
+/// -1_000_000 IDR day, and on an all-negative day headlines -100
+/// over -1_000_000 — the sheet is denominated in the currency with
+/// the least money moving, and the payment/receivable blocks filter
+/// to it. Rank by magnitude; the code still breaks ties.
+/// (Collections need no such rule: `receivable_payments.amount_minor`
+/// is CHECK > 0, so a per-currency collection total is never
+/// negative.)
+#[test]
+fn eod_headline_ranks_negative_totals_by_magnitude() {
+    // Positive-small vs negative-large: the negative slice headlines.
+    let conn = temp_conn();
+    seed_eod_sale(&conn, "usd-small", "USD", 100, "completed", "cash", 0);
+    seed_eod_sale(&conn, "idr-neg", "IDR", -1_000_000, "completed", "cash", 0);
+    seed_collection(&conn, "idr-coll", "IDR", 60_000, "cash");
+    let report = build_eod_report(&conn).unwrap();
+    assert_eq!(
+        report.currency, "IDR",
+        "the largest amount moving headlines, sign aside"
+    );
+    assert_eq!((report.total_sales, report.total_revenue), (1, -1_000_000));
+    assert_eq!(report.receivable_collections_total, 60_000);
+    let codes: Vec<&str> = report
+        .totals_by_currency
+        .iter()
+        .map(|t| t.currency.as_str())
+        .collect();
+    assert_eq!(codes, vec!["IDR", "USD"], "slices rank by magnitude");
+
+    // All-negative day: the most negative slice headlines, not the
+    // one nearest zero.
+    let conn = temp_conn();
+    seed_eod_sale(&conn, "usd-neg-small", "USD", -100, "completed", "cash", 0);
+    seed_eod_sale(
+        &conn,
+        "idr-neg-large",
+        "IDR",
+        -1_000_000,
+        "completed",
+        "cash",
+        0,
+    );
+    let report = build_eod_report(&conn).unwrap();
+    assert_eq!(report.currency, "IDR");
+    assert_eq!(report.total_revenue, -1_000_000);
+
+    // The extreme negative ranks too: magnitude must not overflow
+    // or panic on `i64::MIN`.
+    let conn = temp_conn();
+    seed_eod_sale(&conn, "usd-pos", "USD", 100, "completed", "cash", 0);
+    seed_eod_sale(&conn, "eur-min", "EUR", i64::MIN, "completed", "cash", 0);
+    let report = build_eod_report(&conn).unwrap();
+    assert_eq!(report.currency, "EUR");
+    assert_eq!(report.total_revenue, i64::MIN);
+}

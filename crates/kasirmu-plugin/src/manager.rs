@@ -1,7 +1,7 @@
 /*
 last audited 25-07-26 by RSA-Agent (kasirmu-plugin slice B: manager deep read)
 crate: kasirmu-plugin | status: SAFE | lint: CLEAN
-findings: exemplary — PLG-03 capability-gated oz table (ungranted bindings absent, fail fast); PLG-04 per-plugin isolated _ENV with __index chaining and _G repointed at the plugin env (no global leak); duplicate-id rejection; mandatory at-least-one-permission opt-in; deterministic id-sorted ordering; P0-5 discount range 0-100; MONEY-05 documented float hand-off avoiding Lua 5.4 integer wrap; mlua RegistryKey drop-before-VM field ordering documented against use-after-free; poisoned locks degrade benignly (fail-safe for discount queue)
+findings: exemplary — PLG-03 capability-gated oz table (ungranted bindings absent, fail fast); PLG-04 per-plugin isolated _ENV with __index chaining and _G repointed at the plugin env (no global leak); duplicate-id rejection; mandatory at-least-one-permission opt-in; deterministic id-sorted ordering; P0-5 discount range 0-100; MONEY-05 documented float hand-off avoiding Lua 5.4 integer wrap; mlua RegistryKey drop-before-VM field ordering documented against use-after-free; poisoned locks refuse loudly, except the discount queue read-out doors which recover the queued discounts rather than silently dropping them
 next: none | perf: hooks resolved per event via cloned refs
 */
 use std::collections::{HashMap, HashSet};
@@ -1126,18 +1126,29 @@ impl PluginManager {
     /// a silent discount. This is the peek the preview door uses.
     #[must_use]
     pub fn pending_discounts_snapshot(&self) -> Vec<PendingDiscount> {
+        // Recover a poisoned queue instead of reading empty: these
+        // read-out doors are infallible, so an empty vec would
+        // silently drop discounts a plugin already queued and price
+        // the sale at full price with no signal. The queue is a
+        // plain Vec mutated only by push/clear/take, so its contents
+        // stay valid across a panic; the next apply_discount scope
+        // still refuses the poisoned lock loudly.
         match self.pending_discounts.lock() {
             Ok(guard) => guard.clone(),
-            Err(_) => Vec::new(),
+            Err(poisoned) => poisoned.into_inner().clone(),
         }
     }
 
     /// Drain all queued discounts, returning them and clearing the queue.
+    ///
+    /// A poisoned queue is recovered, not read as empty, for the
+    /// same reason as `pending_discounts_snapshot`: the queued
+    /// discounts are money already promised to this sale.
     pub fn drain_pending_discounts(&self) -> Vec<PendingDiscount> {
-        self.pending_discounts
-            .lock()
-            .map(|mut g| std::mem::take(&mut *g))
-            .unwrap_or_default()
+        match self.pending_discounts.lock() {
+            Ok(mut guard) => std::mem::take(&mut *guard),
+            Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+        }
     }
 
     /// Build a sale table and fire the `sale.before_complete` event.

@@ -101,6 +101,35 @@ struct PaymentIntentResponse {
     amount_received: Option<i64>,
     currency: String,
     status: String,
+    /// The intent's latest charge: an id string unless the refund
+    /// lookup expands it, in which case it carries the already-
+    /// refunded figure the refundable remainder is computed from.
+    #[serde(default)]
+    latest_charge: Option<LatestCharge>,
+}
+
+/// `latest_charge` in its two wire shapes.
+#[derive(serde::Deserialize, Debug, Clone)]
+#[serde(untagged)]
+enum LatestCharge {
+    /// Expanded charge object (refund lookup requests this).
+    Expanded(Box<ChargeResponse>),
+    /// Bare charge id: names a charge without a refunded figure.
+    Id(String),
+}
+
+/// Minimal expanded-charge fields the refund remainder needs.
+#[derive(serde::Deserialize, Debug, Clone)]
+struct ChargeResponse {
+    id: String,
+    /// Money already returned by prior refunds; absent leaves the
+    /// remainder unreadable.
+    #[serde(default)]
+    amount_refunded: Option<i64>,
+    currency: String,
+    /// The intent this charge belongs to, when echoed.
+    #[serde(default)]
+    payment_intent: Option<String>,
 }
 
 /// Minimal refund response fields.
@@ -459,7 +488,7 @@ impl StripePaymentProcessor {
     /// reported success and booked the echoed amount. A stated refund
     /// amount must echo exactly; a full refund (`None`) has no stated
     /// amount to echo (Stripe refunds the remaining balance), so the
-    /// echo is bounded by the original captured amount instead —
+    /// echo is bounded by that remaining balance instead —
     /// above it, or in another currency, it books money that was
     /// never taken (the QRIS full-refund twin). Both shapes are
     /// checked for a positive amount, a known status, a non-empty
@@ -468,7 +497,7 @@ impl StripePaymentProcessor {
         refund: &RefundResponse,
         transaction_id: &str,
         expected_amount: Option<&Money>,
-        original: &Money,
+        remaining: &Money,
     ) -> Result<(), PaymentError> {
         if refund.id.trim().is_empty() {
             return Err(PaymentError::InvalidResponse(
@@ -498,16 +527,16 @@ impl StripePaymentProcessor {
             )));
         }
         let currency = Self::to_currency(&refund.currency)?;
-        if currency != original.currency {
+        if currency != remaining.currency {
             return Err(PaymentError::InvalidResponse(format!(
                 "refund currency {currency} differs from the original charge currency {} for {transaction_id}",
-                original.currency
+                remaining.currency
             )));
         }
-        if refund.amount > original.minor_units {
+        if refund.amount > remaining.minor_units {
             return Err(PaymentError::InvalidResponse(format!(
-                "refund amount {} exceeds the original captured amount {} for {transaction_id}",
-                refund.amount, original.minor_units
+                "refund amount {} exceeds the refundable remainder {} for {transaction_id}",
+                refund.amount, remaining.minor_units
             )));
         }
         if let Some(expected) = expected_amount
@@ -648,11 +677,15 @@ impl PaymentProcessor for StripePaymentProcessor {
         // stated amount is bare minor units Stripe interprets in the
         // CHARGE currency, so a currency mismatch would move the
         // wrong value; a full refund states no amount, so the
-        // original captured amount is the only ceiling its echo can
-        // be checked against (the QRIS full-refund twin).
+        // remaining balance is the only ceiling its echo can be
+        // checked against (the QRIS full-refund twin). Expand
+        // `latest_charge`: the intent shape itself carries
+        // no already-refunded figure, and the refundable ceiling
+        // is the remainder after prior partial refunds (Square
+        // twin), not the captured gross.
         let (status, body) = self
             .get(&format!(
-                "/payment_intents/{}",
+                "/payment_intents/{}?expand[]=latest_charge",
                 gateway_id_segment(transaction_id)?
             ))
             .await?;
@@ -705,6 +738,52 @@ impl PaymentProcessor for StripePaymentProcessor {
                 "refund for {transaction_id} has no captured amount to refund"
             )));
         }
+        // The ceiling is the remainder, not the gross: after a
+        // partial refund a stated amount above the remaining
+        // balance but below the gross is money already returned,
+        // and a full refund's echo is bounded by the remainder
+        // Stripe actually returns. A charge named without an
+        // expanded refunded figure leaves the remainder unreadable
+        // — refuse rather than guess the gross. No charge named
+        // at all keeps the legacy gross ceiling.
+        let already_refunded = match &intent.latest_charge {
+            None => 0,
+            Some(LatestCharge::Id(charge_id)) => {
+                return Err(PaymentError::InvalidResponse(format!(
+                    "intent {transaction_id} names charge {charge_id:?} without a refunded amount; refundable remainder unreadable"
+                )));
+            }
+            Some(LatestCharge::Expanded(charge)) => {
+                if trimmed_identity_ref(Some(&charge.id)).is_none()
+                    || charge
+                        .payment_intent
+                        .as_deref()
+                        .is_some_and(|intent_id| intent_id != transaction_id)
+                {
+                    return Err(PaymentError::InvalidResponse(format!(
+                        "expanded charge does not name intent {transaction_id}; refundable remainder unreadable"
+                    )));
+                }
+                let refunded = charge
+                    .amount_refunded
+                    .filter(|v| (0..=refundable).contains(v));
+                match (Self::to_currency(&charge.currency), refunded) {
+                    (Ok(currency), Some(refunded)) if currency == original_currency => refunded,
+                    _ => {
+                        return Err(PaymentError::InvalidResponse(format!(
+                            "amount_refunded {:?} {} is not within the captured amount {refundable} {original_currency} for {transaction_id}",
+                            charge.amount_refunded, charge.currency
+                        )));
+                    }
+                }
+            }
+        };
+        let remaining = refundable - already_refunded;
+        if remaining <= 0 {
+            return Err(PaymentError::InvalidAmount(format!(
+                "payment {transaction_id} has no refundable balance remaining"
+            )));
+        }
         if let Some(ref a) = amount {
             if original_currency != a.currency {
                 return Err(PaymentError::InvalidAmount(format!(
@@ -712,15 +791,15 @@ impl PaymentProcessor for StripePaymentProcessor {
                     a.currency, original_currency
                 )));
             }
-            if a.minor_units > refundable {
+            if a.minor_units > remaining {
                 return Err(PaymentError::InvalidAmount(format!(
-                    "refund amount {} exceeds the original captured amount {refundable}",
+                    "refund amount {} exceeds the refundable remainder {remaining}",
                     a.minor_units
                 )));
             }
         }
-        let original = Money {
-            minor_units: refundable,
+        let remaining_money = Money {
+            minor_units: remaining,
             currency: original_currency,
         };
         let mut form: Vec<(&str, String)> = vec![("payment_intent", transaction_id.to_string())];
@@ -750,7 +829,7 @@ impl PaymentProcessor for StripePaymentProcessor {
         }
 
         let refund = Self::parse_refund(&body)?;
-        Self::verify_refund(&refund, transaction_id, amount.as_ref(), &original)?;
+        Self::verify_refund(&refund, transaction_id, amount.as_ref(), &remaining_money)?;
         let refunded = Self::to_money(refund.amount, &refund.currency)?;
 
         // Only a succeeded refund is money returned (Square twin): an

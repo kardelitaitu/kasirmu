@@ -199,15 +199,15 @@ mod doors {
         // variable is removed before it is released.
         unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
 
-        request_email_login_code("owner@kasir.mu".into())
+        request_email_login_code("  owner@kasir.mu  ".into())
             .await
             .expect("the request door answers when the server accepts the address");
-        let session = verify_email_login_code("owner@kasir.mu".into(), "123456".into())
+        let session = verify_email_login_code("\towner@kasir.mu ".into(), "123456".into())
             .await
             .expect("the verify door answers with a session");
         assert_eq!(session.token, "tok-email");
         assert!(!format!("{session:?}").contains("tok-email"));
-        let password = login_with_email_password("owner@kasir.mu".into(), "s3cret-pw".into())
+        let password = login_with_email_password(" owner@kasir.mu\n".into(), "s3cret-pw".into())
             .await
             .expect("the password door answers with a session");
         assert_eq!(password.token, "tok-password");
@@ -218,7 +218,12 @@ mod doors {
         // race another case in this module reading or mutating it.
         unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
         assert_eq!(seen.len(), 3);
-        assert!(seen[0].contains("owner@kasir.mu"), "{}", seen[0]);
+        for request in &seen {
+            assert!(
+                request.contains(r#""email":"owner@kasir.mu""#),
+                "a padded address is sent trimmed, as recorded: {request}"
+            );
+        }
         assert!(
             seen[2].contains("s3cret-pw"),
             "the password is POSTed, not logged"
@@ -348,7 +353,7 @@ mod doors {
         let app = seeded_app();
         let state = app.state::<AppState>();
 
-        link_device_email_request("owner@example.com".into(), state.clone())
+        link_device_email_request("  owner@example.com  ".into(), state.clone())
             .await
             .expect("a seeded device may ask for a link code");
         let account = link_device_email_consume("code-1".into(), state.clone())
@@ -379,6 +384,11 @@ mod doors {
                 "the stored credential authenticates both doors: {request}"
             );
         }
+        assert!(
+            seen[0].contains(r#""email":"owner@example.com""#),
+            "a padded address is sent trimmed, as recorded: {}",
+            seen[0]
+        );
         assert!(seen[1].contains(r#""code":"code-1""#), "{}", seen[1]);
     }
 
@@ -871,5 +881,53 @@ mod doors {
             "a padded real name is sent trimmed: {}",
             seen[3]
         );
+    }
+
+    #[tokio::test]
+    async fn claimed_and_consumed_identities_answer_trimmed_as_recorded() {
+        // The store leg records the tenant trimmed (foundation tolerant
+        // discipline), and the wizard provisions under the tenant_id the
+        // door answers: a padded wire spelling would never match the
+        // trimmed recorded binding. The poll email is the only account
+        // identity shown before provisioning, so blank-after-trim must
+        // read as absent. Tablet twin of the desktop shell doors.
+        let _guard = env_lock().await;
+        let (origin, server) = multi_shot_server(vec![
+            (
+                "HTTP/1.1 200 OK",
+                r#"{"status":"claimed","tenant_id":"  tenant-99  ","email":"  owner@kasir.mu  ","terminal":{"issued":true,"terminalId":"mach-tablet-1","deviceSecret":"sec-123"}}"#.to_string(),
+            ),
+            (
+                "HTTP/1.1 200 OK",
+                r#"{"status":"claimed","tenant_id":"tenant-99","email":"   ","terminal":{"issued":true,"terminalId":"mach-tablet-1","deviceSecret":"sec-123"}}"#.to_string(),
+            ),
+            (
+                "HTTP/1.1 200 OK",
+                r#"{"tenantId":"  t-9  ","email":"  owner@example.com  ","verified":true,"terminal":{"issued":true,"terminalId":"term-1","deviceSecret":"sec-abc"}}"#.to_string(),
+            ),
+        ]);
+        // SAFETY: env_lock held for the whole case; removed before release.
+        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        let app = pre_session_app();
+        let state = app.state::<AppState>();
+        let claimed = poll_device_pairing("token-xyz".into(), state.clone())
+            .await
+            .expect("a claimed poll answers");
+        let blank_email = poll_device_pairing("token-xyz".into(), state.clone())
+            .await
+            .expect("a claimed poll with a blank email answers");
+        let seeded = seeded_app();
+        let seeded_state = seeded.state::<AppState>();
+        let account = link_device_email_consume("ABCD-1234".into(), seeded_state.clone())
+            .await
+            .expect("the consume door answers with the proved account");
+        let _ = server.join().expect("server thread");
+        // SAFETY: env_lock guard still held here.
+        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+        assert_eq!(claimed.tenant_id.as_deref(), Some("tenant-99"));
+        assert_eq!(claimed.email.as_deref(), Some("owner@kasir.mu"));
+        assert_eq!(blank_email.email, None);
+        assert_eq!(account.tenant_id, "t-9");
+        assert_eq!(account.email, "owner@example.com");
     }
 }

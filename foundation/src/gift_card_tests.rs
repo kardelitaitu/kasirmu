@@ -767,3 +767,83 @@ fn expiry_offset_replay_sign_and_ledger_note_amounts() {
         "Redeemed 50.00 on sale s1"
     );
 }
+
+#[test]
+fn money_doors_refuse_agreed_noncanonical_denomination() {
+    // Twin of the issue door: it refuses (or canonicalises before
+    // storing) anything that is not a canonical 3-letter code, so a
+    // stored non-canonical denomination is a corrupt/synced row.
+    // Agreement between card and caller must not admit it: stored
+    // value would move in a denomination with no defined minor-unit
+    // exponent. Every door carrying a denomination refuses, in the
+    // issue door's own field/message shape.
+    for garbage in ["", "ID", "garbage!", "idr", " IDR "] {
+        let (field, message) =
+            validation(refuse_currency_mismatch(Some(garbage), garbage).unwrap_err());
+        assert_eq!(field, "currency", "{garbage:?}");
+        assert!(
+            message.contains("3-letter ISO-4217"),
+            "{garbage:?}: {message}"
+        );
+        // A caller that cannot name its currency does not waive the
+        // stored denomination's validity either.
+        assert_eq!(
+            validation(refuse_currency_mismatch(None, garbage).unwrap_err()).0,
+            "currency",
+            "{garbage:?}"
+        );
+
+        let stored = card("active", 5_000, garbage);
+        assert_eq!(
+            validation(validate_card_for_redemption(&stored, 5_000, Some(garbage)).unwrap_err()).0,
+            "currency",
+            "redemption {garbage:?}"
+        );
+        assert_eq!(
+            validation(validate_card_for_redemption(&stored, 5_000, None).unwrap_err()).0,
+            "currency",
+            "redemption without caller currency {garbage:?}"
+        );
+        assert_eq!(
+            validation(validate_card_for_top_up(&stored, Some(garbage)).unwrap_err()).0,
+            "currency",
+            "top-up {garbage:?}"
+        );
+
+        let mut row = sale();
+        row.currency = garbage.into();
+        assert_eq!(
+            validation(validate_sale_for_redemption(&row, "s1", garbage, None).unwrap_err()).0,
+            "currency",
+            "sale {garbage:?}"
+        );
+        assert_eq!(
+            validation(validate_redemption_due(5_000, &row, "s1", 0, 0, 0, 0).unwrap_err()).0,
+            "currency",
+            "due {garbage:?}"
+        );
+        assert_eq!(
+            validation(validate_replay_amount(-5_000, 5_000, "s1", garbage).unwrap_err()).0,
+            "currency",
+            "replay {garbage:?}"
+        );
+    }
+
+    // Controls: a valid agreed denomination passes every door, and
+    // differing codes still refuse as a mismatch (exact comparison),
+    // never silently canonicalised into agreement.
+    assert!(refuse_currency_mismatch(Some("IDR"), "IDR").is_ok());
+    assert!(
+        validate_card_for_redemption(&card("active", 5_000, "IDR"), 5_000, Some("IDR")).is_ok()
+    );
+    assert!(validate_card_for_top_up(&card("active", 5_000, "IDR"), Some("IDR")).is_ok());
+    assert!(validate_sale_for_redemption(&sale(), "s1", "IDR", None).is_ok());
+    assert_eq!(
+        refuse_currency_mismatch(Some("IDR"), "garbage!").unwrap_err(),
+        GiftCardRefusal::CurrencyMismatch("garbage!".into(), "IDR".into())
+    );
+    assert_eq!(
+        refuse_currency_mismatch(Some("idr"), "IDR").unwrap_err(),
+        GiftCardRefusal::CurrencyMismatch("IDR".into(), "idr".into())
+    );
+}

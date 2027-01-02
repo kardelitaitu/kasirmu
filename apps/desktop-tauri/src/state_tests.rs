@@ -2082,6 +2082,70 @@ fn an_existing_canonical_database_wins_and_the_legacy_copy_is_kept() {
 }
 
 #[test]
+fn prepare_db_path_refuses_a_canonical_path_that_is_not_a_regular_file() {
+    // The canonical kasir.db itself was the one path preparation never
+    // vetted: a directory there answered Ok and deferred the failure to
+    // the database open, and a FIFO would wedge that open outright.
+    // Refuse it by name before anything else, touching neither the
+    // blocking directory nor a legacy database beside it.
+    let base = prepare_scratch("canonical-dir");
+    let dir = base.path().join("mu.kasir.app");
+    std::fs::create_dir_all(dir.join("kasir.db")).expect("plant a directory as kasir.db");
+    let legacy_dir = base.path().join("com.ozpos.app");
+    std::fs::create_dir_all(&legacy_dir).expect("create legacy dir");
+    let legacy = legacy_dir.join("oz-pos.db");
+    std::fs::write(&legacy, b"legacy contents").expect("write legacy db");
+
+    let error = prepare_db_path(&dir).expect_err("a directory is not a database file");
+    let message = format!("{error:?}");
+    assert!(
+        message.contains("kasir.db"),
+        "the refusal must name the canonical path: {message}"
+    );
+    assert!(dir.join("kasir.db").is_dir(), "the directory survives");
+    assert_eq!(
+        std::fs::read(&legacy).expect("legacy db survives"),
+        b"legacy contents",
+        "refusing must not migrate or delete the legacy database"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn prepare_db_path_refuses_a_broken_canonical_symlink_before_migrating() {
+    // A broken symlink at kasir.db reads as absent to exists(), so the
+    // legacy migration copied THROUGH the link and created its target
+    // outside the hardened data directory. Refuse the link up front;
+    // a symlink to a regular database stays legitimate.
+    let base = prepare_scratch("canonical-broken-link");
+    let dir = base.path().join("mu.kasir.app");
+    std::fs::create_dir_all(&dir).expect("create data dir");
+    let elsewhere = base.path().join("elsewhere.db");
+    std::os::unix::fs::symlink(&elsewhere, dir.join("kasir.db"))
+        .expect("plant the broken canonical symlink");
+    let legacy_dir = base.path().join("com.ozpos.app");
+    std::fs::create_dir_all(&legacy_dir).expect("create legacy dir");
+    let legacy = legacy_dir.join("oz-pos.db");
+    std::fs::write(&legacy, b"legacy contents").expect("write legacy db");
+
+    let error = prepare_db_path(&dir).expect_err("a broken symlink is not a database file");
+    let message = format!("{error:?}");
+    assert!(
+        message.contains("kasir.db"),
+        "the refusal must name the canonical path: {message}"
+    );
+    assert!(
+        !elsewhere.exists(),
+        "refusing must not create the link target outside the data directory"
+    );
+    assert_eq!(
+        std::fs::read(&legacy).expect("legacy db survives"),
+        b"legacy contents",
+        "refusing must not migrate or delete the legacy database"
+    );
+}
+
+#[test]
 fn runtime_settings_debug_never_prints_redis_credentials() {
     let runtime = RuntimeSettings {
         redis_url: "redis://user:do-not-print@cache.example:6379/0".into(),

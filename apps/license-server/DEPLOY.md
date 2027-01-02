@@ -930,6 +930,7 @@ curl -X POST https://license.kasir.mu/api/v1/midtrans/snap \
 | No/malformed `Authorization` | `401 {"error":"missing or invalid session token"}`
 | Expired/unknown session | `401 {"error":"invalid or expired session"}`
 | Suspended/revoked tenant (session issued while active) | `401 {"error":"invalid or expired session"}` — status rechecked at checkout; no checkout intent recorded, no Snap call |
+| `period` present but `null`/blank | `400 {"error":"period must not be null or blank (omit it for the yearly default)"}` — no checkout intent recorded, no Snap call; omitting `period` entirely still defaults to yearly |
 | Tier/period not in the map | `400 {"error":"tier "pro" (weekly, bundle=) is not mapped in MIDTRANS_PRICE_TIERS"}`
 | Disallowed `Origin` header (browser only) | `403 {"error":"origin not allowed"}`
 | Midtrans unreachable / wrong server key | `502 {"error":"checkout provider error"}` + server log `midtrans snap: token creation failed`

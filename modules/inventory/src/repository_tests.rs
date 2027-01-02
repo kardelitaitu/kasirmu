@@ -113,7 +113,7 @@ fn get_product_reads_image_hash_from_its_own_column_not_the_popularity_score() {
     let conn = fresh();
     conn.execute(
         "INSERT INTO products (id, sku, name, price_minor, currency, product_type, version, is_active, created_at, updated_at, popularity_score, image_hash)
-         VALUES ('p-img', 'IMG-SKU', 'Imaged', 100, 'USD', 'retail', 1, 1, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 42.5, 'deadbeef')
+         VALUES ('p-img', 'IMG-SKU', 'Imaged', 100, 'USD', 'retail', 1, 1, '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', 42.5, 'deadbeefdeadbeef')
          ",
         [],
     )
@@ -122,7 +122,7 @@ fn get_product_reads_image_hash_from_its_own_column_not_the_popularity_score() {
     let p = repo.get_product("p-img").unwrap().unwrap();
     assert_eq!(
         p.image_hash.as_deref(),
-        Some("deadbeef"),
+        Some("deadbeefdeadbeef"),
         "image_hash must come from the image_hash column, not from popularity_score"
     );
 }
@@ -512,7 +512,7 @@ fn get_product_maps_every_column_to_its_own_field() {
          VALUES ('p-full', 'FULL-1', 'Full Row', 1500, 'IDR', 'cat-9', '1234567890128',
              '2025-01-02T03:04:05.000Z', '2025-02-03T04:05:06.000Z', '2025-03-04T05:06:07.000Z',
              1, 'restaurant', 7, 750, 'BrandX', 'A-01', 'Some notes', 'pcs', 1, 'sup-9',
-             42.5, 'deadbeef')",
+             42.5, 'deadbeefdeadbeef')",
     )
     .unwrap();
     let repo = InventoryRepository::new(&conn);
@@ -540,7 +540,7 @@ fn get_product_maps_every_column_to_its_own_field() {
     assert_eq!(p.unit.as_deref(), Some("pcs"));
     assert!(p.is_active);
     assert_eq!(p.default_supplier_id.as_deref(), Some("sup-9"));
-    assert_eq!(p.image_hash.as_deref(), Some("deadbeef"));
+    assert_eq!(p.image_hash.as_deref(), Some("deadbeefdeadbeef"));
 }
 
 /// Stored `track_serial` outside {0, 1} (the 20261229 CHECK refuses
@@ -1016,4 +1016,191 @@ fn get_product_refuses_an_overlong_stored_sku() {
         .unwrap()
         .expect("a 50-char SKU must still read back");
     assert_eq!(p.sku.as_str().chars().count(), 50);
+}
+
+/// Stored `image_hash` outside the Hash16 grammar must refuse at
+/// this door too: the DTO door already refuses slot hashes
+/// outside the 16-lowercase-hex grammar because consumers
+/// interpolate the hash into `{hash}.webp` filesystem paths and
+/// image URLs, and the only writer parses every hash through
+/// `Hash16` before mirroring it into `products.image_hash`.
+/// This repository door forwarded the raw column, so a
+/// restored/imported row carrying a traversal-shaped,
+/// uppercase, truncated, or blank hash handed the caller a
+/// product whose image path escapes the image cache. Refuse by
+/// field name without echoing the stored value; a valid hash
+/// and an absent (NULL) hash stay legitimate.
+#[test]
+fn get_product_refuses_a_stored_image_hash_outside_the_hash16_grammar() {
+    let conn = fresh();
+    seed_product(&conn, "p-hash", "SKU-HASH", "Widget", 1500, "USD");
+    let repo = InventoryRepository::new(&conn);
+
+    for bad in [
+        "../../secret",
+        "0123456789ABCDEF",
+        "deadbeef",
+        "0123456789abcdef0",
+        "",
+    ] {
+        conn.execute(
+            "UPDATE products SET image_hash = ?1 WHERE id = 'p-hash'",
+            rusqlite::params![bad],
+        )
+        .unwrap();
+        let err = repo
+            .get_product("p-hash")
+            .expect_err("a stored image_hash outside the Hash16 grammar must refuse");
+        assert!(
+            matches!(&err, InventoryError::Validation { field, .. } if *field == "image_hash"),
+            "the refusal must be a typed Validation naming image_hash, got: {err:?}"
+        );
+        assert!(
+            !format!("{err:?}").contains("secret"),
+            "the refusal must not echo the stored hash, got: {err:?}"
+        );
+    }
+
+    conn.execute(
+        "UPDATE products SET image_hash = '0123456789abcdef' WHERE id = 'p-hash'",
+        [],
+    )
+    .unwrap();
+    let p = repo
+        .get_product("p-hash")
+        .unwrap()
+        .expect("a valid Hash16 image_hash must still read back");
+    assert_eq!(p.image_hash.as_deref(), Some("0123456789abcdef"));
+
+    conn.execute(
+        "UPDATE products SET image_hash = NULL WHERE id = 'p-hash'",
+        [],
+    )
+    .unwrap();
+    let p = repo
+        .get_product("p-hash")
+        .unwrap()
+        .expect("an absent image_hash must still read back");
+    assert_eq!(p.image_hash, None);
+}
+
+/// Stored reference identities (`category_id`,
+/// `default_supplier_id`) are matched exactly downstream: the
+/// category join and category-tax resolver key on `category_id`
+/// verbatim (a miss silently falls through to the default tax
+/// rate and drops KDS category routing), and supplier lookup keys
+/// on `default_supplier_id` verbatim. Both columns are FKs, so a
+/// blank, padded, or control-bearing spelling can only arrive via
+/// a restored/imported row written with FKs off — but this door
+/// forwarded it as a sellable product whose category tax and
+/// supplier silently resolve to nothing. Refuse by field name
+/// without echoing the stored value; absent (NULL) and canonical
+/// references (including a legacy interior-space spelling) stay
+/// legitimate.
+#[test]
+fn get_product_refuses_noncanonical_stored_reference_ids() {
+    let conn = fresh();
+    seed_product(&conn, "p-ref", "REF-1", "Widget", 1500, "USD");
+    // Forging the corrupt row is the point: the FKs would refuse
+    // these spellings at write time, which is not the read path
+    // under test.
+    conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+    let repo = InventoryRepository::new(&conn);
+
+    for field in ["category_id", "default_supplier_id"] {
+        for bad in ["", "   ", " ref-9 ", "ref\u{7}9"] {
+            conn.execute(
+                &format!("UPDATE products SET {field} = ?1 WHERE id = 'p-ref'"),
+                rusqlite::params![bad],
+            )
+            .unwrap();
+            let err = repo
+                .get_product("p-ref")
+                .expect_err("a noncanonical stored reference id must refuse");
+            assert!(
+                matches!(&err, InventoryError::Validation { field: f, .. } if *f == field),
+                "{field}={bad:?}: refusal must be a typed Validation naming {field}, got: {err:?}"
+            );
+            assert!(
+                !format!("{err:?}").contains('\u{7}'),
+                "the refusal must not echo the stored value, got: {err:?}"
+            );
+        }
+        conn.execute(
+            &format!("UPDATE products SET {field} = NULL WHERE id = 'p-ref'"),
+            [],
+        )
+        .unwrap();
+    }
+
+    // Canonical and legacy interior-space references read back
+    // verbatim; absent references stay absent.
+    conn.execute(
+        "UPDATE products SET category_id = 'cat 9', default_supplier_id = 'sup-9' WHERE id = 'p-ref'",
+        [],
+    )
+    .unwrap();
+    let p = repo
+        .get_product("p-ref")
+        .unwrap()
+        .expect("canonical reference ids must still read back");
+    assert_eq!(p.category_id.as_deref(), Some("cat 9"));
+    assert_eq!(p.default_supplier_id.as_deref(), Some("sup-9"));
+
+    conn.execute(
+        "UPDATE products SET category_id = NULL, default_supplier_id = NULL WHERE id = 'p-ref'",
+        [],
+    )
+    .unwrap();
+    let p = repo
+        .get_product("p-ref")
+        .unwrap()
+        .expect("absent reference ids must still read back");
+    assert_eq!(p.category_id, None);
+    assert_eq!(p.default_supplier_id, None);
+}
+
+/// Control-bearing stored name: the name is printed verbatim on
+/// receipts and the POS grid, so an ESC byte in it is a printer
+/// command (ESC p kicks the cash drawer) and a newline forges an
+/// extra receipt line. Every producer door trims the name and no
+/// legitimate catalog name carries a control character, but
+/// `products.name` is unconstrained TEXT, so a restored/imported
+/// row can. Refuse by field name without echoing the value; a
+/// non-ASCII name with interior plain space stays legitimate.
+#[test]
+fn get_product_refuses_a_control_bearing_stored_name() {
+    let conn = fresh();
+    seed_product(&conn, "p-ctl-name", "CTL-NAME-1", "Widget", 1500, "USD");
+    let repo = InventoryRepository::new(&conn);
+
+    for bad in ["Wid\u{1b}get", "Wid\nget", "Wid\u{7}get", "Wid\tget"] {
+        conn.execute(
+            "UPDATE products SET name = ?1 WHERE id = 'p-ctl-name'",
+            rusqlite::params![bad],
+        )
+        .unwrap();
+        let err = repo
+            .get_product("p-ctl-name")
+            .expect_err("a control-bearing stored name must refuse, not read back");
+        assert!(
+            matches!(&err, InventoryError::Validation { field, .. } if *field == "name"),
+            "name={bad:?}: refusal must name name, got: {err:?}"
+        );
+        assert!(
+            !format!("{err:?}").contains('\u{1b}'),
+            "the refusal must not echo the stored value, got: {err:?}"
+        );
+    }
+
+    conn.execute(
+        "UPDATE products SET name = ?1 WHERE id = 'p-ctl-name'",
+        rusqlite::params!["Caff\u{00E9} Latte"],
+    )
+    .unwrap();
+    let p = repo
+        .get_product("p-ctl-name")
+        .unwrap()
+        .expect("a non-ASCII name with interior space must still read back");
+    assert_eq!(p.name, "Caff\u{00E9} Latte");
 }

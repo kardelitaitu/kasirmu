@@ -202,6 +202,24 @@ fn concurrent_first_use_mints_one_identity_for_every_caller() {
 }
 
 #[test]
+fn first_use_refuses_when_the_connection_already_holds_a_transaction() {
+    let db = kasirmu_core::migrations::fresh_db();
+    db.execute_batch("BEGIN").unwrap();
+
+    let loaded = load_or_create_noise_static(&db, false);
+    assert!(loaded.secret.is_none());
+    assert!(loaded.log_unavailable);
+    assert!(
+        loaded
+            .unavailable_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("could not lock LAN noise static secret"))
+    );
+
+    db.execute_batch("ROLLBACK").unwrap();
+}
+
+#[test]
 fn create_adopts_a_winner_sealed_after_the_first_read() {
     // The losing caller re-reads under the write lock and must
     // present the winner's identity, not mint over it.
