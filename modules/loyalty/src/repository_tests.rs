@@ -2347,3 +2347,72 @@ fn duplicate_row_id_refuses_at_both_balance_doors() {
     assert_eq!(card.id, "gc-lone");
     assert_eq!(card.current_balance_minor, 7_000);
 }
+
+// ── Invariant: a blank row id is no handle at either balance door ────
+//
+// The duplicate-id pin above refuses a handle shared by two rows, but
+// a row whose own `id` is blank was never seeded: `id TEXT PRIMARY
+// KEY` admits '' (and whitespace / invisible-only spellings), so a
+// sync/import/restore-corrupt row can carry a real customer_id or
+// card_number under an effectively blank handle, and both doors
+// projected its balance keyed by that handle. That handle is not
+// inert downstream: earn and refund-reversal UPDATE ... WHERE id,
+// and the core gift-card spend door accepts the id itself as a
+// credential (id OR card_number) behind only a trim-blank guard —
+// an invisible-only id is a guessable blank credential that
+// resolves a spendable balance there, while a whitespace id
+// presents a balance the id-keyed doors then refuse to act on.
+// The presented identity is already blank-guarded at both doors;
+// the stored handle must meet the same bar. A visible character
+// alongside an invisible one stays a real, byte-exact handle.
+#[test]
+fn blank_row_id_refuses_at_both_balance_doors() {
+    let conn = fresh();
+    for (i, blank_id) in ["", " ", "\u{2800}", "\u{200b}\u{feff}"]
+        .into_iter()
+        .enumerate()
+    {
+        let customer = format!("cust-blank-id-{i}");
+        seed_customer(&conn, &customer, "Blank Id");
+        seed_loyalty_account(&conn, blank_id, &customer, 500, 2000);
+        seed_gift_card(&conn, blank_id, &format!("GC-BLANK-ID-{i}"), 5_000, "IDR");
+        // Each blank spelling is a distinct PRIMARY KEY value, so
+        // the corrupt rows coexist under the real schema.
+        let repo = LoyaltyRepository::new(&conn);
+        let err = repo.get_account_by_customer(&customer).unwrap_err();
+        assert!(
+            matches!(err, LoyaltyError::Validation { field, .. } if field == "id"),
+            "blank account id {blank_id:?} must refuse, got {err:?}"
+        );
+        let err = repo
+            .get_gift_card_by_number(&format!("GC-BLANK-ID-{i}"))
+            .unwrap_err();
+        assert!(
+            matches!(err, LoyaltyError::Validation { field, .. } if field == "id"),
+            "blank card id {blank_id:?} must refuse, got {err:?}"
+        );
+        assert!(
+            !format!("{err}").contains(&format!("GC-BLANK-ID-{i}")),
+            "blank-id refusal must not echo the card number, got {err:?}"
+        );
+    }
+
+    // Boundary: a visible character alongside an invisible one is a
+    // real handle and still resolves its own balance at both doors.
+    seed_customer(&conn, "cust-visible-id", "Visible Id");
+    seed_loyalty_account(&conn, "acct-\u{2800}", "cust-visible-id", 700, 2100);
+    seed_gift_card(&conn, "gc-\u{2800}", "GC-VISIBLE-ID", 7_000, "IDR");
+    let repo = LoyaltyRepository::new(&conn);
+    let acct = repo
+        .get_account_by_customer("cust-visible-id")
+        .unwrap()
+        .unwrap();
+    assert_eq!(acct.id, "acct-\u{2800}");
+    assert_eq!(acct.points, 700);
+    let card = repo
+        .get_gift_card_by_number("GC-VISIBLE-ID")
+        .unwrap()
+        .unwrap();
+    assert_eq!(card.id, "gc-\u{2800}");
+    assert_eq!(card.current_balance_minor, 7_000);
+}
