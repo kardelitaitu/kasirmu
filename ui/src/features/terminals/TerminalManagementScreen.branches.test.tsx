@@ -21,7 +21,8 @@ import terminalsFtl from '@/locales/terminals.ftl?raw';
 import sharedFtl from '@/locales/shared.ftl?raw';
 import type { TerminalDto } from '@/api/terminals';
 
-const { api, workspaces } = vi.hoisted(() => ({
+const { api, workspaces, session } = vi.hoisted(() => ({
+  session: { token: 'tok-1' },
   api: {
     list: vi.fn(),
     register: vi.fn(),
@@ -57,7 +58,7 @@ vi.mock('@/api/workspaces', () => ({
   listWorkspacesForStoreScoped: (...a: unknown[]) => workspaces(...a),
 }));
 vi.mock('@/contexts/WorkspaceContext', () => ({
-  useWorkspace: () => ({ sessionToken: 'tok-1' }),
+  useWorkspace: () => ({ sessionToken: session.token }),
 }));
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ session: { user_id: 'user-1' } }),
@@ -73,14 +74,22 @@ bundle.addResource(new FluentResource(sharedFtl));
 if (errs.length) throw new Error('terminals.ftl did not parse: ' + errs.join(', '));
 const l10n = new ReactLocalization([bundle]);
 
-const renderScreen = () =>
-  render(
-    <LocalizationProvider l10n={l10n}>
-      <ToastProvider>
-        <TerminalManagementScreen />
-      </ToastProvider>
-    </LocalizationProvider>,
-  );
+const screenElement = () => (
+  <LocalizationProvider l10n={l10n}>
+    <ToastProvider>
+      <TerminalManagementScreen />
+    </ToastProvider>
+  </LocalizationProvider>
+);
+
+const renderScreen = () => render(screenElement());
+
+/** Hot-swap the signed-in session under the mounted screen, as a cashier
+ *  switch does without remounting it. */
+const switchSession = (result: ReturnType<typeof renderScreen>) => {
+  session.token = 'tok-2';
+  result.rerender(screenElement());
+};
 
 const terminal = (over: Partial<TerminalDto> = {}): TerminalDto =>
   ({
@@ -118,6 +127,7 @@ const openEdit = async (name = 'Front Counter') => {
 };
 
 beforeEach(() => {
+  session.token = 'tok-1';
   vi.clearAllMocks();
   api.list.mockResolvedValue([terminal()]);
   api.register.mockResolvedValue({ id: 'new-t' });
@@ -687,5 +697,48 @@ describe("TerminalManagementScreen load error versus form error", () => {
     expect(await screen.findByText(/failed to save terminal/i)).toBeInTheDocument();
     expect(screen.getByText("Front Counter")).toBeInTheDocument();
     expect(screen.queryByText(/failed to load terminals\. please try again/i)).toBeNull();
+  });
+});
+
+describe('TerminalManagementScreen dialogs left open across a session switch', () => {
+  it('closes an edit dialog typed under the previous session instead of saving it under the new token', async () => {
+    // The write guards refuse to ADOPT a tok-1 write that lands after the
+    // switch. A dialog merely OPEN across the switch was not covered: the
+    // edit form (and its overrides/binding sections) stayed up while the
+    // table underneath became tok-2's, so pressing Save then started a NEW
+    // write under tok-2 against tok-1's terminal id.
+    const result = renderScreen();
+    await openEdit();
+    const name = document.querySelector('#terminal-field-name') as HTMLInputElement;
+    fireEvent.change(name, { target: { value: 'Renamed under tok-1' } });
+
+    switchSession(result);
+
+    await waitFor(() =>
+      expect(document.querySelector('#terminal-field-name')).toBeNull(),
+    );
+    expect(api.update).not.toHaveBeenCalled();
+    // The new session's own list read still ran.
+    await waitFor(() => expect(api.list).toHaveBeenCalledWith('tok-2'));
+  });
+
+  it('closes a delete confirmation for the previous session terminal instead of deleting it under the new token', async () => {
+    // Same carryover, destructive arm: the confirmation names tok-1's
+    // terminal, and confirming after the swap would delete that id under
+    // tok-2's authority.
+    const result = renderScreen();
+    await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
+    await userEvent.click(
+      within(rowOf('Front Counter')).getByRole('button', { name: /delete/i }),
+    );
+    const confirm = await screen.findByRole('button', { name: /^delete$/i });
+
+    switchSession(result);
+
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /^delete$/i })).toBeNull(),
+    );
+    expect(confirm).not.toBeInTheDocument();
+    expect(api.remove).not.toHaveBeenCalled();
   });
 });
