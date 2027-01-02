@@ -2682,6 +2682,63 @@ fn load_file_refuses_fifo_without_blocking() {
     );
 }
 
+/// A FIFO swapped in between `read_script_file`'s metadata check
+/// and its open must refuse, not block in `open` waiting for a
+/// writer: the pre-open check only sees the regular file that was
+/// there a moment earlier, and the load hangs before any budget
+/// guard runs, through `load_file`, `load_file_in_env`, and
+/// `load_dir` alike. The swap is a race no fixture can schedule,
+/// so this drives the open door plus the opened-handle read
+/// directly on a FIFO (and a symlink to one) on a thread with a
+/// receive timeout: a blocking open fails bounded instead of
+/// hanging the suite. A regular file must still read through the
+/// same doors.
+#[cfg(unix)]
+#[test]
+fn open_script_file_refuses_fifo_swapped_in_after_metadata_check() {
+    let dir = std::env::temp_dir().join(format!("kasirmu-lua-fifo-swap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let fifo = dir.join("pipe.lua");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo must succeed for this test");
+    let link = dir.join("link.lua");
+    std::os::unix::fs::symlink(&fifo, &link).unwrap();
+
+    for input in [fifo, link] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let threaded = input.clone();
+        std::thread::spawn(move || {
+            let result = open_script_file(&threaded)
+                .and_then(|file| read_opened_script_file(&threaded, file))
+                .map_err(|err| err.to_string());
+            let _ = tx.send(result);
+        });
+        let result = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap_or_else(|_| {
+                panic!(
+                    "opening {input:?} did not return within 5s \u{2014} it is blocked on the FIFO"
+                )
+            });
+        let rendered =
+            result.expect_err("a FIFO swapped in after the metadata check is not a script");
+        assert!(
+            rendered.contains("not a regular file"),
+            "{input:?}: refusal must name the regular-file rule, got: {rendered}"
+        );
+    }
+
+    let regular = dir.join("real.lua");
+    std::fs::write(&regular, "function validate_order() return {} end").unwrap();
+    let code = read_opened_script_file(&regular, open_script_file(&regular).unwrap()).unwrap();
+    assert_eq!(code, "function validate_order() return {} end");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `print`/`warn` are ungated output channels: `oz.log` requires the
 /// `log:write` permission, so a plugin without it must not reach
 /// stdout/stderr through the base globals either — neither directly

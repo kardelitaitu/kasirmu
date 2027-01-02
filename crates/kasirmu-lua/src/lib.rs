@@ -180,10 +180,14 @@ use std::time::{Duration, Instant};
 pub mod bridge;
 mod deadline_guards;
 pub mod error;
+mod script_file;
 
 #[cfg(test)]
 use deadline_guards::MAX_OS_DATE_DIRECTIVES;
 use deadline_guards::{check_invocation_deadline, install_deadline_guards, install_poison_hook};
+use script_file::read_script_file;
+#[cfg(test)]
+use script_file::{open_script_file, read_opened_script_file};
 
 pub use bridge::LuaEventBridge;
 pub use error::LuaError;
@@ -1825,43 +1829,6 @@ fn parse_tax_override(val: mlua::Value) -> Option<TaxOverride> {
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────
-
-/// Read a script file with the [`MAX_SCRIPT_FILE_SIZE`] cap and a
-/// regular-file refusal, before any of it executes.
-///
-/// Metadata is checked before opening: opening a FIFO blocks until
-/// a writer appears, so an open-then-check shape hangs the load
-/// forever on a FIFO named like a script. The bounded `take` read
-/// then caps host allocation even if the file grows (or is swapped)
-/// between the metadata check and the read, and invalid UTF-8
-/// refuses as a load error instead of being lossy-decoded into
-/// something executable.
-fn read_script_file(path: &Path) -> Result<String, LuaError> {
-    use std::io::Read as _;
-
-    let meta =
-        std::fs::metadata(path).map_err(|e| LuaError::Load(format!("read {path:?}: {e}")))?;
-    if !meta.is_file() {
-        return Err(LuaError::Load(format!("read {path:?}: not a regular file")));
-    }
-    if meta.len() > MAX_SCRIPT_FILE_SIZE {
-        return Err(LuaError::Load(format!(
-            "read {path:?}: exceeds maximum script file size ({MAX_SCRIPT_FILE_SIZE} bytes)"
-        )));
-    }
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .map_err(|e| LuaError::Load(format!("read {path:?}: {e}")))?
-        .take(MAX_SCRIPT_FILE_SIZE + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| LuaError::Load(format!("read {path:?}: {e}")))?;
-    if bytes.len() as u64 > MAX_SCRIPT_FILE_SIZE {
-        return Err(LuaError::Load(format!(
-            "read {path:?}: exceeds maximum script file size ({MAX_SCRIPT_FILE_SIZE} bytes)"
-        )));
-    }
-    String::from_utf8(bytes).map_err(|e| LuaError::Load(format!("read {path:?}: {e}")))
-}
 
 /// Build an mlua table from CartLineData.
 fn build_lines_table(lua: &mlua::Lua, lines: &[CartLineData]) -> Result<mlua::Table, LuaError> {
