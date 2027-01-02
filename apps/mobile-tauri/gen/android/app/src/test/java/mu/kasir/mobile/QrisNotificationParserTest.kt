@@ -2109,4 +2109,56 @@ class QrisNotificationParserTest {
         }
     }
 
+
+    @Test
+    fun scheduledSettlementNeverParsesAsPayment() {
+        // Merchant/bank apps also announce a settlement that is only
+        // scheduled: the money is promised for tomorrow (or a named
+        // date), not received yet, but the text carries the same
+        // qris/pembayaran/diterima keywords and round Rp figure as a
+        // settled payment, so it read as money arriving and could
+        // auto-confirm a pending sale before any money is received
+        // -- goods released against a promise that may still fail
+        // or be reversed before the scheduled credit. Refusing is
+        // fail-safe: a settled text that also mentions a schedule
+        // falls back to manual confirmation, while plain settled
+        // forms below still parse.
+        for ((pkg, text) in listOf(
+            "id.dana" to
+                "Pembayaran QRIS Rp 50.000 dijadwalkan masuk besok",
+            "id.dana" to
+                "Pembayaran QRIS Rp 50.000 akan diterima besok",
+            "com.bca" to
+                "Settlement pembayaran QRIS Rp 50.000 terjadwal " +
+                "pada 3 Januari",
+            "ovo.id" to
+                "QRIS payment Rp 50.000 will be settled tomorrow",
+            "ovo.id" to
+                "QRIS payment Rp 50.000 scheduled for settlement " +
+                "tomorrow",
+            "id.dana" to
+                "Dana pembayaran QRIS Rp 50.000 akan dicairkan besok"
+        )) {
+            assertNull(text, QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        for (text in listOf(
+            "Pembayaran QRIS Rp 50.000 berhasil diterima dari BUDI",
+            "Pembayaran QRIS Rp 50.000 diterima sesuai jadwal dari BUDI"
+        )) {
+            val settled = QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            )
+            assertNotNull(text, settled)
+            assertEquals(text, 50000L, settled!!.amountMinor)
+        }
+    }
+
 }

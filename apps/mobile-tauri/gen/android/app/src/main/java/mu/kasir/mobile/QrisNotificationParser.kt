@@ -424,6 +424,32 @@ object QrisNotificationParser {
             """|payment\s+request|request(?:ed|s)?\s+payment)\b"""
     )
 
+    // Scheduled-settlement phrasing ("dijadwalkan/terjadwal",
+    // "akan masuk/diterima/dikreditkan/dicairkan/diselesaikan",
+    // "scheduled for settlement", "will be settled/credited/
+    // received"): merchant and bank apps announce a QRIS
+    // settlement promised for a later date with the same
+    // qris/pembayaran/diterima keywords and round Rp figure as a
+    // settled payment, but no money has been received yet -- the
+    // scheduled credit may still fail or be reversed, so reading
+    // it as money arriving could auto-confirm a pending sale
+    // against a promise. Bare "jadwal" does not refuse, so a
+    // settled text mentioning a schedule ("diterima sesuai
+    // jadwal") still parses. A pattern, not REJECT_KEYWORDS
+    // entries, for the same parity reason as TOP_UP_REGEX;
+    // porting this pattern to the Rust twin is owed, as with
+    // the payment-request pattern above. Refusing is fail-safe
+    // -- a settled payment whose text also announces a scheduled
+    // settlement falls back to manual confirmation.
+    private val SCHEDULED_SETTLEMENT_REGEX = Regex(
+        """\b(?:dijadwalkan|terjadwal""" +
+            """|akan\s+(?:masuk|diterima|dikreditkan|dicairkan""" +
+            """|diselesaikan)""" +
+            """|scheduled\s+(?:for\s+)?(?:settlement|credit)""" +
+            """|settlement\s+scheduled""" +
+            """|will\s+be\s+(?:settled|credited|received))\b"""
+    )
+
     // Outgoing direction without an anda/kamu subject: the reject
     // phrases above are subject-anchored ("anda membayar", "kamu
     // kirim") so sender-subject incoming text still parses, but a
@@ -647,6 +673,11 @@ object QrisNotificationParser {
         if (hasRejectKeyword) return null
         if (refusalTexts.any { TOP_UP_REGEX.containsMatchIn(it) }) return null
         if (refusalTexts.any { PAYMENT_REQUEST_REGEX.containsMatchIn(it) }) {
+            return null
+        }
+        if (refusalTexts.any {
+                SCHEDULED_SETTLEMENT_REGEX.containsMatchIn(it)
+            }) {
             return null
         }
         if (refusalTexts.any { OUTGOING_DIRECTION_REGEX.containsMatchIn(it) }) {
