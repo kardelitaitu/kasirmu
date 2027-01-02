@@ -130,7 +130,9 @@ pub fn run() {
             std::process::exit(0);
         }
         platform_instance_guard::Acquisition::Failed(error) => {
-            tracing::error!(?error, "failed to acquire single-instance guard");
+            // The tracing subscriber is initialized below, so this early boot failure
+            // must go directly to stderr or the diagnostic is lost before exit.
+            eprintln!("failed to acquire single-instance guard: {error:?}");
             std::process::exit(1);
         }
     };
