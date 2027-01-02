@@ -626,6 +626,40 @@ async fn no_rows_leaves_the_registry_without_a_default_terminal() {
 }
 
 #[tokio::test]
+async fn reloading_terminal_rows_removes_terminals_no_longer_in_the_configuration() {
+    let registry = DriverRegistry::default();
+    register_card_terminals(
+        &registry,
+        &[
+            row("old", "wired", "serial", "COM3"),
+            row("kept", "wired", "serial", "COM4"),
+        ],
+    )
+    .await;
+
+    register_card_terminals(&registry, &[row("kept", "wired", "serial", "COM5")]).await;
+
+    assert!(
+        registry.terminal("old").await.is_none(),
+        "removed terminal row must not remain usable after config reload"
+    );
+    assert_eq!(
+        registry.terminal_ids().await.len(),
+        2,
+        "kept row plus default alias"
+    );
+    assert_eq!(
+        registry
+            .terminal(DEFAULT_TERMINAL_ID)
+            .await
+            .unwrap()
+            .device_info()
+            .serial,
+        "COM5"
+    );
+}
+
+#[tokio::test]
 async fn one_bad_row_does_not_stop_the_good_ones() {
     let registry = DriverRegistry::default();
     let rows = [

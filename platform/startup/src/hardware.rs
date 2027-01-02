@@ -305,10 +305,11 @@ fn normalized_terminal_address(connection: &kasirmu_hal::bootstrap::TerminalConn
 
 /// Register every card terminal the operator configured.
 ///
-/// Each row is registered under its own database id, and one row is
+/// Each active row is registered under its own database id, and one row is
 /// additionally bound to [`DEFAULT_TERMINAL_ID`] — the string the EDC
-/// commands look up. Without that alias the commands still resolve `None`,
-/// because a UUID row id is not the name `terminal("default")` asks for.
+/// commands look up. Bindings from a previous registration pass that are absent
+/// from the current rows are removed, including the default alias when no row
+/// can claim it.
 ///
 /// # Which row wins, and why that is no longer the caller's problem
 ///
@@ -334,6 +335,8 @@ pub async fn register_card_terminals(
     rows: &[EdcTerminalConfig],
 ) -> BootstrapReport {
     let mut report = BootstrapReport::default();
+    let mut current_ids = std::collections::HashSet::new();
+    let previous_ids = registry.terminal_ids().await;
     // Carries the identity alongside the connection so the alias registers
     // the same device, not rows[0] which may have been rejected.
     let mut default_terminal: Option<(kasirmu_hal::bootstrap::TerminalConnection, DeviceInfo)> =
@@ -353,6 +356,7 @@ pub async fn register_card_terminals(
             ));
             continue;
         };
+        current_ids.insert(row.id.clone());
         let vendor = row
             .vendor
             .as_deref()
@@ -391,6 +395,7 @@ pub async fn register_card_terminals(
     }
 
     if let Some((connection, info)) = default_terminal {
+        current_ids.insert(DEFAULT_TERMINAL_ID.to_string());
         let config = HardwareConfig {
             terminals: vec![TerminalConfig {
                 id: DEFAULT_TERMINAL_ID.to_string(),
@@ -403,6 +408,14 @@ pub async fn register_card_terminals(
             &mut report,
             kasirmu_hal::apply_config(registry, &config).await,
         );
+    }
+
+    // Reconcile this registrar's EDC namespace so removed or invalid rows
+    // cannot remain usable, and clear the default alias when no row claims it.
+    for id in registry.terminal_ids().await {
+        if previous_ids.contains(&id) && !current_ids.contains(&id) {
+            registry.unregister_terminal(&id).await;
+        }
     }
 
     report
