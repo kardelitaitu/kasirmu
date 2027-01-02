@@ -129,14 +129,25 @@ pub fn runtime_stock_target_instances(plan: &Value, source_instance_id: &str) ->
 ///
 /// # Errors
 ///
-/// Returns [`PosHelperError::Core`] when the settings read fails and
-/// [`PosHelperError::Internal`] when a stored plan does not parse — a
-/// corrupt plan is never silently the legacy no-routing path.
+/// Returns [`PosHelperError::Invalid`] when `store_id` or
+/// `source_instance_id` is blank or padded — either names nothing, so
+/// the lookup or the verbatim route match would miss and the empty
+/// target list would read as the legacy no-routing path, deducting
+/// stock locally instead of from the routed warehouse (the kitchen
+/// runtime-plan seat refuses the same garbled `store_id` for the
+/// same reason) — [`PosHelperError::Core`] when the settings read
+/// fails, and [`PosHelperError::Internal`] when a stored plan does
+/// not parse — a corrupt plan is never silently the legacy
+/// no-routing path either.
 pub fn resolve_runtime_stock_targets(
     conn: &rusqlite::Connection,
     store_id: &str,
     source_instance_id: &str,
 ) -> Result<Vec<String>, PosHelperError> {
+    foundation::identity::validate_identity("store_id", store_id)
+        .map_err(|e| PosHelperError::Invalid(e.message))?;
+    foundation::identity::validate_identity("source_instance_id", source_instance_id)
+        .map_err(|e| PosHelperError::Invalid(e.message))?;
     let key = format!("{TOPOLOGY_RUNTIME_SETTING_KEY}/{store_id}");
     let Some(json) = kasirmu_core::Settings::get(conn, &key)? else {
         return Ok(Vec::new());
