@@ -4,6 +4,7 @@ import { requiredLocalized } from "@/components";
 import { Button } from "@/components/Button";
 import type { Table } from "@/api/tables";
 import { SectionManagerItem } from "./SectionManagerItem";
+import { canRenameSectionInput } from "./sectionListOperations";
 
 interface SectionManagerProps {
   sections: string[];
@@ -81,7 +82,7 @@ export function SectionManager({
               variant="primary"
               type="submit"
               size="sm"
-              disabled={!newSectionInput.trim()}
+              disabled={!canRenameSectionInput(sections, newSectionInput)}
               data-testid="tables-add-section-btn"
             >
               <Localized id="tables-add-section-btn">
