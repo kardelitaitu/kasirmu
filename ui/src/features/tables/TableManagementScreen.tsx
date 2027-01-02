@@ -81,6 +81,7 @@ import { useTableConflict } from './useTableConflict';
 import { useTableDetailViewModel } from './useTableDetailViewModel';
 import { buildTableBillReceipt } from './tableBillReceipt';
 import { persistOptimisticTableEdit } from './persistOptimisticTableEdit';
+import { buildArrangeGeometryUpdate } from './tableArrangeOperations';
 import { mergePriceConflict, MERGE_PRICE_CONFLICT_IDS, readHeldCartPriceSettings } from './heldCartMergePricing';
 import { combinedIncludedTaxMinor, heldCartCurrency } from './tableReceiptAmounts';
 import { buildTableTransferHoldArgs } from './tableTransferPayload';
@@ -1181,7 +1182,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     const currentTable = tablesRef.current.find((item) => item.id === arrangeSelectedTableId);
     if (!currentTable) return;
     const { width: w, height: h } = tableSizeForShape(currentTable, newShape);
-    const updated: Table = { ...currentTable, shape: newShape, width: w, height: h };
+    const updated = buildArrangeGeometryUpdate(currentTable, { shape: newShape, width: w, height: h });
     const nextCollections = replaceTableInCollections(tables, tablePool, updated);
     setTables(nextCollections.tables);
     setTablePool(nextCollections.tablePool);
@@ -1206,7 +1207,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       deltaW,
       deltaH,
     );
-    const updated: Table = { ...currentTable, width: newW, height: newH };
+    const updated = buildArrangeGeometryUpdate(currentTable, { shape: currentTable.shape, width: newW, height: newH });
     const nextCollections = replaceTableInCollections(tables, tablePool, updated);
     setTables(nextCollections.tables);
     setTablePool(nextCollections.tablePool);
