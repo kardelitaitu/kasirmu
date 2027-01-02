@@ -13,10 +13,10 @@ check-then-prepare_cached API, so caching these INSERTs would route them through
 raw Connection::prepare_cached and skip the P3.2 check_statement ownership guard
 on the write path. Caching is deferred to a Namespace method that checks first.
 MSL-1 is CLOSED: get_sale fails closed on an unrecognised stored status via
-SaleStatus::from_stored_str(&status_str).ok_or_else(..) at repository.rs:83, verified
+SaleStatus::from_stored_str(&status_str).ok_or_else(..) at repository.rs:105, verified
 2026-10-04. The residual row.get(..).unwrap_or(..) calls on the money and
-discount columns (:96 subtotal_minor, :102 tax_total_minor, :122
-discount_percent, :133 tip_minor, :134 service_charge_minor) are legacy-row
+discount columns (:118 subtotal_minor, :124 tax_total_minor, :144
+discount_percent, :155 tip_minor, :156 service_charge_minor) are legacy-row
 column defaults for rows written before those columns existed, not the
 MSL-1 class: a status is a closed enum so an unknown value is corruption,
 whereas 0 is a real answer for a pre-column row.
