@@ -1302,3 +1302,205 @@ async fn compensate_workspace_identity_is_exact_under_loose_collation() {
         "case-variant journal identities must not delete or rewrite stored workspaces"
     );
 }
+
+#[tokio::test]
+async fn duplicate_workspace_rows_refuse_snapshot_and_compensation_without_mutating() {
+    // The revision doors refuse duplicate (branch, revision) rows
+    // instead of first-row-wins or mutating both twins. The workspace
+    // compensation doors are the same identity question with a
+    // destructive write behind it: two rows carrying one workspace id
+    // (possible only without the PRIMARY KEY, e.g. a rebuilt/restored
+    // table) must not let the snapshot read pick whichever twin it
+    // visits first, the snapshot restore rewrite BOTH twins to one
+    // snapshot, or the creation delete destroy both identical rows
+    // when only one can be the row this Apply created. Refuse whole,
+    // mutate nothing, and let compensation proceed once the identity
+    // is unambiguous again.
+    let dir = std::env::temp_dir().join(format!(
+        "kasirmu-topology-compensate-duplicate-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let manager = StoreDatabaseManager::new(dir.clone(), kasirmu_core::migrations::ALL);
+    {
+        let conn = manager.open_store("default").unwrap();
+        let db = conn.lock().unwrap();
+        kasirmu_core::migrations::seed_provisioned_baseline(&db);
+        db.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             CREATE TABLE workspace_instances_dup (
+                 id TEXT,
+                 type_key TEXT NOT NULL,
+                 location_id TEXT NOT NULL,
+                 name TEXT NOT NULL,
+                 description TEXT NOT NULL DEFAULT '',
+                 colour TEXT,
+                 purpose_key TEXT NOT NULL DEFAULT 'general',
+                 status TEXT NOT NULL DEFAULT 'active',
+                 bound_location_id TEXT,
+                 last_accessed_at TEXT,
+                 updated_at TEXT
+             );
+             DROP TABLE workspace_instances;
+             ALTER TABLE workspace_instances_dup RENAME TO workspace_instances;
+             INSERT INTO workspace_instances
+                 (id, type_key, location_id, name, description, colour, purpose_key, status)
+             VALUES
+                 ('ws-dup', 'store-pos', 'default', 'First Till', '', NULL, 'retail', 'archived'),
+                 ('ws-dup', 'store-pos', 'default', 'Second Till', '', NULL, 'general', 'active'),
+                 ('ws-created', 'store-pos', 'default', 'Created Till', '', NULL, 'general', 'active'),
+                 ('ws-created', 'store-pos', 'default', 'Created Till', '', NULL, 'general', 'active'),
+                 ('ws-single', 'store-pos', 'default', 'Single Till', '', NULL, 'general', 'active');",
+        )
+        .unwrap();
+    }
+    let updates = vec![UpdateInstanceRequest {
+        id: "ws-dup".into(),
+        name: "Renamed".into(),
+        purpose_key: None,
+    }];
+    assert!(
+        snapshot_workspace_rows(&manager, "default", &updates, &[])
+            .await
+            .is_err(),
+        "duplicate workspace rows must refuse the snapshot instead of first-row-wins"
+    );
+
+    let snapshots = vec![WorkspaceApplySnapshot {
+        id: "ws-dup".into(),
+        name: "Original Till".into(),
+        description: String::new(),
+        colour: None,
+        purpose_key: "general".into(),
+        status: "active".into(),
+    }];
+    // Each arm refuses on its own: a snapshot-only compensation must
+    // not rewrite both twins, and a creation-only compensation must
+    // not delete both identical rows (nor the unambiguous single
+    // row travelling with them).
+    assert!(
+        compensate_workspace_diff(&manager, "default", &[], &snapshots)
+            .await
+            .is_err(),
+        "duplicate snapshot identity must refuse instead of rewriting both twins"
+    );
+    let creations = vec![
+        CreateInstanceRequest {
+            id: "ws-created".into(),
+            type_key: "store-pos".into(),
+            store_id: "default".into(),
+            name: "Created Till".into(),
+            purpose_key: None,
+            description: None,
+            colour: None,
+        },
+        CreateInstanceRequest {
+            id: "ws-single".into(),
+            type_key: "store-pos".into(),
+            store_id: "default".into(),
+            name: "Single Till".into(),
+            purpose_key: None,
+            description: None,
+            colour: None,
+        },
+    ];
+    assert!(
+        compensate_workspace_diff(&manager, "default", &creations, &[])
+            .await
+            .is_err(),
+        "duplicate creation identity must refuse instead of deleting both twins"
+    );
+    assert!(
+        compensate_workspace_diff(&manager, "default", &creations, &snapshots)
+            .await
+            .is_err(),
+        "duplicate workspace rows must refuse compensation instead of mutating both twins"
+    );
+    let rows = |manager: &StoreDatabaseManager| {
+        let conn = manager.open_store("default").unwrap();
+        let db = conn.lock().unwrap();
+        let mut stmt = db
+            .prepare(
+                "SELECT id, name, purpose_key, status FROM workspace_instances \
+                 WHERE id LIKE 'ws-%' ORDER BY id, name",
+            )
+            .unwrap();
+        stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+    };
+    assert_eq!(
+        rows(&manager),
+        vec![
+            (
+                "ws-created".into(),
+                "Created Till".into(),
+                "general".into(),
+                "active".into()
+            ),
+            (
+                "ws-created".into(),
+                "Created Till".into(),
+                "general".into(),
+                "active".into()
+            ),
+            (
+                "ws-dup".into(),
+                "First Till".into(),
+                "retail".into(),
+                "archived".into()
+            ),
+            (
+                "ws-dup".into(),
+                "Second Till".into(),
+                "general".into(),
+                "active".into()
+            ),
+            (
+                "ws-single".into(),
+                "Single Till".into(),
+                "general".into(),
+                "active".into()
+            ),
+        ],
+        "a refused compensation must mutate nothing, not even the unambiguous rows"
+    );
+
+    // Once each identity is unambiguous again the same compensation
+    // proceeds: the refusal protects the twins, it does not wedge
+    // recovery for a repaired table.
+    {
+        let conn = manager.open_store("default").unwrap();
+        let db = conn.lock().unwrap();
+        db.execute_batch(
+            "DELETE FROM workspace_instances WHERE id = 'ws-dup' AND name = 'Second Till';
+             DELETE FROM workspace_instances WHERE rowid IN \
+                 (SELECT rowid FROM workspace_instances WHERE id = 'ws-created' LIMIT 1);",
+        )
+        .unwrap();
+    }
+    compensate_workspace_diff(&manager, "default", &creations, &snapshots)
+        .await
+        .unwrap();
+    let survivors = rows(&manager);
+    drop(manager);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        survivors,
+        vec![(
+            "ws-dup".into(),
+            "Original Till".into(),
+            "general".into(),
+            "active".into()
+        )],
+        "unambiguous compensation deletes the created rows and restores the snapshot"
+    );
+}

@@ -596,25 +596,81 @@ pub async fn snapshot_workspace_rows(
     ids.extend(archives.iter().map(String::as_str));
     let mut snapshots = Vec::with_capacity(ids.len());
     for id in ids {
-        let row = db
-            .query_row(
-                "SELECT id, name, description, colour, purpose_key, status FROM workspace_instances WHERE id = ?1 COLLATE BINARY",
-                rusqlite::params![id],
-                |row| {
-                    Ok(WorkspaceApplySnapshot {
-                        id: row.get(0)?,
-                        name: row.get(1)?,
-                        description: row.get(2)?,
-                        colour: row.get(3)?,
-                        purpose_key: row.get(4)?,
-                        status: row.get(5)?,
-                    })
-                },
+        // Duplicate-identity refusal, the workspace twin of the
+        // revision doors: two rows carrying one workspace id --
+        // possible only without the PRIMARY KEY -- must refuse
+        // instead of first-row-wins, or the snapshot captures
+        // whichever twin the scan visits first and compensation
+        // later rewrites BOTH rows to that one snapshot.
+        let mut stmt = db
+            .prepare(
+                "SELECT id, name, description, colour, purpose_key, status \
+                 FROM workspace_instances WHERE id = ?1 COLLATE BINARY LIMIT 2",
             )
             .map_err(|e| TopologyError::Internal(format!("snapshot workspace {id}: {e}")))?;
+        let mut rows = stmt
+            .query_map(rusqlite::params![id], |row| {
+                Ok(WorkspaceApplySnapshot {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    description: row.get(2)?,
+                    colour: row.get(3)?,
+                    purpose_key: row.get(4)?,
+                    status: row.get(5)?,
+                })
+            })
+            .map_err(|e| TopologyError::Internal(format!("snapshot workspace {id}: {e}")))?;
+        let row = rows
+            .next()
+            .transpose()
+            .map_err(|e| TopologyError::Internal(format!("snapshot workspace {id}: {e}")))?
+            .ok_or_else(|| {
+                TopologyError::Internal(format!("snapshot workspace {id}: no such workspace"))
+            })?;
+        if rows
+            .next()
+            .transpose()
+            .map_err(|e| TopologyError::Internal(format!("snapshot workspace {id}: {e}")))?
+            .is_some()
+        {
+            return Err(TopologyError::Internal(format!(
+                "workspace {id} matches more than one row; identity is ambiguous"
+            )));
+        }
         snapshots.push(row);
     }
     Ok(snapshots)
+}
+
+/// The full-payload match naming the row one Apply creation
+/// inserted (see `compensate_workspace_diff`): the duplicate
+/// pre-check counts rows matching it and the delete removes the
+/// row matching it, so the two must read the same predicate --
+/// a count judged by a looser match than the delete would refuse
+/// compensation the delete would have performed safely, and a
+/// tighter one would let the delete destroy both twins.
+const CREATION_MATCH_PREDICATE: &str = "id = ?1 COLLATE BINARY AND type_key = ?2 COLLATE BINARY \
+    AND location_id = ?3 COLLATE BINARY \
+    AND name = ?4 COLLATE BINARY AND description = ?5 COLLATE BINARY \
+    AND colour IS ?6 COLLATE BINARY \
+    AND purpose_key = ?7 COLLATE BINARY AND status = 'active' \
+    AND bound_location_id IS NULL";
+
+/// Bindings for [`CREATION_MATCH_PREDICATE`], in placeholder order:
+/// the Apply CRUD insert's normalisation (name trimmed, absent
+/// description stored empty, absent purpose stored 'general').
+fn creation_match_params(
+    creation: &CreateInstanceRequest,
+) -> (&str, &str, &str, &str, &str, Option<&str>, &str) {
+    (
+        &creation.id,
+        &creation.type_key,
+        &creation.store_id,
+        creation.name.trim(),
+        creation.description.as_deref().unwrap_or(""),
+        creation.colour.as_deref(),
+        creation.purpose_key.as_deref().unwrap_or("general"),
+    )
 }
 
 /// Compensate workspace mutations after a global diagram write fails.
@@ -637,6 +693,50 @@ pub async fn compensate_workspace_diff(
         .lock()
         .map_err(|e| TopologyError::Internal(format!("store db lock for rollback: {e}")))?;
     let tx = db.unchecked_transaction()?;
+    // Duplicate-identity refusal before any mutation, the workspace
+    // twin of the revision pin/retention doors: two rows carrying
+    // one workspace id -- possible only without the PRIMARY KEY --
+    // make every compensation write ambiguous. The snapshot restore
+    // below updates by id alone, so it would rewrite BOTH twins to
+    // one snapshot; the creation delete matches the full creation
+    // payload, so two identical rows would both be destroyed when
+    // only one can be the row this Apply created (the other is the
+    // pre-existing workspace the creation collided with). Refuse
+    // whole and mutate nothing: the recovery journal is retained,
+    // so compensation stays retryable once the duplicate is
+    // repaired. A creation whose payload matches at most one row
+    // still deletes that row even beside a non-matching twin --
+    // the payload, not the id alone, names the created row.
+    for snapshot in snapshots {
+        let matches: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM (SELECT 1 FROM workspace_instances \
+             WHERE id = ?1 COLLATE BINARY LIMIT 2)",
+            rusqlite::params![snapshot.id],
+            |row| row.get(0),
+        )?;
+        if matches > 1 {
+            return Err(TopologyError::Internal(format!(
+                "workspace {} matches more than one row; identity is ambiguous",
+                snapshot.id
+            )));
+        }
+    }
+    for creation in creations {
+        let matches: i64 = tx.query_row(
+            &format!(
+                "SELECT COUNT(*) FROM (SELECT 1 FROM workspace_instances \
+                 WHERE {CREATION_MATCH_PREDICATE} LIMIT 2)"
+            ),
+            creation_match_params(creation),
+            |row| row.get(0),
+        )?;
+        if matches > 1 {
+            return Err(TopologyError::Internal(format!(
+                "workspace {} matches more than one row; identity is ambiguous",
+                creation.id
+            )));
+        }
+    }
     for creation in creations {
         // Delete only a row that still matches what this creation would
         // have inserted (the Apply CRUD insert's normalisation: name
@@ -654,22 +754,8 @@ pub async fn compensate_workspace_diff(
         // journal-recorded creation receipt to close fully, and leaving
         // an orphan is the safe side of that trade.
         tx.execute(
-            "DELETE FROM workspace_instances
-             WHERE id = ?1 COLLATE BINARY AND type_key = ?2 COLLATE BINARY
-               AND location_id = ?3 COLLATE BINARY
-               AND name = ?4 COLLATE BINARY AND description = ?5 COLLATE BINARY
-               AND colour IS ?6 COLLATE BINARY
-               AND purpose_key = ?7 COLLATE BINARY AND status = 'active'
-               AND bound_location_id IS NULL",
-            rusqlite::params![
-                creation.id,
-                creation.type_key,
-                creation.store_id,
-                creation.name.trim(),
-                creation.description.as_deref().unwrap_or(""),
-                creation.colour.as_deref(),
-                creation.purpose_key.as_deref().unwrap_or("general"),
-            ],
+            &format!("DELETE FROM workspace_instances WHERE {CREATION_MATCH_PREDICATE}"),
+            creation_match_params(creation),
         )?;
     }
     for snapshot in snapshots {
