@@ -198,7 +198,12 @@ fn kds_status_event(
 /// untrimmed) -- because publishing such a frame
 /// reported success here while the ticket never landed there.
 /// Believable line stamps publish in the canonical spelling peer
-/// ingest stores, like the trimmed identities above.
+/// ingest stores, like the trimmed identities above. So does
+/// `occurred_at`, with the required-stamp outcome like the status
+/// frame: peer ingest refuses an unbelievable one whole (it
+/// becomes `received_at`, ordered as text), so blank, padded,
+/// garbled, pre-floor, or far-future publishes nothing and a
+/// believable one publishes canonical, not an offset spelling.
 fn kds_placed_event(
     order: &KdsOrder,
     stations: Option<Vec<String>>,
@@ -219,6 +224,7 @@ fn kds_placed_event(
     let kds_order_id = carried_identity(&order.id)?;
     let sale_id = carried_identity(&order.sale_id)?;
     let store_id = carried_optional_identity(&order.store_id)?;
+    let occurred_at = foundation::timestamp::bounded_stamp(&occurred_at).ok()?;
     let stations = carried_stations(stations)?;
     let mut line_ids = HashSet::with_capacity(items.len());
     let mut line_positions = HashSet::with_capacity(items.len());
