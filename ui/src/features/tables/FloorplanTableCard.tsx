@@ -14,6 +14,7 @@ import { getTableBillTiming } from './tableBillTiming';
 import { getReservationDetails } from './tableReservationDetails';
 import { getJoinedTableLabel } from './tableJoinedLabel';
 import { getTableStatusLabel } from './resolveTableStatusLabel';
+import { hasVisibleTableCapacity } from './tableCapacity';
 
 interface FloorplanTableCardProps {
   table: Table;
@@ -43,7 +44,7 @@ export function FloorplanTableCard({ table, bill, arrangeMode, arrangeSelected, 
   const height = Math.max(table.height ?? 8, 2);
   const className = 'tables-table tables-table--' + table.status + ' tables-table--' + shape + (bill ? ' tables-table--has-bill' : '') + (isSlaCritical ? ' tables-table--sla-critical' : isSlaWarn ? ' tables-table--sla-warn' : '') + (arrangeMode ? ' tables-table--arranging' : '') + (dragging ? ' tables-table--dragging' : '') + (arrangeSelected ? ' tables-table--selected-arrange' : '');
   const label = getTableStatusLabel(l10n, table.status);
-  const ariaLabel = l10n.getString('tables-table-label', { name: table.name, status: label }) + (table.capacity > 0 ? ', ' + table.capacity + ' seats' : '');
+  const ariaLabel = l10n.getString('tables-table-label', { name: table.name, status: label }) + (hasVisibleTableCapacity(table.capacity) ? ', ' + table.capacity + ' seats' : '');
 
   return <div role="listitem"><Button variant="ghost" size="sm" className={className} onClick={arrangeMode ? onSelectArrange : onOpen} onContextMenu={onContextMenu} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp} disabled={!arrangeMode && pending} style={{ left: table.pos_x + '%', top: table.pos_y + '%', width: width + '%', height: height + '%' }} aria-label={ariaLabel}>
     <TableCapacityBadge capacity={table.capacity} />
