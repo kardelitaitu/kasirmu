@@ -158,6 +158,14 @@ impl<'a> LoyaltyRepository<'a> {
     /// by bypassing that foreign key (hard delete, FK-off
     /// restore), and the core credit/spend doors already refuse
     /// a missing customer rather than act on the balance.
+    /// Spendable points above `lifetime_points` refuse likewise:
+    /// every writer keeps `points <= lifetime_points` (earn credits
+    /// both equally, redeem debits only points behind a balance
+    /// guard, refund reversal debits both, erasure zeroes points),
+    /// so an excess over everything ever earned is un-earned value
+    /// that arrived by bypassing those writers. The gift-card door
+    /// has no twin refusal: top-ups legitimately lift
+    /// `current_balance_minor` above the issued amount.
     pub fn get_account_by_customer(
         &self,
         customer_id: &str,
@@ -218,6 +226,16 @@ impl<'a> LoyaltyRepository<'a> {
             return Err(LoyaltyError::validation(
                 "id",
                 "account id matches more than one row; handle is ambiguous",
+            ));
+        }
+        // The spendable balance cannot exceed what was ever earned:
+        // writers maintain points <= lifetime_points, so an excess
+        // (judged on the clamped projection, so a negative stored
+        // lifetime counts as zero earned) is un-earned value.
+        if account.points > account.lifetime_points {
+            return Err(LoyaltyError::validation(
+                "points",
+                "points exceed lifetime points earned; balance is unearned",
             ));
         }
         // Erasure forfeits the balance: spendable points beside an

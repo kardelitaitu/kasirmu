@@ -518,11 +518,24 @@ fn account_balance_projection_conserves_and_never_goes_negative_over_full_range(
     }
     let repo = LoyaltyRepository::new(&conn);
     for (i, value) in values.iter().enumerate() {
+        let lifetime = value.checked_neg().unwrap_or(*value);
+        // Opposite signs put half the rows over the earned ceiling:
+        // clamped points above clamped lifetime refuse as unearned,
+        // the rest conserve each column's clamped projection.
+        if (*value).max(0) > lifetime.max(0) {
+            let err = repo
+                .get_account_by_customer(&format!("cust-range-{i}"))
+                .unwrap_err();
+            assert!(
+                matches!(err, LoyaltyError::Validation { field, .. } if field == "points"),
+                "unearned points for stored {value}/{lifetime} must refuse, got {err:?}"
+            );
+            continue;
+        }
         let acct = repo
             .get_account_by_customer(&format!("cust-range-{i}"))
             .unwrap()
             .unwrap_or_else(|| panic!("seeded customer cust-range-{i} must resolve"));
-        let lifetime = value.checked_neg().unwrap_or(*value);
         assert_eq!(acct.points, (*value).max(0), "points for stored {value}");
         assert_eq!(
             acct.lifetime_points,
@@ -2729,4 +2742,71 @@ fn spendable_points_without_a_holder_row_refuse_as_orphaned() {
 
     let held = repo.get_account_by_customer("cust-held").unwrap().unwrap();
     assert_eq!(held.points, 500);
+}
+
+// -- Bug: spendable points above lifetime-earned projected as live ----
+//
+// Every writer maintains points <= lifetime_points: earn credits both
+// columns by the same amount, redeem debits only points behind a
+// points >= amount guard, refund reversal debits both floored at
+// zero, and erasure zeroes points. A row whose spendable balance
+// exceeds everything the holder ever earned therefore arrived by
+// bypassing those writers (direct write, FK-off restore, partial
+// sync), and the excess is un-earned value this door must not
+// project as spendable -- the same corrupt-balance refusal as the
+// erased/orphaned holder above. The comparison runs on the clamped
+// projection, so a negative stored lifetime (clamped to zero) beside
+// positive points refuses too, while a zero balance still projects
+// its lifetime accounting and equality -- earned, never redeemed --
+// is the legitimate boundary.
+#[test]
+fn spendable_points_above_lifetime_earned_refuse_as_unearned() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-over", "Over");
+    seed_loyalty_account(&conn, "acct-over", "cust-over", 500, 200);
+    seed_customer(&conn, "cust-over-neg", "Over Negative");
+    seed_loyalty_account(&conn, "acct-over-neg", "cust-over-neg", 1, -5);
+    seed_customer(&conn, "cust-equal", "Equal");
+    seed_loyalty_account(&conn, "acct-equal", "cust-equal", 500, 500);
+    seed_customer(&conn, "cust-under", "Under");
+    seed_loyalty_account(&conn, "acct-under", "cust-under", 200, 500);
+    seed_customer(&conn, "cust-zero-over", "Zero Over");
+    seed_loyalty_account(&conn, "acct-zero-over", "cust-zero-over", 0, -5);
+    let repo = LoyaltyRepository::new(&conn);
+
+    for customer_id in ["cust-over", "cust-over-neg"] {
+        let err = repo.get_account_by_customer(customer_id).unwrap_err();
+        assert!(
+            matches!(err, LoyaltyError::Validation { field, .. } if field == "points"),
+            "unearned spendable points for {customer_id} must refuse, got {err:?}"
+        );
+        // Replay refuses identically and the stored row is untouched:
+        // the refusal is a projection verdict, not a repair.
+        let err = repo.get_account_by_customer(customer_id).unwrap_err();
+        assert!(
+            matches!(err, LoyaltyError::Validation { field, .. } if field == "points"),
+            "replayed lookup for {customer_id} must refuse again, got {err:?}"
+        );
+    }
+    let stored: (i64, i64) = conn
+        .query_row(
+            "SELECT points, lifetime_points FROM loyalty_accounts WHERE id = 'acct-over'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(stored, (500, 200), "refusal must not rewrite the row");
+
+    let equal = repo.get_account_by_customer("cust-equal").unwrap().unwrap();
+    assert_eq!(equal.points, 500);
+    assert_eq!(equal.lifetime_points, 500);
+    let under = repo.get_account_by_customer("cust-under").unwrap().unwrap();
+    assert_eq!(under.points, 200);
+    assert_eq!(under.lifetime_points, 500);
+    let zeroed = repo
+        .get_account_by_customer("cust-zero-over")
+        .unwrap()
+        .unwrap();
+    assert_eq!(zeroed.points, 0);
+    assert_eq!(zeroed.lifetime_points, 0);
 }
