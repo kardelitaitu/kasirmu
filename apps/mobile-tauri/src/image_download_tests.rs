@@ -94,6 +94,24 @@ fn lru_restore_failed_evictions_preserves_order_and_bytes() {
     );
 }
 
+/// A failed eviction restored after the same hash was touched must not
+/// double-count the old size or demote the newer cache entry.
+#[test]
+fn lru_restore_skips_a_hash_tracked_again_while_delete_was_pending() {
+    let mut lru = LruTracker::new(100);
+    lru.touch("aaaaaaaaaaaaaaaa", 30);
+    lru.touch("bbbbbbbbbbbbbbbb", 40);
+
+    lru.restore_failed_evictions(vec![("aaaaaaaaaaaaaaaa".to_owned(), 90)]);
+
+    assert_eq!(lru.len(), 2, "the existing hash must not be duplicated");
+    assert_eq!(lru.total_bytes(), 70, "the fresh tracked size wins");
+    assert!(
+        lru.evict().is_empty(),
+        "a duplicate must not inflate the budget"
+    );
+}
+
 #[test]
 fn lru_default_budget_is_256mb() {
     let lru = LruTracker::with_default_budget();
