@@ -19,7 +19,7 @@ import { aggregateTables } from './tableAggregation';
 import { tablesForSection } from './tableVisibility';
 import { activeTables } from './tablePoolSelection';
 import { findTableById } from './tableLookup';
-import { findTableBill, findTableReservation } from './tableBillLookup';
+import { findTableBill, findTableReservation, tableBillLabel } from './tableBillLookup';
 import {
   appendTable,
   removeTableById,
@@ -78,7 +78,7 @@ import {
   type Table,
 } from '@/api/tables';
 import { useTabLeases } from '@/features/sales/hooks/useTabLeases';
-import { bareTableNumber, heldCartLabel } from '@/features/sales/utils/tableLabel';
+import { bareTableNumber } from '@/features/sales/utils/tableLabel';
 import { buildPreCheckoutBillReceipt } from '@/features/sales/payment/completedSale';
 import { mergePriceConflict, MERGE_PRICE_CONFLICT_IDS, readHeldCartPriceSettings } from './heldCartMergePricing';
 import { cartChargeAmounts, discountedTotal } from '@/features/sales/cartTotals';
@@ -648,7 +648,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         return;
       }
       parsed.tableNumber = destTable.name;
-      const newLabel = heldCartLabel(destTable.name, parsed.customerName) ?? `Table ${destTable.name}`;
+      const newLabel = tableBillLabel(destTable.name, parsed.customerName);
 
       // CREATE FIRST, DELETE SECOND — the order is the whole fix.
       //
@@ -835,7 +835,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       const mergedCustomer = baseCustomer.includes(joinedTag) ? baseCustomer : `${baseCustomer} ${joinedTag}`.trim();
       destParsed.customerName = mergedCustomer;
 
-      const newLabel = heldCartLabel(destTable.name, originalCustomer) ?? `Table ${destTable.name}`;
+      const newLabel = tableBillLabel(destTable.name, originalCustomer);
       const deductionLocationId = destFull.deduction_location_id || srcFull.deduction_location_id;
       // Trimmed like mergePriceConflict reads them: a whitespace-only code
       // is blank (store currency), not a code to stamp on the combined tab.
@@ -1084,7 +1084,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           // Round 292 fixed the other two handlers and left this one; it was found by
           // reading every held-cart write in the file rather than trusting that list.
           await holdCartScoped(sessionToken, {
-            label: heldCartLabel(table.name, customerName) ?? `Table ${table.name}`,
+            label: tableBillLabel(table.name, customerName),
             cart_data: JSON.stringify(seatedPayload),
             item_count: resFull?.item_count ?? resLines.length,
             total_minor: resFull?.total_minor ?? 0,
@@ -1450,7 +1450,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       try {
         const customerName = `Walk-in [${partySize}p]`;
         await holdCartScoped(sessionToken, {
-          label: heldCartLabel(table.name, customerName) ?? `Table ${table.name}`,
+          label: tableBillLabel(table.name, customerName),
           cart_data: JSON.stringify({ lines: [], customerName, tableNumber: table.name, partySize }),
           item_count: 0,
           total_minor: 0,
