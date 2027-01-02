@@ -261,6 +261,22 @@ fn read_request(request_path: &Path) -> Result<(PathBuf, RestoreRequest), String
 
 /// Verify the candidate is the exact database the request pinned.
 fn verify_candidate_pin(candidate: &Path, request: &RestoreRequest) -> Result<(), String> {
+    // Regular file first, before anything opens the candidate: the
+    // hash below opens the path, and validation's own regular-file
+    // check runs only after this pin check. A request naming a FIFO
+    // blocks that open until a writer appears, and a device such as
+    // /dev/zero never reaches EOF -- either wedges the boot forever
+    // instead of refusing. Metadata follows symlinks, so a link to a
+    // regular backup still passes; a missing candidate keeps the
+    // hash path's error below.
+    if let Ok(meta) = std::fs::metadata(candidate) {
+        if !meta.is_file() {
+            return Err(format!(
+                "candidate {} is not a regular file; refusing to open it",
+                candidate.display()
+            ));
+        }
+    }
     // The pin hashes only the main file, but validation, the name check
     // below and the staged copy all read through a `-wal` sidecar, so a
     // wal added or changed after prepare would promote a database nobody

@@ -880,3 +880,68 @@ fn an_unarchivable_request_refuses_before_the_swap_and_stays_retryable() {
     assert_eq!(store_name(&db).as_deref(), Some("Backup Store"));
     assert_eq!(consume_pending_restore(&db), Outcome::NothingPending);
 }
+
+/// The pin check hashes the candidate before `validate_candidate` ever
+/// sees it, and hashing opens the path: a request naming a FIFO (or a
+/// device such as `/dev/zero`) would block that open/read forever and
+/// wedge the boot, breaking this module's invariant that a failed
+/// recovery never becomes a failure to start. A candidate that is not
+/// a regular file must refuse before anything opens it. The call runs
+/// on a thread with a deadline so a regression fails this test
+/// instead of hanging the suite on the FIFO open.
+#[cfg(unix)]
+#[test]
+fn refuses_a_candidate_that_is_not_a_regular_file() {
+    let dir = scratch("fifo_candidate");
+    let db = dir.path().join("kasir.db");
+    migrated_db(&db, "Live Store");
+    let fifo = dir.path().join("candidate.db");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("run mkfifo");
+    assert!(status.success(), "fixture must create a FIFO candidate");
+    // A symlink to the FIFO is the same wedge through one more hop:
+    // metadata must be followed, not the link itself judged.
+    let candidate = dir.path().join("candidate-link.db");
+    std::os::unix::fs::symlink(&fifo, &candidate).expect("symlink to FIFO candidate");
+    // Hand-written request: the usual helper hashes the candidate,
+    // which is exactly the open that must never happen here.
+    let request = serde_json::json!({
+        "candidate_path": candidate.display().to_string(),
+        "confirmed_store_name": "",
+        "candidate_sha256": "0".repeat(64),
+    });
+    std::fs::write(
+        request_path_for(&db),
+        serde_json::to_vec_pretty(&request).expect("encode request"),
+    )
+    .expect("write request");
+    let live_before = std::fs::read(&db).expect("read live database");
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let boot_db = db.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(consume_pending_restore(&boot_db));
+    });
+    let outcome = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("a non-regular candidate must refuse promptly, not wedge the boot");
+
+    match outcome {
+        Outcome::Refused { reason } => assert!(
+            reason.contains("not a regular file"),
+            "refusal must name the non-regular candidate, got: {reason}"
+        ),
+        other => panic!("expected Refused for a FIFO candidate, got {other:?}"),
+    }
+    assert_eq!(
+        std::fs::read(&db).expect("read live database"),
+        live_before,
+        "the live database must be byte-identical after the refusal"
+    );
+    assert!(
+        request_path_for(&db).is_file(),
+        "the refused request stays in place for the operator"
+    );
+}
