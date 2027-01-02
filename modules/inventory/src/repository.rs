@@ -61,7 +61,13 @@ impl<'a> InventoryRepository<'a> {
     /// or a blank/padded/control-bearing `category_id` /
     /// `default_supplier_id` reference)
     /// likewise refuses rather than reading back as a sellable
-    /// product.
+    /// product. The id comparison pins `COLLATE BINARY`
+    /// explicitly, the twin of the CRM customer lookup: the match
+    /// must not loosen to whatever collation a rebuilt/restored
+    /// table declares, or a case-variant spelling (`COLLATE
+    /// NOCASE`) or a stored padded id (`COLLATE RTRIM`) would
+    /// resolve the row — price included — that the exact spelling
+    /// alone may name.
     pub fn get_product(&self, id: &str) -> Result<Option<Product>, InventoryError> {
         if id.trim().is_empty() || id.trim() != id || id.chars().any(char::is_control) {
             return Err(InventoryError::validation(
@@ -71,7 +77,7 @@ impl<'a> InventoryRepository<'a> {
         }
         let rows = self.ns.own().query_try(
             "SELECT id, sku, name, price_minor, currency, category_id, barcode, created_at, updated_at, price_updated_at, track_serial, product_type, version, cost_minor, brand, rack_location, notes, unit, is_active, default_supplier_id, popularity_score, image_hash
-             FROM products WHERE id = ?1 LIMIT 2",
+             FROM products WHERE id = ?1 COLLATE BINARY LIMIT 2",
             rusqlite::params![id],
             Self::map_product_row,
         )?;
