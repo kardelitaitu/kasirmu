@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { requiredLocalized } from '@/components';
 import { Button } from '@/components/Button';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { SectionTabs } from './SectionTabs';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useOptionalSettings } from '@/contexts/SettingsContext';
@@ -2225,58 +2226,16 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           </Button>
         </div>
       </div>
-      <div className="tables-sections">
-        <Button
-          variant="ghost"
-          size="sm"
-          className={`tables-section-btn ${section === null ? 'active' : ''}`}
-          onClick={() => setSection(null)}
-        >
-          <span className="tables-section-label">
-            <Localized id="tables-all">All</Localized>
-          </span>
-          {allTotal > 0 && (
-            <span
-              className={`tables-section-badge${allOccupied > 0 ? ' tables-section-badge--occupied' : ''}`}
-              data-testid="tables-section-badge-all"
-            >
-              {allOccupied > 0 ? `${allOccupied}/${allTotal}` : allTotal}
-            </span>
-          )}
-        </Button>
-        {sections.map((s) => {
-          const counts = getSectionCounts(s);
-          return (
-            <Button
-              variant="ghost"
-              size="sm"
-              key={s}
-              className={`tables-section-btn ${section === s ? 'active' : ''}`}
-              onClick={() => setSection(s)}
-            >
-              <span className="tables-section-label">{s}</span>
-              {counts.total > 0 && (
-                <span
-                  className={`tables-section-badge${counts.occupied > 0 ? ' tables-section-badge--occupied' : ''}`}
-                  data-testid={`tables-section-badge-${s}`}
-                >
-                  {counts.occupied > 0 ? `${counts.occupied}/${counts.total}` : counts.total}
-                </span>
-              )}
-            </Button>
-          );
-        })}
-        <Button
-          variant="ghost"
-          size="sm"
-          className="tables-manage-sections-btn"
-          data-testid="tables-manage-sections-btn"
-          onClick={() => setShowManageSections(true)}
-          title={l10n.getString('tables-manage-sections')}
-        >
-          <span>⚙️ <Localized id="tables-manage-sections"><span>Manage Sections</span></Localized></span>
-        </Button>
-      </div>
+      <SectionTabs
+        sections={sections}
+        selectedSection={section}
+        allTotal={allTotal}
+        allOccupied={allOccupied}
+        getSectionCounts={getSectionCounts}
+        onSelectSection={setSection}
+        onManageSections={() => setShowManageSections(true)}
+        manageSectionsLabel={l10n.getString('tables-manage-sections')}
+      />
 
       {showLegend && (
         <div className="tables-legend" aria-hidden="true" data-testid="tables-legend-bar">
