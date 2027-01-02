@@ -7,6 +7,7 @@ import { TableStatusLegend } from './TableStatusLegend';
 import { FloorplanState } from './FloorplanState';
 import { TableScreenHeader } from './TableScreenHeader';
 import { SectionManager } from './SectionManager';
+import { TableEditorModal } from './TableEditorModal';
 import { useSectionListState } from './useSectionListState';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -2614,140 +2615,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       )}
 
       {tableModal && (
-        <div
-          className="tables-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="tables-modal-title"
-        >
-          <div className="tables-modal-dialog">
-            <div className="tables-modal-header">
-              <h2 id="tables-modal-title">
-                <Localized id={tableModal.id ? 'tables-edit-table' : 'tables-add-table'}>
-                  <span>{tableModal.id ? 'Edit Table' : 'Add Table'}</span>
-                </Localized>
-              </h2>
-              <button
-                type="button"
-                className="tables-modal-close-btn"
-                onClick={() => setTableModal(null)}
-                aria-label={requiredLocalized(l10n, 'close')}
-              >
-                ✕
-              </button>
-            </div>
-            <form onSubmit={handleSaveTableModal} className="tables-modal-form">
-              <div className="tables-modal-field">
-                <label htmlFor="table-modal-name">
-                  {l10n.getString('tables-name-label')}
-                  <input
-                    id="table-modal-name"
-                    type="text"
-                    required
-                    value={tableModal.name}
-                    onChange={(e) => setTableModal({ ...tableModal, name: e.target.value })}
-                    placeholder={l10n.getString('tables-name-placeholder')}
-                  />
-                </label>
-              </div>
-
-              <div className="tables-modal-field">
-                <label htmlFor="table-modal-section">
-                  {l10n.getString('tables-section-input-label')}
-                  <input
-                    id="table-modal-section"
-                    type="text"
-                    value={tableModal.section}
-                    onChange={(e) => setTableModal({ ...tableModal, section: e.target.value })}
-                    placeholder={l10n.getString('tables-section-placeholder')}
-                  />
-                </label>
-                {sections.length > 0 && (
-                  <div className="tables-modal-section-chips">
-                    {sections.map((s) => (
-                      <button
-                        key={s}
-                        type="button"
-                        className={`tables-modal-chip ${tableModal.section === s ? 'active' : ''}`}
-                        onClick={() => setTableModal({ ...tableModal, section: s })}
-                      >
-                        {s}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="tables-modal-row">
-                <div className="tables-modal-field" style={{ flex: 1 }}>
-                  <label htmlFor="table-modal-capacity">
-                    {l10n.getString('tables-capacity-input-label')}
-                    <input
-                      id="table-modal-capacity"
-                      type="number"
-                      min="1"
-                      max="50"
-                      value={tableModal.capacity}
-                      onChange={(e) => setTableModal({ ...tableModal, capacity: Math.max(1, parseInt(e.target.value, 10) || 1) })}
-                    />
-                  </label>
-                </div>
-
-                <div className="tables-modal-field" style={{ flex: 1 }}>
-                  <label htmlFor="table-modal-shape">
-                    {l10n.getString('tables-shape-label')}
-                    <select
-                      id="table-modal-shape"
-                      value={tableModal.shape}
-                      onChange={(e) => setTableModal({ ...tableModal, shape: e.target.value })}
-                    >
-                      <option value="circle">{l10n.getString('tables-shape-circle')}</option>
-                      <option value="square">{l10n.getString('tables-shape-square')}</option>
-                      <option value="rectangle">{l10n.getString('tables-shape-rectangle')}</option>
-                      <option value="booth">{l10n.getString('tables-shape-booth')}</option>
-                    </select>
-                  </label>
-                </div>
-              </div>
-
-              {tableModalError && (
-                <div className="tables-action-error" role="alert">
-                  <span className="tables-action-error-detail">{tableModalError}</span>
-                </div>
-              )}
-
-              <div className="tables-modal-footer">
-                <Button
-                  variant="primary"
-                  type="submit"
-                  state={tableModalSaving ? 'processing' : 'ready'}
-                  // ⚠️ The name is part of the gate because `handleSaveTableModal` RETURNS
-                  // SILENTLY on a blank one (`if (!tableModal || !tableModal.name.trim()) return;`).
-                  // Measured 2026-10-14 before this fix: + Add Table opens the modal
-                  // with `name: ''`, the Save Table button rendered ENABLED, and
-                  // clicking it produced no request, no error and no state change — the operator
-                  // taps Save and the till does nothing without saying why. The same shape as
-                  // `RestaurantMenuEditorScreen`'s item form, found in round 163.
-                  //
-                  // Note the contrast with the token guard above, which
-                  // REPORTS rather than returning silently — consistent with that intent, the
-                  // blank-name path is closed by disabling the control rather than by adding a
-                  // second toast, since the field is empty and the reason is self-evident.
-                  disabled={!tableModal.name.trim()}
-                >
-                  <Localized id="tables-save-table"><span>Save Table</span></Localized>
-                </Button>
-                <Button
-                  variant="ghost"
-                  type="button"
-                  onClick={() => setTableModal(null)}
-                >
-                  <Localized id="cancel"><span>Cancel</span></Localized>
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
+        <TableEditorModal tableModal={tableModal} sections={sections} tableModalSaving={tableModalSaving} tableModalError={tableModalError} l10n={l10n} onClose={() => setTableModal(null)} onSubmit={handleSaveTableModal} onChange={setTableModal} />
       )}
 
       {moveTableModal && (
