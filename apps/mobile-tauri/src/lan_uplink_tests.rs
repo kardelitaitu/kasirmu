@@ -772,3 +772,53 @@ fn ready_frame_unbelievable_display_and_stamp_publish_as_absent() {
     assert_eq!(v["ready_at"], "2026-12-30T05:05:00.000Z");
     assert_eq!(v["display_number"], 42);
 }
+
+/// The whole row rides the status frame, and its geometry is the one
+/// carried field that can break the frame itself: JSON has no
+/// non-finite number, so `serde_json` spells a NaN or infinite
+/// `pos_x`/`pos_y`/`width`/`height` as `null`, and every peer's
+/// `Table` deserialisation then refuses the frame whole -- the
+/// transition never lands while the local door answered Ok. Core's
+/// create/update/discovery doors refuse non-finite geometry
+/// (TBL-08), but the status/assign/release doors carry a legacy
+/// row's geometry through unjudged, so the producer withholds the
+/// frame like the inconsistent pair above rather than inventing
+/// geometry no edit committed. Finite geometry outside the
+/// discovery bounds still publishes verbatim, as do a blank name
+/// and a negative capacity: the status receivers judge only the
+/// stamp and the (status, sale link) pair and core writes only
+/// those fields, so those shapes are discovery's judgement, not
+/// this frame's -- withholding them would lose a transition every
+/// peer would have applied.
+#[test]
+fn table_status_with_non_finite_geometry_publishes_nothing() {
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for field in 0..4 {
+            let mut t = table();
+            match field {
+                0 => t.pos_x = bad,
+                1 => t.pos_y = bad,
+                2 => t.width = bad,
+                _ => t.height = bad,
+            }
+            assert!(
+                table_status_uplink(&t, "2026-12-30T05:05:01Z".to_string()).is_none(),
+                "geometry field {field} = {bad} must publish nothing"
+            );
+        }
+    }
+    let mut t = table();
+    t.pos_x = 150.0;
+    t.pos_y = -5.0;
+    t.width = 1.0;
+    t.height = 0.0;
+    t.capacity = -1;
+    t.name = String::new();
+    let json = table_status_uplink(&t, "2026-12-30T05:05:01Z".to_string())
+        .expect("finite out-of-bounds geometry still publishes");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["table"]["pos_x"], 150.0);
+    assert_eq!(v["table"]["width"], 1.0);
+    assert_eq!(v["table"]["capacity"], -1);
+    assert_eq!(v["table"]["status"], "occupied");
+}
