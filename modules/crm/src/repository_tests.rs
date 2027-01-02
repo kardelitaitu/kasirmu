@@ -2383,3 +2383,145 @@ fn get_customer_refuses_live_row_behind_two_erased_twins() {
     let single = repo.get_customer("cust-single-live").unwrap().unwrap();
     assert_eq!(single.loyalty_points, 700);
 }
+
+/// A stored id carrying the same spelling in a non-text SQLite type
+/// is the same identity wearing a type variant: a BLOB id sits in
+/// the production TEXT primary key untouched by affinity (affinity
+/// never converts a BLOB), and an INTEGER id survives in a rebuilt
+/// table whose id column lost its type name. Neither compares equal
+/// to the text spelling, so the exact-match doors read the row as
+/// absent and the create door plants a second balance-bearing row
+/// under one rendered id — or reuses an erased id whose tombstone
+/// wears the variant. The numeric-affinity pin refuses the variant
+/// affinity happens to match; a variant affinity cannot match must
+/// not be looser. A live variant refuses the read by field name
+/// and meets the storage conflict on create, an erased variant
+/// retires the id on both doors, and an unrelated variant row
+/// blocks nothing.
+#[test]
+fn type_variant_customer_id_never_resolves_or_plants_a_balance() {
+    let conn = fresh();
+    conn.execute_batch(
+        "INSERT INTO customers
+             (id, name, loyalty_points, total_spent_minor, currency,
+              notes, created_at, updated_at, erased_at)
+         VALUES
+             (CAST('cust-blob-live' AS BLOB), 'Blob', 900, 12345, 'IDR',
+              '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL),
+             (CAST('cust-blob-erased' AS BLOB), 'Erased customer', 0, 12345,
+              'IDR', '', '2025-01-01T00:00:00.000Z',
+              '2025-01-01T00:00:00.000Z', '2025-06-01T00:00:00.000Z'),
+             (CAST('cust-blob-other' AS BLOB), 'Other', 700, 54321, 'IDR',
+              '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL);",
+    )
+    .unwrap();
+    let repo = CrmRepository::new(&conn);
+
+    let err = repo.get_customer("cust-blob-live").unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "id"),
+        "a live blob-id row must refuse on id, never read absent, got {err:?}"
+    );
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo
+        .create_customer_tx(&tx, &make_customer("cust-blob-live", "Variant"))
+        .unwrap_err();
+    assert!(
+        matches!(&err, CrmError::Namespace(inner) if format!("{inner:?}").contains("UNIQUE")),
+        "creating over a live blob-id twin meets the storage conflict, got {err:?}"
+    );
+    drop(tx);
+
+    assert!(
+        repo.get_customer("cust-blob-erased").unwrap().is_none(),
+        "an erased blob-id row alone still reads absent"
+    );
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo
+        .create_customer_tx(&tx, &make_customer("cust-blob-erased", "Reuse"))
+        .unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "id"),
+        "an erased blob-id tombstone retires the id, got {err:?}"
+    );
+    drop(tx);
+
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &make_customer("cust-fresh", "Dewi"))
+        .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        repo.get_customer("cust-fresh").unwrap().unwrap().name,
+        "Dewi"
+    );
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM customers", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 4, "no variant spelling may plant a duplicate row");
+
+    // The integer twin in a rebuilt table whose id column lost its
+    // type name (no affinity to rescue the match), beside an exact
+    // live row and an exact erased row wearing blob twins.
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE customers;
+         CREATE TABLE customers (
+             id, name TEXT NOT NULL,
+             email TEXT, phone TEXT,
+             loyalty_points INTEGER NOT NULL DEFAULT 0,
+             total_spent_minor INTEGER NOT NULL DEFAULT 0,
+             currency TEXT NOT NULL DEFAULT 'USD',
+             notes TEXT NOT NULL DEFAULT '',
+             created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+             erased_at TEXT
+         );
+         INSERT INTO customers
+             (id, name, loyalty_points, total_spent_minor, currency,
+              created_at, updated_at, erased_at)
+         VALUES
+             (1234, 'Numeric', 900, 12345, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL),
+             ('cust-exact-live', 'Sari', 700, 54321, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL),
+             (CAST('cust-exact-live' AS BLOB), 'Erased customer', 0, 0, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z',
+              '2025-06-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    let repo = CrmRepository::new(&conn);
+
+    let err = repo.get_customer("1234").unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "id"),
+        "a live integer-id row must refuse on id, never read absent, got {err:?}"
+    );
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo
+        .create_customer_tx(&tx, &make_customer("1234", "Variant"))
+        .unwrap_err();
+    assert!(
+        matches!(&err, CrmError::Namespace(inner) if format!("{inner:?}").contains("UNIQUE")),
+        "creating over a live integer-id twin meets the storage conflict, got {err:?}"
+    );
+    drop(tx);
+
+    let err = repo.get_customer("cust-exact-live").unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "id"),
+        "an exact live row beside an erased blob twin must refuse, got {err:?}"
+    );
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo
+        .create_customer_tx(&tx, &make_customer("cust-exact-live", "Reuse"))
+        .unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "id"),
+        "an erased blob twin retires the exact id on create, got {err:?}"
+    );
+    drop(tx);
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM customers", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 3, "no variant spelling may plant a duplicate row");
+}
