@@ -6,7 +6,9 @@
 //! (`deny_unknown_fields`), unknown permissions, invalid plugin IDs and
 //! SemVer versions — and `validate()` additionally refuses unsupported
 //! capability flags (`allow_network` / `allow_filesystem` / `allow_http`
-//! fail closed), over-cap declaration counts, and malformed hook names.
+//! fail closed), any declared native drivers (nothing in the host loads
+//! one, so the declaration fails closed like the flags), over-cap
+//! declaration counts, and malformed hook names.
 //!
 //! The oracle checks the Ok side, not just no-panic: discarding the
 //! result would let a parser/validator regression that silently accepts
@@ -79,12 +81,14 @@
 //! is a real input shape no seed spelled; the corpus carries one
 //! now, byte-exact under the corpus-local `-text` attribute).
 //!
-//! Deliberately NOT asserted: script/driver path shape. `validate()`
-//! does not check declared script paths — the loader's
+//! Deliberately NOT asserted: script path shape. `validate()` does
+//! not check declared script paths — the loader's
 //! `resolve_plugin_scripts` rejects absolute/traversal paths when it
 //! resolves them (PLG-02) — so a manifest declaring `../evil.lua` is
 //! accepted here by design and refused at load. Asserting otherwise
-//! would crash on documented behaviour, not on a defect. Duplicate
+//! would crash on documented behaviour, not on a defect. Driver paths
+//! get no such pass: any `drivers` entry at all refuses (see above),
+//! whatever its shape — an empty-string entry included. Duplicate
 //! declarations (same permission/hook/script twice) are likewise
 //! accepted by design and harmless downstream.
 //!
@@ -304,6 +308,14 @@ fn reference_accepts(text: &str) -> bool {
         return false;
     };
     if scripts.len() > 64 || drivers.len() > 64 || hooks.len() > 128 {
+        return false;
+    }
+    // Native drivers fail closed: the host loads no declared driver
+    // and the signature digest does not cover the declaration, so
+    // `validate()` refuses every non-empty list — an empty-string
+    // entry is still an entry. (After the count cap, mirroring
+    // production's refusal order; the verdict is the same either way.)
+    if !drivers.is_empty() {
         return false;
     }
     if hooks.iter().any(|hook| {
@@ -541,6 +553,14 @@ fn assert_manifest_door_probes() {
             "case-variant allow flag",
             format!("{BASE}[permissions]\nALLOW_NETWORK = true\n"),
         ),
+        (
+            "declared native driver",
+            format!("{BASE}[capabilities]\ndrivers = [\"printer.so\"]\n"),
+        ),
+        (
+            "empty-string native driver",
+            format!("{BASE}[capabilities]\ndrivers = [\"\"]\n"),
+        ),
         ("api_version claim", format!("{BASE}api_version = 1\n")),
         (
             "min_host_version claim",
@@ -640,9 +660,12 @@ fuzz_target!(|data: &[u8]| {
         manifest.capabilities.scripts.len() <= 64,
         "accepted manifest over scripts cap"
     );
+    // Native drivers fail closed (see module docs): an accepted
+    // manifest declares none, whatever the entry's shape.
     assert!(
-        manifest.capabilities.drivers.len() <= 64,
-        "accepted manifest over drivers cap"
+        manifest.capabilities.drivers.is_empty(),
+        "accepted manifest declares native drivers: {:?}",
+        manifest.capabilities.drivers
     );
     assert!(
         manifest.capabilities.hooks.len() <= 128,

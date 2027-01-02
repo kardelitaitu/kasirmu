@@ -14,6 +14,9 @@
 //!   * a file without the SQLite header (or shorter than the 100-byte
 //!     header) is exactly `Corrupt` with no candidate schema — never
 //!     restorable, never `NewerThanThisBuild`;
+//!   * a header whose page-size, file-format-version, payload-fraction or
+//!     text-encoding fields are outside the SQLite format's legal values is
+//!     exactly `Corrupt` with no candidate schema;
 //!   * verdict and schema dates agree: `Acceptable` means the candidate's
 //!     newest dated migration is dated exactly as this build's,
 //!     `OlderButAcceptable` means it carries none or an older date, and

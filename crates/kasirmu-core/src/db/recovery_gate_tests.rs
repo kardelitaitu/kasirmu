@@ -852,3 +852,76 @@ fn validate_candidate_refuses_too_many_migration_rows() {
         report.reason
     );
 }
+
+/// A candidate whose SQLite header fields are outside the values the
+/// format defines must refuse as `Corrupt`, even when SQLite itself
+/// tolerates the value. Fuzz Nightly (run 53285223605) found the
+/// text-encoding case: encoding 8 opens read-only, answers `ok` to
+/// `integrity_check`, and read as `OlderButAcceptable` — a header no
+/// SQLite writer produces would have been promoted over the live
+/// database. The other fixed-value fields (page size, file-format
+/// versions, payload fractions) are the same class and refuse alike.
+#[test]
+fn validate_candidate_refuses_illegal_sqlite_header_fields() {
+    // (label, header offset, illegal byte) — offsets in the 100-byte
+    // database header: 16..18 page size, 18/19 file-format write/read
+    // versions, 21..24 payload fractions, 56..60 text encoding.
+    for (label, offset, byte) in [
+        ("encoding_8", 59, 8u8),
+        ("write_version_3", 18, 3),
+        ("read_version_0", 19, 0),
+        ("payload_fraction_63", 21, 63),
+        ("page_size_4099", 17, 3),
+    ] {
+        let s = Scratch::new(label);
+        let candidate = s.join("candidate.db");
+        candidate_with_core_tables(&candidate);
+        let mut bytes = std::fs::read(&candidate).unwrap();
+        assert_eq!(
+            &bytes[..16],
+            b"SQLite format 3\0",
+            "{label}: fixture header"
+        );
+        bytes[offset] = byte;
+        std::fs::write(&candidate, &bytes).unwrap();
+
+        let report = validate_candidate(&candidate);
+
+        assert_eq!(
+            report.verdict,
+            CandidateVerdict::Corrupt,
+            "{label}: {}",
+            report.reason
+        );
+        assert!(!report.verdict.is_restorable(), "{label}");
+        assert_eq!(report.candidate_schema, None, "{label}");
+        assert!(
+            report.reason.contains("illegal SQLite header"),
+            "{label}: refusal must name the header, got: {}",
+            report.reason
+        );
+    }
+}
+
+/// Text encoding 0 is the one out-of-table value SQLite tolerates by
+/// design (an unset encoding reads as UTF-8), and the fuzz oracle
+/// allows it: the header gate must not over-refuse it into
+/// `Corrupt` where the rest of the candidate is a genuine backup.
+#[test]
+fn validate_candidate_tolerates_unset_text_encoding() {
+    let s = Scratch::new("encoding_0");
+    let candidate = s.join("candidate.db");
+    candidate_with_core_tables(&candidate);
+    let mut bytes = std::fs::read(&candidate).unwrap();
+    bytes[59] = 0;
+    std::fs::write(&candidate, &bytes).unwrap();
+
+    let report = validate_candidate(&candidate);
+
+    assert_eq!(
+        report.verdict,
+        CandidateVerdict::OlderButAcceptable,
+        "{}",
+        report.reason
+    );
+}
