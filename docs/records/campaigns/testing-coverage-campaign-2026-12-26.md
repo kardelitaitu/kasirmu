@@ -21385,3 +21385,9 @@ Added `resolve_scope_reports_a_store_database_open_failure` to `apps/mobile-taur
 Clean archive pair filtered to `state::tests`: 64 tests passed before and 65 after; `apps/mobile-tauri/src/state.rs` moved from 307/363 (84.57%) to 308/363 (84.85%), same denominator, +1 covered line. Reports: `/Volumes/External/kasirmu-tmp/state129-before.json` and `/Volumes/External/kasirmu-tmp/state129-after.json`.
 
 The desktop-link absent-name fallback experiment was discarded after its same-filter pair held at 175/229 on both sides; the existing pairing test still passes.
+
+## Round 130 — image cache aborts on unreadable catalog (2027-01-02, mobile)
+
+Added `run_cycle_aborts_housekeeping_when_referenced_images_cannot_be_read` to `apps/mobile-tauri/src/image_download_tests.rs`. The fixture drops `product_images`, puts an over-budget cache file on disk, and verifies a failed reference read leaves the LRU unseeded, applies no partial cache state, and does not evict the file. Focused test passed.
+
+Clean archive pair filtered to `image_download::tests`: 56 tests passed before and 57 after; `apps/mobile-tauri/src/image_download.rs` moved from 467/516 (90.50%) to 468/516 (90.70%), same denominator, +1 covered line. Reports: `/Volumes/External/kasirmu-tmp/image130-before.json` and `/Volumes/External/kasirmu-tmp/image130-after.json`.

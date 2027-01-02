@@ -16442,7 +16442,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 21388,
+   "lines": 21394,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16932,7 +16932,8 @@
     "Mobile promotions application wrappers reach bridge success (round 126)",
     "Mobile browser URL validation refusal (round 127)",
     "Mobile offline retry rejects a poisoned store lock (round 128)",
-    "Round 130 — store-scope database open failure (2027-01-02, mobile)"
+    "Round 130 — store-scope database open failure (2027-01-02, mobile)",
+    "Round 130 — image cache aborts on unreadable catalog (2027-01-02, mobile)"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda json karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas opname outlet pajak passed pause pelanggan pembayaran pencabutan penjualan printing produk retur return sinkronisasi src still stok struk tauri tmp toko v1 v2"
   },
