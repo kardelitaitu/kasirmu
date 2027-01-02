@@ -30,6 +30,7 @@ import { TableLoadError } from './TableLoadError';
 import { TableCapacityBadge } from './TableCapacityBadge';
 import { TableReservationBadge } from './TableReservationBadge';
 import { TableJoinedBadge } from './TableJoinedBadge';
+import { TableBillBadge } from './TableBillBadge';
 import { useSectionListState } from './useSectionListState';
 import { useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -39,7 +40,7 @@ import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useStoreTimezone } from '@/hooks/useStoreTimezone';
 import { l10nErrorMessage } from '@/utils/app-error';
 import { asArray } from '@/utils/ipc-payload';
-import { formatMoney, type CartLine, type Money } from '@/types/domain';
+import { type CartLine, type Money } from '@/types/domain';
 import {
   listOpenBillsScoped,
   getHeldCartScoped,
@@ -2132,21 +2133,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
                 {reservation ? (
                   <TableReservationBadge guestName={reservation.guestName} time={reservation.time} testId={`tables-reservation-tag-${t.name}`} />
                 ) : bill ? (
-                  <span className="tables-table-bill-tag">
-                    <span className="tables-table-bill-items">
-                      {l10n.getString('retail-cart-items', { count: bill.item_count }, `${bill.item_count} items`)}
-                    </span>
-                    {bill.total_minor > 0 && (
-                      <span className="tables-table-bill-amount">
-                        {formatMoney({ minor_units: bill.total_minor, currency: bill.currency })}
-                      </span>
-                    )}
-                    {elapsedMinutes !== null && (
-                      <span className={`tables-table-timer${isSlaCritical ? ' tables-table-timer--critical' : isSlaWarn ? ' tables-table-timer--warn' : ''}`}>
-                        ⏱️ {elapsedMinutes}m
-                      </span>
-                    )}
-                  </span>
+                  <TableBillBadge itemCount={bill.item_count} totalMinor={bill.total_minor} currency={bill.currency} elapsedMinutes={elapsedMinutes} slaWarn={isSlaWarn} slaCritical={isSlaCritical} l10n={l10n} />
                 ) : (
                   statusLabel(t.status)
                 )}
