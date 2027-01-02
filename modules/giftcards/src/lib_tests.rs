@@ -2393,3 +2393,111 @@ fn replay_and_due_doors_refuse_noncanonical_denomination() {
         "due derivation in canonical denomination returns the due"
     );
 }
+
+#[test]
+fn expiry_offset_instant_agrees_across_issue_redeem_and_top_up_doors() {
+    // Timezone parity across the three expiry doors: an expiry is an
+    // INSTANT, not a wall-clock reading. The same instant spelled in
+    // UTC, at +07:00 (this product's home offset) and at -05:00 must
+    // get the same verdict at issue, redemption and top-up, or the
+    // doors disagree about whether stored value is live: a door that
+    // drops or flips the offset admits a card an hour past expiry
+    // when it is spelled +07:00 (its wall reading is still six hours
+    // in the future) and refuses a live card spelled -05:00 (its
+    // wall reading is already four hours past). The helper-level
+    // offset pin lives in foundation; this pins that every door this
+    // vertical owns actually consults that instant comparison, so a
+    // future door-local parse cannot drift from the others.
+    //
+    // No chrono dev-dependency in this package, so format the
+    // instants from the system clock with the civil-from-days
+    // algorithm; the one-hour margins make the verdicts insensitive
+    // to execution delay.
+    fn rfc3339_at_offset(unix_secs: i64, offset_hours: i64) -> String {
+        let wall = unix_secs + offset_hours * 3_600;
+        let days = wall.div_euclid(86_400);
+        let secs_of_day = wall.rem_euclid(86_400);
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z.rem_euclid(146_097);
+        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = yoe + era * 400 + i64::from(month <= 2);
+        let (hour, minute, second) = (
+            secs_of_day / 3_600,
+            secs_of_day % 3_600 / 60,
+            secs_of_day % 60,
+        );
+        if offset_hours == 0 {
+            format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+        } else {
+            let sign = if offset_hours < 0 { '-' } else { '+' };
+            format!(
+                "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}{sign}{:02}:00",
+                offset_hours.abs()
+            )
+        }
+    }
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock after the Unix epoch")
+        .as_secs() as i64;
+    // One instant an hour past, one an hour ahead; each spelled three
+    // ways. The +07:00 spelling of the past instant reads as a future
+    // wall time and the -05:00 spelling of the future instant reads
+    // as a past one, so only a true instant comparison agrees.
+    for (instant, live) in [(now - 3_600, false), (now + 3_600, true)] {
+        for offset_hours in [0, 7, -5] {
+            let expiry = rfc3339_at_offset(instant, offset_hours);
+            let card = gift_card(10_000, "active", Some(&expiry));
+            let frozen = gift_card(10_000, "frozen", Some(&expiry));
+            let issue = IssueGiftCardInput {
+                card_number: "GC-1".into(),
+                initial_amount_minor: 5_000,
+                currency: "IDR".into(),
+                issued_to: None,
+                created_by: "staff-1".into(),
+                expiry_date: Some(expiry.clone()),
+            };
+            if live {
+                assert!(
+                    models::validate_card_for_redemption(&card, 100, Some("IDR")).is_ok(),
+                    "live expiry {expiry} must redeem"
+                );
+                assert!(
+                    models::validate_card_for_top_up(&frozen, Some("IDR")).is_ok(),
+                    "live expiry {expiry} must top up (frozen reactivates)"
+                );
+                assert_eq!(
+                    models::validate_issue_input(&issue).unwrap(),
+                    "IDR",
+                    "live expiry {expiry} must issue"
+                );
+            } else {
+                assert_eq!(
+                    refusal_field(models::validate_card_for_redemption(
+                        &card,
+                        100,
+                        Some("IDR")
+                    )),
+                    "expiry_date",
+                    "past expiry {expiry} must refuse redemption"
+                );
+                assert_eq!(
+                    refusal_field(models::validate_card_for_top_up(&frozen, Some("IDR"))),
+                    "expiry_date",
+                    "past expiry {expiry} must refuse top-up"
+                );
+                assert_eq!(
+                    refusal_field(models::validate_issue_input(&issue)),
+                    "expiry_date",
+                    "past expiry {expiry} must refuse issue"
+                );
+            }
+        }
+    }
+}
