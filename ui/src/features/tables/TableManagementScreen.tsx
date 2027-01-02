@@ -5,6 +5,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { SectionTabs } from './SectionTabs';
 import { TableStatusLegend } from './TableStatusLegend';
 import { FloorplanState } from './FloorplanState';
+import { TableScreenHeader } from './TableScreenHeader';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useOptionalSettings } from '@/contexts/SettingsContext';
@@ -2163,59 +2164,17 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
   return (
     <div className="tables" role="region" aria-label={l10n.getString('tables-management-label')}>
-      <div className="tables-header">
-        <div className="tables-header-lead">
-          {onBack && (
-            <button
-              type="button"
-              className="tables-back-btn"
-              onClick={onBack}
-              aria-label={requiredLocalized(l10n, 'back')}
-              data-testid="tables-back-btn"
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="18" height="18" aria-hidden="true">
-                <line x1="19" y1="12" x2="5" y2="12" />
-                <polyline points="12 19 5 12 12 5" />
-              </svg>
-            </button>
-          )}
-          {!hideTitle && (
-            <h1 className="tables-title"><Localized id="tables-title">Table Management</Localized></h1>
-          )}
-        </div>
-        <div className="tables-header-actions">
-          <Button
-            variant="ghost"
-            size="sm"
-            className={`tables-legend-toggle ${showLegend ? 'active' : ''}`}
-            data-testid="tables-legend-toggle-btn"
-            onClick={() => setShowLegend((v) => !v)}
-          >
-            <span>{l10n.getString('tables-legend')}</span>
-          </Button>
-          <Button
-            variant={arrangeMode ? 'primary' : 'ghost'}
-            size="sm"
-            className={`tables-arrange-toggle ${arrangeMode ? 'active' : ''}`}
-            data-testid="tables-arrange-mode-btn"
-            onClick={() => setArrangeMode((v) => !v)}
-          >
-            <Localized id={arrangeMode ? 'tables-done-arranging' : 'tables-arrange-mode'}>
-              <span>{arrangeMode ? 'Done Arranging' : 'Arrange Tables'}</span>
-            </Localized>
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            data-testid="tables-add-table-btn"
-            onClick={openAddTableModal}
-          >
-            <Localized id="tables-add-table">
-              <span>+ Add Table</span>
-            </Localized>
-          </Button>
-        </div>
-      </div>
+      <TableScreenHeader
+        onBack={onBack}
+        hideTitle={hideTitle}
+        showLegend={showLegend}
+        arrangeMode={arrangeMode}
+        backLabel={requiredLocalized(l10n, 'back')}
+        legendLabel={l10n.getString('tables-legend')}
+        onToggleLegend={() => setShowLegend((v) => !v)}
+        onToggleArrange={() => setArrangeMode((v) => !v)}
+        onAddTable={openAddTableModal}
+      />
       <SectionTabs
         sections={sections}
         selectedSection={section}
