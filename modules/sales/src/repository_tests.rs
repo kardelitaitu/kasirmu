@@ -2865,3 +2865,58 @@ fn get_sale_refuses_stored_money_the_write_doors_refuse() {
         assert_eq!(fetched.total.minor_units, total);
     }
 }
+
+/// The status door judges the stored tender spelling it reads, and a
+/// stored row need not have arrived through this repository's create
+/// door (which requires the canonical stamp): an imported, restored
+/// or legacy Active sale can carry a padded or cased spelling of a
+/// deferred/gift-card tender. Matching only the canonical spelling
+/// let such a sale complete here with no kasbon receivable raised
+/// and no gift card debited -- the bypass
+/// `repository_doors_refuse_completed_deferred_or_gift_card_tender`
+/// closed for the canonical spelling, one padding step later. The
+/// service door already judges the canonical stamp for exactly this
+/// reason; the status door must judge the same canonical form.
+/// Voiding the same open bill stays legal: it hands over no goods.
+#[test]
+fn update_sale_status_refuses_padded_or_cased_uncollected_tender() {
+    for stored in [" Pay_Later ", "GIFT_CARD", "\tcredit\n", "Open_Bill"] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.status = SaleStatus::Active;
+        sale.payment_method = Some("cash".to_string());
+        let tx = conn.transaction().unwrap();
+        SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .unwrap();
+        tx.commit().unwrap();
+        // The non-canonical stamp a raw import/restore/legacy row
+        // carries; the create door itself refuses this spelling.
+        conn.execute(
+            "UPDATE sales SET payment_method = ?2 WHERE id = ?1",
+            params![sale.id, stored],
+        )
+        .unwrap();
+
+        let repo = SalesRepository::new(&conn);
+        let err = repo
+            .update_sale_status(&sale.id, SaleStatus::Completed)
+            .expect_err("completing a padded/cased deferred/gift-card sale must be refused");
+        assert!(
+            matches!(
+                &err,
+                SalesError::Validation {
+                    field: "payment_method",
+                    ..
+                }
+            ),
+            "{stored:?}: expected Validation on `payment_method`, got {err:?}"
+        );
+        let fetched = repo.get_sale(&sale.id).unwrap().unwrap();
+        assert_eq!(fetched.status, SaleStatus::Active, "{stored:?}");
+        assert_eq!(fetched.version, sale.version, "{stored:?}: version moved");
+
+        repo.update_sale_status(&sale.id, SaleStatus::Voided)
+            .unwrap_or_else(|e| panic!("{stored:?}: voiding the open bill stays legal: {e:?}"));
+    }
+}

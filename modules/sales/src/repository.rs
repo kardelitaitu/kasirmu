@@ -279,21 +279,30 @@ impl<'a> SalesRepository<'a> {
     /// so it can neither write nor verify that companion row, and a
     /// Completed sale stamped with either tender here records goods
     /// handed over against a debt nobody owes or a card that kept
-    /// its full balance. Judged on the canonical stamp the write
-    /// doors already require, and only at Completed: the same
-    /// stamps on a Pending/Active open bill or a Voided sale name no
-    /// handed-over goods. Shared by the create and status doors so
-    /// completing an Active open bill is not the same bypass one
-    /// step later.
+    /// its full balance. Judged on the canonical form of the stamp
+    /// (trimmed, lowercased -- the spelling
+    /// `PaymentKind::stamped_method` writes), not the raw stored
+    /// bytes: the create door already requires that spelling, but
+    /// the status door reads a stored row that need not have arrived
+    /// through it (import, restore, legacy), and matching only the
+    /// canonical spelling let a padded or cased deferred/gift-card
+    /// stamp complete here with no receivable raised and no card
+    /// debited -- the service door judges the canonical stamp for
+    /// exactly this reason. Only at Completed: the same stamps on a
+    /// Pending/Active open bill or a Voided sale name no handed-over
+    /// goods. Shared by the create and status doors so completing an
+    /// Active open bill is not the same bypass one step later.
     fn refuse_completed_uncollected_tender(
         status: SaleStatus,
         payment_method: Option<&str>,
     ) -> Result<(), SalesError> {
         if status == SaleStatus::Completed
-            && matches!(
-                payment_method,
-                Some("open_bill" | "pay_later" | "credit" | "gift_card")
-            )
+            && payment_method.is_some_and(|method| {
+                matches!(
+                    method.trim().to_ascii_lowercase().as_str(),
+                    "open_bill" | "pay_later" | "credit" | "gift_card"
+                )
+            })
         {
             return Err(SalesError::validation(
                 "payment_method",
