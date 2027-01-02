@@ -82,7 +82,7 @@ import {
   deleteTableScoped,
   type Table,
 } from '@/api/tables';
-import { useTabLeases } from '@/features/sales/hooks/useTabLeases';
+import { useTableConflict } from './useTableConflict';
 import { buildTableBillReceipt } from './tableBillReceipt';
 import { mergePriceConflict, MERGE_PRICE_CONFLICT_IDS, readHeldCartPriceSettings } from './heldCartMergePricing';
 import { combinedIncludedTaxMinor, heldCartCurrency, deductionLocationField } from './tableReceiptAmounts';
@@ -134,7 +134,6 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     (toast) => toastRef.current?.addToast(toast) ?? '',
     [],
   );
-  const { getConflict, forceTakeover } = useTabLeases();
   const [printBillEnabled, setPrintBillEnabled] = useState<boolean | null>(null);
   const [tableTransferEnabled, setTableTransferEnabled] = useState<boolean | null>(null);
   const [moveTableModal, setMoveTableModal] = useState<Table | null>(null);
@@ -213,6 +212,12 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     getTableBill,
     getTableReservation,
   );
+  const { conflict: selectedConflict, takeOver: takeOverSelectedTable } = useTableConflict({
+    table: selected,
+    getTableBill,
+    l10n,
+    addToast,
+  });
 
   // TBL-07: localized label for a raw status value, with unknown fallback.
   const statusLabel = useTableStatusLabel(l10n);
@@ -1416,10 +1421,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         return (
           <div className="tables-detail" ref={detailRef} role="dialog" aria-modal="true" aria-label={l10n.getString('tables-detail-label')}>
             <TableDetailSummary table={selected} statusLabel={statusLabel(selected.status)} activeBill={activeBill ?? null} reservation={reservation} l10n={l10n} />
-            {activeBill && getConflict(activeBill.id) && <TabConflictWarning terminalName={getConflict(activeBill.id)!.terminalName} onTakeover={async () => {
-              await forceTakeover(activeBill.id, selected.name);
-              addToast({ message: l10n.getString('tables-toast-takeover-success', { terminal: getConflict(activeBill.id)!.terminalName }), type: 'success' });
-            }} />}
+            {selectedConflict && <TabConflictWarning terminalName={selectedConflict.terminalName} onTakeover={() => void takeOverSelectedTable()} />}
 
             {actionError && <TableActionError message={actionError} />}
 
