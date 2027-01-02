@@ -377,8 +377,23 @@ impl TerminalProfile {
     /// for the given terminal. Returns `true` if a new profile was created.
     pub fn ensure_default(base_dir: &Path, terminal_id: &str) -> Result<bool, PlatformError> {
         let path = Self::profile_path(base_dir, terminal_id);
-        if path.exists() {
-            return Ok(false);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata)
+                if metadata.file_type().is_symlink() || !metadata.file_type().is_file() =>
+            {
+                return Err(PlatformError::Internal(format!(
+                    "refusing terminal profile path that is not a regular file: {}",
+                    path.display()
+                )));
+            }
+            Ok(_) => return Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(PlatformError::Internal(format!(
+                    "failed to inspect terminal profile {}: {error}",
+                    path.display()
+                )));
+            }
         }
         // A crash can leave only the last good backup. Restore it before
         // creating defaults, otherwise the first boot after the crash would

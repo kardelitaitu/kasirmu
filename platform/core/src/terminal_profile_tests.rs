@@ -180,6 +180,31 @@ fn ensure_default_recovers_a_lone_backup_instead_of_overwriting_it() {
     assert!(!backup.exists(), "recovery consumes the restored backup");
 }
 
+#[cfg(unix)]
+#[test]
+fn ensure_default_refuses_symlinked_profile_path() {
+    use std::os::unix::fs::symlink;
+
+    let dir = temp_dir();
+    let external = temp_dir();
+    let path = TerminalProfile::profile_path(dir.path(), "linked-default");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let target = external.path().join("outside.json");
+    TerminalProfile::default().save(&target).unwrap();
+    symlink(&target, &path).unwrap();
+
+    let result = TerminalProfile::ensure_default(dir.path(), "linked-default");
+
+    assert!(
+        result.is_err(),
+        "ensure_default must refuse a symlinked profile path"
+    );
+    assert!(
+        path.is_symlink(),
+        "the refused symlink must remain untouched"
+    );
+}
+
 #[test]
 fn ensure_default_creates_profile() {
     let dir = temp_dir();
@@ -375,8 +400,9 @@ fn pc4_load_directory_is_err_and_ensure_default_leaves_it() {
     std::fs::create_dir_all(&path).unwrap();
     // A directory is not NotFound and not parseable: Err.
     assert!(TerminalProfile::load(&path).is_err());
-    // ensure_default sees an existing path and must not clobber it.
-    assert!(!TerminalProfile::ensure_default(dir.path(), "dir-term").unwrap());
+    // ensure_default must reject a non-regular existing path rather than
+    // treating it as an initialized profile.
+    assert!(TerminalProfile::ensure_default(dir.path(), "dir-term").is_err());
     assert!(path.is_dir());
 }
 
