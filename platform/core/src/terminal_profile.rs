@@ -371,6 +371,14 @@ impl TerminalProfile {
         if path.exists() {
             return Ok(false);
         }
+        // A crash can leave only the last good backup. Restore it before
+        // creating defaults, otherwise the first boot after the crash would
+        // overwrite the recoverable profile and discard the backup.
+        let backup_path = path.with_extension("bak");
+        if backup_path.exists() {
+            Self::load_backup(&path)?;
+            return Ok(false);
+        }
         let profile = TerminalProfile::default();
         profile.save(&path)?;
         Ok(true)

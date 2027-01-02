@@ -164,6 +164,23 @@ fn profile_path_keeps_traversal_ids_inside_profile_directory() {
 }
 
 #[test]
+fn ensure_default_recovers_a_lone_backup_instead_of_overwriting_it() {
+    let dir = temp_dir();
+    let path = TerminalProfile::profile_path(dir.path(), "recover-term");
+    let backup = path.with_extension("bak");
+    let previous = TerminalProfile {
+        printer_connection: "usb".into(),
+        ..Default::default()
+    };
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&backup, serde_json::to_string_pretty(&previous).unwrap()).unwrap();
+
+    assert!(!TerminalProfile::ensure_default(dir.path(), "recover-term").unwrap());
+    assert_eq!(TerminalProfile::load(&path).unwrap(), Some(previous));
+    assert!(!backup.exists(), "recovery consumes the restored backup");
+}
+
+#[test]
 fn ensure_default_creates_profile() {
     let dir = temp_dir();
     let created = TerminalProfile::ensure_default(dir.path(), "new-term").unwrap();
