@@ -50,7 +50,10 @@ use kasirmu_core::db::{ProductWithDetails, Store};
 /// under a blank/padded/control-bearing `category_id` or
 /// `default_supplier_id` reference rather than forwarding a
 /// sellable entry whose category tax / supplier silently
-/// resolve to nothing.
+/// resolve to nothing, and a `category_id` whose joined
+/// category name disagrees (one present, the other absent)
+/// rather than forwarding an entry whose displayed category
+/// and charged category tax diverge.
 pub fn map_products_to_dtos(
     store: &Store<'_>,
     products: Vec<ProductWithDetails>,
@@ -135,8 +138,9 @@ pub fn map_products_to_dtos(
 /// `image_hash` mirror disagreeing
 /// with the slot-1 image, one tax rate assigned twice
 /// or under a noncanonical id, a blank/padded/control-bearing
-/// product id, or a noncanonical `category_id` /
-/// `default_supplier_id` reference the same way.
+/// product id, a noncanonical `category_id` /
+/// `default_supplier_id` reference, or a `category_id` whose
+/// joined category name disagrees the same way.
 pub fn map_pwd_to_dto(
     store: &Store<'_>,
     pwd: Option<ProductWithDetails>,
@@ -167,7 +171,9 @@ pub fn map_pwd_to_dto(
 /// tax rate is assigned more than once or under a
 /// blank/padded/control-bearing id, naming `category_id` /
 /// `default_supplier_id` when either reference is blank,
-/// padded, or control-bearing, and naming `currency`
+/// padded, or control-bearing, naming `category` when the
+/// category id and joined category name disagree, and naming
+/// `currency`
 /// when the price currency bytes are not a valid currency code.
 /// The
 /// store read path parses currency fail-closed, so this shape
@@ -236,6 +242,27 @@ fn product_dto(
         return Err(CoreError::Validation {
             field: "default_supplier_id",
             message: "product default supplier id must not be blank, padded, or contain control characters; refusing to forward a catalog entry whose supplier cannot resolve".to_string(),
+        });
+    }
+    // Category mirror-agreement guard, twin of the image_hash
+    // mirror guard below: `category_name` is the LEFT JOIN display
+    // twin of `category_id`, and this mapper forwards only the
+    // name, while checkout resolves category tax from the id
+    // alone (`resolve_best_tax_rates_for_sku_at` reads
+    // `products.category_id` and `category_taxes` without touching
+    // the `categories` row). A restored/imported row whose
+    // category was deleted with FKs off (id present, joined name
+    // absent) would render uncategorised on the grid while the
+    // till still charges the deleted category's tax; the reverse
+    // shape (name present, id absent, caller-constructed only)
+    // displays a category whose tax can never resolve and
+    // silently falls through to the default rate. Refuse by field
+    // name; linked (both present) and unlinked (both absent)
+    // products stay legitimate.
+    if pwd.product.category_id.is_some() != pwd.category_name.is_some() {
+        return Err(CoreError::Validation {
+            field: "category",
+            message: "product category id and category name must agree; refusing to forward a catalog entry whose displayed category and charged category tax can diverge".to_string(),
         });
     }
     // Stored-SKU guard, twin of the stored-name guard below:
