@@ -4,7 +4,7 @@ import { SectionTabs } from './SectionTabs';
 import { TableStatusLegend } from './TableStatusLegend';
 import { FloorplanState } from './FloorplanState';
 import { TableScreenHeader } from './TableScreenHeader';
-import { SectionManager } from './SectionManager';
+import { TableSectionManagerOverlay } from './TableSectionManagerOverlay';
 import { geometryForNewTable, geometryForTableEdit, tablePositionForIndex } from './tableModalGeometry';
 import { normalizeTableModalState } from './tableModalState';
 import { occupyTableWithFallback, tableStatusMutation } from './tableStatusMutation';
@@ -1439,24 +1439,23 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         />;
       })()}
 
-      {showManageSections && (
-        <SectionManager
-          sections={sections}
-          tables={tables}
-          newSectionInput={newSectionInput}
-          editingSectionName={editingSectionName}
-          editSectionInput={editSectionInput}
-          l10n={l10n}
-          onClose={closeManageSections}
-          onAdd={handleAddSection}
-          onNewSectionInputChange={setNewSectionInput}
-          onEditSectionInputChange={setEditSectionInput}
-          onStartRename={startRenameSection}
-          onCancelRename={cancelRenameSection}
-          onRename={(name, next) => void handleRenameSection(name, next)}
-          onDelete={(name) => void handleDeleteSection(name)}
-        />
-      )}
+      <TableSectionManagerOverlay
+        visible={showManageSections}
+        sections={sections}
+        tables={tables}
+        newSectionInput={newSectionInput}
+        editingSectionName={editingSectionName}
+        editSectionInput={editSectionInput}
+        l10n={l10n}
+        onClose={closeManageSections}
+        onAdd={handleAddSection}
+        onNewSectionInputChange={setNewSectionInput}
+        onEditSectionInputChange={setEditSectionInput}
+        onStartRename={startRenameSection}
+        onCancelRename={cancelRenameSection}
+        onRename={(name, next) => void handleRenameSection(name, next)}
+        onDelete={(name) => void handleDeleteSection(name)}
+      />
 
       <TableManagementModals
         tableModal={tableModal}
