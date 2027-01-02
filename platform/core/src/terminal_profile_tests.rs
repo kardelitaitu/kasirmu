@@ -72,6 +72,26 @@ fn load_returns_none_for_missing_file() {
     assert!(TerminalProfile::load(&path).unwrap().is_none());
 }
 
+#[cfg(unix)]
+#[test]
+fn load_refuses_symlinked_profile_path() {
+    use std::os::unix::fs::symlink;
+
+    let dir = temp_dir();
+    let target = dir.path().join("outside.json");
+    let path = TerminalProfile::profile_path(dir.path(), "linked");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    TerminalProfile::default().save(&target).unwrap();
+    symlink(&target, &path).unwrap();
+
+    let result = TerminalProfile::load(&path);
+    assert!(
+        result.is_err(),
+        "symlinked terminal profiles must be refused"
+    );
+    assert!(path.is_symlink(), "refused symlink must remain untouched");
+}
+
 #[test]
 fn profile_path_uses_terminal_id() {
     let path = TerminalProfile::profile_path(Path::new("/data"), "reg-42");

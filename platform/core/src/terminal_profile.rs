@@ -234,6 +234,25 @@ impl TerminalProfile {
     }
 
     fn load_file(path: &Path) -> Result<Option<Self>, PlatformError> {
+        match fs::symlink_metadata(path) {
+            Ok(metadata)
+                if metadata.file_type().is_symlink() || !metadata.file_type().is_file() =>
+            {
+                return Err(PlatformError::Internal(format!(
+                    "refusing terminal profile path that is not a regular file: {}",
+                    path.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(PlatformError::Internal(format!(
+                    "failed to inspect terminal profile {}: {e}",
+                    path.display()
+                )));
+            }
+        }
+
         match fs::read_to_string(path) {
             Ok(json) => {
                 // PC4: require a JSON object before the typed parse. The
