@@ -20,6 +20,7 @@ import { ReserveTableAction } from './ReserveTableAction';
 import { AssignTableToOrderAction } from './AssignTableToOrderAction';
 import { SeatReservedGuestsAction } from './SeatReservedGuestsAction';
 import { MarkTableCleanedAction } from './MarkTableCleanedAction';
+import { TableStatusAction } from './TableStatusAction';
 import { useSectionListState } from './useSectionListState';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -2312,22 +2313,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
                 <>
                   {selected.status === 'reserved' && <SeatReservedGuestsAction pending={pendingId === selected.id} onSeat={() => void handleSeatReservedGuests(selected)} />}
 
-                  <Button
-                    variant={selected.status === 'occupied' ? 'danger' : selected.status === 'reserved' ? 'ghost' : 'primary'}
-                    size="sm"
-                    state={pendingId === selected.id ? 'processing' : 'ready'}
-                    onClick={() => {
-                      if (selected.status === 'occupied' && activeBill) {
-                        setShowReleaseConfirm(true);
-                      } else {
-                        void statusAction(selected);
-                      }
-                    }}
-                  >
-                    <Localized id={selected.status === 'occupied' ? 'tables-release' : selected.status === 'available' ? 'tables-mark-reserved' : 'tables-mark-available'}>
-                      {selected.status === 'occupied' ? 'Release' : selected.status === 'available' ? 'Mark Reserved' : 'Mark Available'}
-                    </Localized>
-                  </Button>
+                  <TableStatusAction status={selected.status} pending={pendingId === selected.id} onActivate={() => { if (selected.status === 'occupied' && activeBill) setShowReleaseConfirm(true); else void statusAction(selected); }} />
+
                   {selected.status === 'available' && <ReserveTableAction onOpen={() => setReserveModal({ table: selected, guestName: '', phone: '', partySize: selected.capacity || 4, time: '', notes: '' })} />}
 
                   {selected.status === 'cleaning' && <MarkTableCleanedAction pending={pendingId === selected.id} onMarkCleaned={() => void handleQuickMarkCleaned(selected)} />}
