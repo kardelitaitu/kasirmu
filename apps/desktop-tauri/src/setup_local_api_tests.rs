@@ -384,7 +384,7 @@ async fn no_running_server_contributes_no_extra_ports() {
 async fn a_running_loopback_server_contributes_its_bound_port() {
     let state = AppState::for_test_with_conn(kasirmu_core::migrations::fresh_db());
     let image_dir = kasirmu_test_support::ScratchDir::new("kasirmu-webhook-ports");
-    let mut handle = kasirmu_local_api::start(
+    let handle = kasirmu_local_api::start(
         state.db.clone(),
         std::path::PathBuf::from(":memory:"),
         image_dir.path().to_path_buf(),
