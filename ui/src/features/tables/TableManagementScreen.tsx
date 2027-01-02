@@ -19,7 +19,7 @@ import { aggregateTables } from './tableAggregation';
 import { tablesForSection } from './tableVisibility';
 import { activeTables } from './tablePoolSelection';
 import { findTableById } from './tableLookup';
-import { findTableBill } from './tableBillLookup';
+import { findTableBill, findTableReservation } from './tableBillLookup';
 import {
   appendTable,
   removeTableById,
@@ -40,7 +40,6 @@ import { SelectedTableArrangeInspector } from './SelectedTableArrangeInspector';
 import { TableLoadError } from './TableLoadError';
 import { FloorplanTableCard } from './FloorplanTableCard';
 import { TableDetailActions } from './TableDetailActions';
-import { getReservationDetails } from './tableReservationDetails';
 import { parseHeldCartRecord } from './parseHeldCartRecord';
 import { getTableStatusLabel } from './resolveTableStatusLabel';
 import { useSectionListState } from './useSectionListState';
@@ -229,11 +228,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
   // Match table with active reservation details
   const getTableReservation = useCallback(
-    (tableName: string): ReservationDetails | null => {
-      const bill = getTableBill(tableName);
-      return getReservationDetails(bill);
-    },
-    [getTableBill],
+    (tableName: string): ReservationDetails | null => findTableReservation(openBills, tableName),
+    [openBills],
   );
 
   const selectedReservation = useSelectedReservationDetails(
