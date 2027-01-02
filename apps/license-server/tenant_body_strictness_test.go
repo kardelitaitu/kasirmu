@@ -189,9 +189,9 @@ func TestActivate_DuplicateUnknownTrailingBodyRefusesAndKeepsKey(t *testing.T) {
 	defer app.Cleanup()
 
 	for i, bodyFmt := range []string{
-		`{"key":"%s","email":"someone-else@test.com","email":"%s","machine_id":"actdupmachine%d"}`,
-		`{"key":"%s","email":"%s","machine_id":"actdupmachine%d","days":3650}`,
-		`{"key":"%s","email":"%s","machine_id":"actdupmachine%d"} {"key":"OZ-ACT-FAKE-KEY"}`,
+		`{"key":"%s","email":"someone-else@test.com","email":"%s","machine_id":"actdupmachine0%d"}`,
+		`{"key":"%s","email":"%s","machine_id":"actdupmachine0%d","days":3650}`,
+		`{"key":"%s","email":"%s","machine_id":"actdupmachine0%d"} {"key":"OZ-ACT-FAKE-KEY"}`,
 	} {
 		key := fmt.Sprintf("OZ-ACT-DUP-%04d", i+1)
 		email := fmt.Sprintf("actdup%d@test.com", i+1)

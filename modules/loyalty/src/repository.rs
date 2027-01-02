@@ -105,6 +105,15 @@ impl<'a> LoyaltyRepository<'a> {
     }
 
     /// Retrieve loyalty account by customer ID.
+    ///
+    /// More than one row carrying the customer id refuses as an
+    /// ambiguous identity, the twin of the CRM/terminal duplicate-id
+    /// refusals: `customer_id` is UNIQUE, so duplicates mean the
+    /// table was rebuilt/restored outside the writers, and the rows
+    /// can disagree on the points — answering with whichever row
+    /// scans first would present an arbitrary balance as spendable.
+    /// The query reads at most two rows, which is all the ambiguity
+    /// verdict needs.
     pub fn get_account_by_customer(
         &self,
         customer_id: &str,
@@ -116,7 +125,7 @@ impl<'a> LoyaltyRepository<'a> {
         }
         let rows = self.ns.own().query_try(
             "SELECT id, customer_id, points, lifetime_points, tier_id, updated_at, created_at
-             FROM loyalty_accounts WHERE customer_id = ?1",
+             FROM loyalty_accounts WHERE customer_id = ?1 LIMIT 2",
             rusqlite::params![customer_id],
             |row| -> Result<LoyaltyAccount, LoyaltyError> {
                 Ok(LoyaltyAccount {
@@ -130,10 +139,24 @@ impl<'a> LoyaltyRepository<'a> {
                 })
             },
         )?;
+        if rows.len() > 1 {
+            return Err(LoyaltyError::validation(
+                "customer_id",
+                format!(
+                    "customer id {customer_id} matches more than one row; identity is ambiguous"
+                ),
+            ));
+        }
         Ok(rows.into_iter().next())
     }
 
     /// Retrieve gift card by card number.
+    ///
+    /// More than one row carrying the card number refuses as an
+    /// ambiguous identity, for the same reason as the account door
+    /// above: `card_number` is UNIQUE and is the bearer credential,
+    /// so duplicate rows that disagree on the balance must never
+    /// resolve to whichever scans first.
     pub fn get_gift_card_by_number(
         &self,
         card_number: &str,
@@ -146,7 +169,7 @@ impl<'a> LoyaltyRepository<'a> {
         // namespace: cross-vertical read gift_cards granted (loyalty redeems gift cards but giftcards owns the table; Phase 4 replaces this with a store read API)
         let rows = self.ns.read(GIFTCARDS)?.query_try(
             "SELECT id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, expiry_date, created_by, updated_at
-             FROM gift_cards WHERE card_number = ?1",
+             FROM gift_cards WHERE card_number = ?1 LIMIT 2",
             rusqlite::params![card_number],
             |row| -> Result<GiftCard, LoyaltyError> {
                 Ok(GiftCard {
@@ -164,6 +187,14 @@ impl<'a> LoyaltyRepository<'a> {
                 })
             },
         )?;
+        if rows.len() > 1 {
+            // Never echo the card number: it is the sole bearer
+            // credential, and this error is exactly what a caller logs.
+            return Err(LoyaltyError::validation(
+                "card_number",
+                "card number matches more than one row; identity is ambiguous",
+            ));
+        }
         Ok(rows.into_iter().next())
     }
 }

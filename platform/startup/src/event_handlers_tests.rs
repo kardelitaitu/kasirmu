@@ -13,6 +13,19 @@ fn fresh_db() -> Arc<Mutex<Connection>> {
 }
 
 #[test]
+fn settings_handler_is_safe_without_tokio_runtime() {
+    clear_settings_emit_fn();
+    let handler = SettingsUpdatedHandler::new();
+    let event = SettingsUpdated {
+        changed_keys: vec!["store.name".into()],
+        terminal_id: "term-sync".into(),
+    };
+    handler
+        .handle(&event)
+        .expect("synchronous publishers must not panic without a runtime");
+}
+
+#[test]
 fn handler_logs_audit_entry() {
     let db = fresh_db();
     let handler = AuditLogHandler::new(db.clone());

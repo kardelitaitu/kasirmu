@@ -124,6 +124,20 @@ fn tick_and_observe_saturate_at_max() {
 /// clock orders its event at a fabricated instant. u64::MAX is a
 /// legitimate (saturated) counter.
 #[test]
+fn blank_whitespace_and_control_terminal_ids_fail_closed() {
+    for terminal_id in ["", "   ", "term id", "term\t id", "term\u{7}id"] {
+        let raw = format!(
+            r#"{{"counter":1,"terminal_id":{}}}"#,
+            serde_json::to_string(terminal_id).unwrap()
+        );
+        assert!(
+            serde_json::from_str::<LamportClock>(&raw).is_err(),
+            "{terminal_id:?} must not parse as a terminal identity"
+        );
+    }
+}
+
+#[test]
 fn malformed_clock_fields_fail_closed() {
     for raw in [
         r#"{"counter":"5","terminal_id":"t"}"#,

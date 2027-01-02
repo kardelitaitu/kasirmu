@@ -30,7 +30,7 @@ crate (seven of them: `discount_bulk.lua`, `tax_overrides.lua`,
 nested `example-discount/` form.
 
 `LuaRuntime::load_dir(dir)` takes the directory as an argument and sorts by file name before loading each
-`.lua` file (extension match is case-insensitive — `.LUA`/`.Lua` load too, never silently skipped behind a successful load) — it does not default to a path, so the caller names the directory. In production the caller
+`.lua` file (extension match is case-insensitive — `.LUA`/`.Lua` load too, never silently skipped behind a successful load; an absent directory loads nothing, while a present-but-broken one — a dangling symlink, an unreadable entry — errors instead of silently loading zero or fewer scripts) — it does not default to a path, so the caller names the directory. In production the caller
 is `kasirmu-plugin`'s `PluginManager`, which loads a plugin's scripts through its manifest rather than
 from a fixed tree.
 
@@ -112,7 +112,7 @@ builtins were reachable from a merchant's script.
 `lua.set_memory_limit` at `crates/kasirmu-lua/src/lib.rs:1017`; the instruction cap is still
 `INSTRUCTION_LIMIT: u64 = 100_000` at `crates/kasirmu-lua/src/lib.rs:190`, applied through
 `lua.set_hook` at `crates/kasirmu-lua/src/lib.rs:278`; the three hook names are still
-`LEGACY_HOOK_NAMES` at `crates/kasirmu-lua/src/lib.rs:1427`, and the signature table still matches the
+`LEGACY_HOOK_NAMES` at `crates/kasirmu-lua/src/lib.rs:1448`, and the signature table still matches the
 `apply_discount` row of the hook table at `crates/kasirmu-lua/src/lib.rs:163`; the seven example
 scripts are still
 directly under `scripts/examples/` (`buy_x_get_y.lua`, `discount_bulk.lua`, `happy_hour.lua`,

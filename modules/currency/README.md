@@ -78,7 +78,7 @@ Codes are canonicalized (trimmed, ASCII-uppercased) on write and on pair lookup,
 
 `customer_currency_code(id, raw)` — the kasirpkg import doors' shared customer-currency gate: blank reads `Ok(None)` (the door resolves the store default), a carried code reads back canonical `Some(code)`, and a non-blank invalid code is the door-ready refusal naming the customer; nothing is imported.
 
-Settings methods delegate to `platform_core::settings::Settings` (default-currency get/set and the four format setters canonicalise and validate in this repository first) and convert errors via the `Platform` variant on `CurrencyError`. The format setters refuse a value outside their per-setting vocabulary above with `Validation` naming the field (`currency_format`/`currency_symbol_position`/`currency_decimal_separator`/`currency_thousands_separator`), leaving the previous value untouched — the vocabularies are not shared (`none` is a thousands-separator value only) — while a padded or upper-case spelling of a real value canonicalises (trimmed, ASCII-lowercased) to the form exact-match readers expect. Pinned by `currency_format_setters_refuse_out_of_vocabulary_values_and_keep_previous`.
+Settings methods delegate to `platform_core::settings::Settings` (default-currency get/set and the four format setters canonicalise and validate in this repository first) and convert errors via the `Platform` variant on `CurrencyError`. The format setters refuse a value outside their per-setting vocabulary above with `Validation` naming the field (`currency_format`/`currency_symbol_position`/`currency_decimal_separator`/`currency_thousands_separator`), leaving the previous value untouched — the vocabularies are not shared (`none` is a thousands-separator value only) — while a padded or upper-case spelling of a real value canonicalises (trimmed, ASCII-lowercased) to the form exact-match readers expect. Pinned by `currency_format_setters_refuse_out_of_vocabulary_values_and_keep_previous`. The four format **getters** in this repository canonicalise a legacy stored spelling the same way on read (trimmed, ASCII-lowercased when it names a real value, e.g. stored `"COMMA"` reads `comma`), while a stored value outside the vocabulary returns verbatim so the corrupt setting stays visible instead of reading as the default; the live platform-core settings getters still return the stored spelling verbatim. Pinned by `currency_format_getters_canonicalize_legacy_stored_values`.
 
 ### Error Handling
 
@@ -113,7 +113,7 @@ Conversion to `CoreError` is provided via `From<platform_core::CurrencyError> fo
 
 ## Re-verified 2026-12-09
 
-**Re-anchored 2027-01-01:** the unusable-denomination read guard shifted the anchors below — `DEFAULT_MAX_EXCHANGE_RATES` is now at `modules/currency/src/repository.rs:248`, `list_exchange_rates` at `modules/currency/src/repository.rs:257`, and `list_exchange_rates_bounded` at `modules/currency/src/repository.rs:269`. The dated findings stand as written, with their then-current line numbers shortened to `:NN` form.
+**Re-anchored 2027-01-01:** the unusable-denomination read guard shifted the anchors below — `DEFAULT_MAX_EXCHANGE_RATES` is now at `modules/currency/src/repository.rs:272`, `list_exchange_rates` at `modules/currency/src/repository.rs:281`, and `list_exchange_rates_bounded` at `modules/currency/src/repository.rs:293`. The dated findings stand as written, with their then-current line numbers shortened to `:NN` form.
 
 Nothing on this page had drifted; every method it lists still exists where it says.
 

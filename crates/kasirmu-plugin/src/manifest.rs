@@ -412,6 +412,21 @@ impl PluginManifest {
             }
         }
 
+        // Native drivers fail closed, like the unsupported flags above:
+        // nothing in the host loads a declared driver, and the signature
+        // digest does not cover the declaration, so accepting it would
+        // both imply native code runs when none does and let a signed
+        // plugin gain a drivers entry after signing. Refuse until a
+        // loader exists and the digest covers it. (After the count caps
+        // so an over-cap list still reports the cap.)
+        if !self.capabilities.drivers.is_empty() {
+            return Err(PluginError::Manifest(format!(
+                "plugin '{name}' declares native drivers ({}), which the host does not \
+                 load — remove drivers from [capabilities]",
+                self.capabilities.drivers.join(", ")
+            )));
+        }
+
         // Hook names: non-empty, safe identifier characters.
         for hook in &self.capabilities.hooks {
             let valid_hook = !hook.is_empty()

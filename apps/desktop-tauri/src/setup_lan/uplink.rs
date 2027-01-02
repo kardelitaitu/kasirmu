@@ -120,11 +120,16 @@ pub(crate) fn uplink_handler_from<R: tauri::Runtime>(
 /// Apply one uplink frame from a peer to the open stores and the UI.
 ///
 /// A frame is re-broadcast to the other peers FIRST, except the table-lease
-/// and table-claim frames: those wait for their verdict below, because
-/// re-broadcasting first announced refused acquires and foreign releases to
-/// every peer, and a peer whose replica had not seen the holder accepted the
-/// refused terminal as holder. An implausible claim likewise propagated as a
-/// handover request naming no table and no requester.
+/// and table-claim frames, a garbled-stamp table-status frame, a KDS
+/// recall this terminal refuses whole, and a CRDT batch mixing two
+/// stamped tenants: those wait for their verdict below, because re-broadcasting first announced refused acquires and foreign
+/// releases to every peer, and a peer whose replica had not seen the holder
+/// accepted the refused terminal as holder. An implausible claim likewise
+/// propagated as a handover request naming no table and no requester, a
+/// garbled stamp as a floor-plan wedge, an implausible or
+/// unbelievable-stamp recall as a ticket move no peer may legitimately
+/// apply, and a mixed-tenant batch as another tenant's mutations
+/// smuggled into a peer store's outbox behind this store's item.
 ///
 /// Each arm announces only what LANDED: the emits used to be unconditional,
 /// so a foreign-tenant CRDT batch, a batch every store failed to apply, a
@@ -481,20 +486,72 @@ fn apply_uplink_table_status(
 
 /// Whether an uplink frame's peer re-broadcast must wait for its
 /// verdict: the lease tracker for a table-lease transition, the
-/// plausibility gate for a table-claim request. Only a frame that
-/// parses as one of those is judged here; every other frame --
-/// including a table frame this build cannot parse, which a newer
-/// peer may still understand -- keeps the immediate raw
-/// re-broadcast.
+/// plausibility gate for a table-claim request, the stamp gate for
+/// a table-status transition, the plausibility gates for a KDS
+/// recall, and a CRDT batch mixing two stamped tenants. A status
+/// frame whose stamp does not parse is refused whole by the receive arm (no producer mints a non-RFC-3339
+/// stamp, and a text-order freshness rule would let it wedge a
+/// peer's floor plan), as is a recall whose target status no
+/// producer emits (cancelled/served publish nothing, ready has its
+/// own event, so an older peer without the gate would cancel or
+/// serve a live ticket) or whose stamp is unbelievable (a
+/// far-future stamp defeats the stale-recall guard and un-serves a
+/// finished ticket there). Forwarding any of those raw before the
+/// verdict handed peers a frame this terminal had already judged
+/// unapplyable; deferred, they are never re-broadcast. A parseable
+/// status frame and a plausible recall keep the immediate
+/// re-broadcast: a peer holding the unique copy still needs them,
+/// and only the holder can judge freshness or staleness. A
+/// line-scoped recall also keeps it: the wire contract defines
+/// that scope, so a peer with a line-recall writer may legitimately
+/// apply it even though this shell cannot. A mixed-tenant CRDT
+/// batch is judged against no store at all: only mixing two
+/// stamped tenants fails that judgement, and such a batch belongs
+/// to no single store -- the receive arm refuses it whole for
+/// every open store, while applying it anywhere inserts the whole
+/// batch into that store's outbox -- so deferred, it is never
+/// re-broadcast. A single-tenant batch (foreign here, blank items
+/// included) keeps the immediate re-broadcast: a peer holding
+/// that tenant still needs it. Only a frame that
+/// parses as one of these is judged here; every other frame --
+/// including a frame this build cannot parse, which a newer peer
+/// may still understand -- keeps the immediate raw re-broadcast.
 pub(crate) fn uplink_rebroadcast_deferred(raw_msg: &str) -> bool {
     let trimmed = raw_msg.trim();
-    trimmed.starts_with(crate::lan_server::TABLE_EVENT_TAG_PREFIX)
-        && matches!(
-            serde_json::from_str::<crate::lan_server::TableSyncEvent>(trimmed),
-            Ok(crate::lan_server::TableSyncEvent::LockAcquired(_)
-                | crate::lan_server::TableSyncEvent::LockReleased(_)
-                | crate::lan_server::TableSyncEvent::ClaimRequested(_))
-        )
+    if trimmed.starts_with(crate::lan_server::KDS_EVENT_TAG_PREFIX) {
+        return match serde_json::from_str::<crate::lan_server::KdsSyncEvent>(trimmed) {
+            Ok(crate::lan_server::KdsSyncEvent::Recalled(recalled)) => {
+                !matches!(recalled.recall_to.as_str(), "preparing" | "pending")
+                    || foundation::timestamp::bounded_stamp(&recalled.occurred_at).is_err()
+            }
+            _ => false,
+        };
+    }
+    if trimmed.starts_with(crate::lan_server::CRDT_EVENT_TAG_PREFIX) {
+        return match serde_json::from_str::<crate::lan_server::CrdtSyncEvent>(trimmed) {
+            Ok(crate::lan_server::CrdtSyncEvent::DeltaBroadcast(delta)) => {
+                !crdt_batch_belongs_to_store(
+                    None,
+                    delta.batch.iter().map(|item| item.tenant_id.as_str()),
+                )
+            }
+            Err(_) => false,
+        };
+    }
+    if !trimmed.starts_with(crate::lan_server::TABLE_EVENT_TAG_PREFIX) {
+        return false;
+    }
+    match serde_json::from_str::<crate::lan_server::TableSyncEvent>(trimmed) {
+        Ok(
+            crate::lan_server::TableSyncEvent::LockAcquired(_)
+            | crate::lan_server::TableSyncEvent::LockReleased(_)
+            | crate::lan_server::TableSyncEvent::ClaimRequested(_),
+        ) => true,
+        Ok(crate::lan_server::TableSyncEvent::StatusChanged(change)) => {
+            foundation::timestamp::parse_stamp(&change.occurred_at).is_none()
+        }
+        Err(_) => false,
+    }
 }
 
 /// Judge a batch against the store tenant as READ, not as defaulted.

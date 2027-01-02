@@ -1958,3 +1958,86 @@ fn statement_over_vm_budget_aborts_and_connection_recovers() {
     db.exec("INSERT INTO plugin_4_test_items VALUES (1)")
         .unwrap();
 }
+
+// ── Host-reaching SQL functions: a call names no table ─────────────
+
+/// `load_extension`, `readfile` and `writefile` reach outside the
+/// database — native code, arbitrary file read, arbitrary file write —
+/// yet name no table, so the prefix scan has nothing to refuse and the
+/// call validated clean. They are absent or disabled on a default
+/// SQLite connection, which is the only reason this was latent:
+/// `PluginDb::new` takes a host-owned connection, and a host that
+/// enabled extension loading (or registered the file functions, as
+/// several SQLite embeddings do) would hand every plugin those doors
+/// with its SQL. The validator must refuse the call itself, in every
+/// position a call can hide: bare, spaced or comment-separated before
+/// the paren, nested in a write, and in a column default.
+#[test]
+fn validate_sql_rejects_host_reaching_function_calls() {
+    let prefix = "plugin_4_test_";
+    for sql in [
+        "SELECT load_extension('/tmp/evil.so')",
+        "SELECT LOAD_EXTENSION ('/tmp/evil.so')",
+        "SELECT readfile('/etc/passwd') FROM plugin_4_test_items",
+        "SELECT * FROM plugin_4_test_items WHERE note = readfile/**/('/etc/passwd')",
+        "INSERT INTO plugin_4_test_items (note) VALUES (writefile('/tmp/x', 'y'))",
+        "SELECT WriteFile('/tmp/x', note) FROM plugin_4_test_items",
+        "CREATE TABLE plugin_4_test_items (note TEXT DEFAULT (readfile('/etc/passwd')))",
+    ] {
+        let err = validate_sql(sql, prefix).unwrap_err();
+        assert!(
+            matches!(err, PluginError::PermissionDenied(_)),
+            "host-reaching function call must refuse as permission denied: {sql} -> {err:?}"
+        );
+    }
+}
+
+/// The refusal is for the CALL, not the name: the same words as column
+/// names, aliases, longer function names, string data and comment text
+/// are legitimate plugin SQL and must keep validating.
+#[test]
+fn validate_sql_still_accepts_blocked_function_names_as_data() {
+    let prefix = "plugin_4_test_";
+    for sql in [
+        "SELECT readfile, writefile, load_extension FROM plugin_4_test_items",
+        "SELECT count(readfile) AS n FROM plugin_4_test_items",
+        "SELECT note AS readfile FROM plugin_4_test_items",
+        "SELECT xload_extension(note), readfile2(note) FROM plugin_4_test_items",
+        "INSERT INTO plugin_4_test_items (note) VALUES ('load_extension(')",
+        "SELECT note FROM plugin_4_test_items -- readfile('/etc/passwd')\n",
+    ] {
+        assert!(
+            validate_sql(sql, prefix).is_ok(),
+            "blocked function name as data must still pass: {sql} -> {:?}",
+            validate_sql(sql, prefix)
+        );
+    }
+}
+
+/// Every door funnels through the validator, so the refusal must land
+/// identically at exec, query and execute — as PermissionDenied, not
+/// as whatever error the engine happens to give for a function it may
+/// or may not have.
+#[test]
+fn host_reaching_function_calls_refuse_at_every_door() {
+    let db = make_db("test");
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER PRIMARY KEY, note TEXT)")
+        .unwrap();
+    for err in [
+        db.exec("INSERT INTO plugin_4_test_items (note) VALUES (readfile('/etc/passwd'))")
+            .unwrap_err(),
+        db.query("SELECT load_extension('/tmp/evil.so') AS x")
+            .unwrap_err(),
+        db.execute("SELECT writefile('/tmp/x', 'y')").unwrap_err(),
+    ] {
+        assert!(
+            matches!(err, PluginError::PermissionDenied(_)),
+            "host-reaching function call must refuse as permission denied: {err:?}"
+        );
+    }
+    // Nothing was stored by the refused insert.
+    let count = db
+        .query("SELECT count(*) AS n FROM plugin_4_test_items")
+        .unwrap();
+    assert_eq!(count, r#"[{"n":0}]"#);
+}

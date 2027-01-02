@@ -392,7 +392,9 @@ function mergedBillHold(
     cart_data: JSON.stringify(destParsed),
     item_count: combinedLines.length,
     total_minor: destFull.total_minor + srcFull.total_minor,
-    currency: destFull.currency || srcFull.currency || storeCurrency,
+    // Trimmed like mergePriceConflict reads them: a whitespace-only code
+    // is blank (store currency), not a code to stamp on the combined tab.
+    currency: destFull.currency.trim() || srcFull.currency.trim() || storeCurrency,
     bill_type: 'open_bill',
     customer_name: mergedCustomer,
     ...(deductionLocationId ? { deduction_location_id: deductionLocationId } : {}),
@@ -3295,6 +3297,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       const priceConflict = mergePriceConflict(
         { currency: destFull.currency, cartData: destFull.cart_data },
         { currency: srcFull.currency, cartData: srcFull.cart_data },
+        storeCurrency,
       );
       if (priceConflict) {
         addToast({

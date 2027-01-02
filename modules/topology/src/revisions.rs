@@ -166,7 +166,10 @@ pub fn list_topology_revision_summaries(
 ) -> Result<Vec<TopologyRevisionSummary>, TopologyError> {
     query_revision_summaries(
         conn,
-        &format!("{SUMMARY_SELECT} WHERE branch_id = ?1 ORDER BY revision DESC LIMIT ?2"),
+        &format!(
+            "{SUMMARY_SELECT} WHERE branch_id = ?1 COLLATE BINARY \
+             ORDER BY revision DESC LIMIT ?2"
+        ),
         params![branch_id, limit as i64],
     )
 }
@@ -184,7 +187,8 @@ pub fn list_topology_revision_summaries_scoped(
     query_revision_summaries(
         conn,
         &format!(
-            "{SUMMARY_SELECT} WHERE branch_id = ?1 AND tenant_id = ?2 AND org_id = ?3 \
+            "{SUMMARY_SELECT} WHERE branch_id = ?1 COLLATE BINARY \
+             AND tenant_id = ?2 COLLATE BINARY AND org_id = ?3 COLLATE BINARY \
              ORDER BY revision DESC LIMIT ?4"
         ),
         params![branch_id, tenant_id, org_id, limit as i64],
@@ -255,29 +259,43 @@ pub fn load_topology_revision_row(
 ) -> Result<TopologyRevisionLookup, TopologyError> {
     // `diagram` is read as Option<String>; the row's existence is probed
     // separately, so a deflated row is not mistaken for a missing one.
-    let row: Option<TopologyRevisionRowTuple> = conn
-        .query_row(
-            "SELECT diagram, change_note, published_at, published_by,
-                    contract_schema_version, org_id, actor, key_id, signature, base_revision
-             FROM topology_revisions
-             WHERE branch_id = ?1 AND revision = ?2",
-            params![branch_id, revision],
-            |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                    r.get(6)?,
-                    r.get(7)?,
-                    r.get(8)?,
-                    r.get(9)?,
-                ))
-            },
-        )
-        .optional()?;
+    // The branch match pins `COLLATE BINARY`, the twin of the staff/crm
+    // exact-id lookups: identity must not loosen to whatever collation
+    // a rebuilt/restored table declares, or a case-variant (NOCASE) or
+    // padded (RTRIM) branch spelling would list, restore, pin, and
+    // retention-rank another branch's history as its own. Every
+    // `branch_id`/`tenant_id`/`org_id` predicate in this module and in
+    // replication carries the same pin for the same reason. Two rows
+    // for one (branch, revision) — possible only without the UNIQUE
+    // constraint — refuse as ambiguous instead of first-row-wins: the
+    // rows can disagree on the diagram a restore would publish.
+    let mut stmt = conn.prepare(
+        "SELECT diagram, change_note, published_at, published_by,
+                contract_schema_version, org_id, actor, key_id, signature, base_revision
+         FROM topology_revisions
+         WHERE branch_id = ?1 COLLATE BINARY AND revision = ?2
+         LIMIT 2",
+    )?;
+    let mut rows = stmt.query_map(params![branch_id, revision], |r| {
+        Ok((
+            r.get(0)?,
+            r.get(1)?,
+            r.get(2)?,
+            r.get(3)?,
+            r.get(4)?,
+            r.get(5)?,
+            r.get(6)?,
+            r.get(7)?,
+            r.get(8)?,
+            r.get(9)?,
+        ))
+    })?;
+    let row: Option<TopologyRevisionRowTuple> = rows.next().transpose()?;
+    if rows.next().transpose()?.is_some() {
+        return Err(TopologyError::Invalid(format!(
+            "topology revision {revision} for branch {branch_id} matches more than one row; identity is ambiguous"
+        )));
+    }
 
     let Some((
         diagram,
@@ -343,7 +361,7 @@ fn unpinned_cutoff_revision(
     Ok(conn
         .query_row(
             "SELECT revision FROM topology_revisions
-             WHERE branch_id = ?1 AND pinned = 0
+             WHERE branch_id = ?1 COLLATE BINARY AND pinned = 0
              ORDER BY revision DESC
              LIMIT 1 OFFSET ?2",
             params![branch_id, offset],
@@ -384,7 +402,7 @@ pub fn set_topology_revision_pinned(
     let tx = conn.unchecked_transaction()?;
     let changed = tx.execute(
         "UPDATE topology_revisions SET pinned = ?1
-         WHERE branch_id = ?2 AND revision = ?3",
+         WHERE branch_id = ?2 COLLATE BINARY AND revision = ?3",
         params![pinned as i64, branch_id, revision],
     )?;
     if changed == 0 {
@@ -399,7 +417,7 @@ pub fn set_topology_revision_pinned(
 
     let restorable: bool = tx.query_row(
         "SELECT (diagram IS NOT NULL) FROM topology_revisions
-         WHERE branch_id = ?1 AND revision = ?2",
+         WHERE branch_id = ?1 COLLATE BINARY AND revision = ?2",
         params![branch_id, revision],
         |r| exact_bool_row("restorable", r, 0),
     )?;
@@ -466,7 +484,7 @@ pub fn cleanup_old_topology_revisions(
     // that has ever Applied.
     let branches: Vec<String> = {
         let mut stmt = conn.prepare(
-            "SELECT DISTINCT branch_id FROM topology_revisions
+            "SELECT DISTINCT branch_id COLLATE BINARY FROM topology_revisions
              WHERE diagram IS NOT NULL AND pinned = 0",
         )?;
         stmt.query_map([], |r| r.get::<_, String>(0))?
@@ -485,7 +503,8 @@ pub fn cleanup_old_topology_revisions(
         deflated += conn.execute(
             "UPDATE topology_revisions
              SET diagram = NULL
-             WHERE branch_id = ?1 AND pinned = 0 AND diagram IS NOT NULL AND revision <= ?2",
+             WHERE branch_id = ?1 COLLATE BINARY AND pinned = 0
+               AND diagram IS NOT NULL AND revision <= ?2",
             params![branch_id, cutoff],
         )?;
     }

@@ -2066,7 +2066,7 @@ func TestSignedPayload_PaidKeyOmitsTrialFields(t *testing.T) {
 	body := strings.NewReader(`{
 		"key": "OZ-PAIDPC-001",
 		"email": "paidphasec001@example.com",
-		"machine_id": "paidpcmach0001"
+		"machine_id": "paidpcmach00001"
 	}`)
 	req := httptest.NewRequest("POST", "/api/v1/license/activate", body)
 	req.Header.Set("Content-Type", "application/json")
@@ -3985,7 +3985,7 @@ func lifecycleStep_step2_reactivate_same_key_returns_cached_subscription(t *test
 		"key": "%s",
 		"email": "%s",
 		"machine_id": "%s"
-	}`, lifecycleKey1, lifecycleEmail, "lifecycmac002b"))
+	}`, lifecycleKey1, lifecycleEmail, "lifecycmac0002b"))
 	req2 := httptest.NewRequest("POST", "/api/v1/license/activate", body2)
 	req2.Header.Set("Content-Type", "application/json")
 	rec2 := httptest.NewRecorder()
@@ -4024,7 +4024,7 @@ func lifecycleStep_step2c_recovery_required_repeat(t *testing.T, env *lifecycleE
 		"key": "%s",
 		"email": "%s",
 		"machine_id": "%s"
-	}`, lifecycleKey1, lifecycleEmail, "lifecycmac002c"))
+	}`, lifecycleKey1, lifecycleEmail, "lifecycmac0002b"))
 	req := httptest.NewRequest("POST", "/api/v1/license/activate", body)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()

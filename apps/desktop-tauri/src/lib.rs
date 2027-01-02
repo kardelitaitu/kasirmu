@@ -129,6 +129,12 @@ pub fn run() {
         platform_instance_guard::Acquisition::AlreadyRunning => {
             std::process::exit(0);
         }
+        platform_instance_guard::Acquisition::Failed(error) => {
+            // The tracing subscriber is initialized below, so this early boot failure
+            // must go directly to stderr or the diagnostic is lost before exit.
+            eprintln!("failed to acquire single-instance guard: {error:?}");
+            std::process::exit(1);
+        }
     };
 
     // Initialise tokio-console before any other tracing setup.

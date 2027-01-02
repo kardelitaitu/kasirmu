@@ -858,6 +858,205 @@ fn a_remote_table_status_is_applied_and_announced_once() {
 }
 
 #[test]
+fn a_garbled_stamp_status_change_is_not_rebroadcast_to_peers() {
+    use kasirmu_lan::TableStatusChanged;
+
+    // The receive arm refuses a garbled-stamp status frame whole:
+    // no producer mints a non-RFC-3339 stamp, and core's text-order
+    // freshness fallback would let "zzzz..." wedge the floor plan.
+    // But the frame was still re-broadcast raw to every other peer
+    // BEFORE that verdict -- the lease/claim arms defer for exactly
+    // this reason -- so this terminal forwarded a frame it had just
+    // judged unapplyable to peers whose older freshness rule would
+    // apply and store it. A frame no peer may legitimately apply
+    // must not be forwarded; a parseable one keeps the immediate
+    // re-broadcast (a peer holding the unique copy still needs it).
+    let probe = UplinkProbe::new();
+    probe
+        .manager
+        .open_store("store-pos")
+        .expect("open the store");
+    let table = kasirmu_core::Table {
+        id: "T1".to_string(),
+        name: "Table 1".to_string(),
+        capacity: 4,
+        pos_x: 0.0,
+        pos_y: 0.0,
+        shape: "square".to_string(),
+        width: 80.0,
+        height: 80.0,
+        status: "occupied".to_string(),
+        active_sale_id: None,
+        section: String::default(),
+        active: true,
+        sort_order: 0,
+        created_at: now(),
+        updated_at: now(),
+    };
+    probe.run(
+        &serde_json::to_string(&TableSyncEvent::StatusChanged(TableStatusChanged {
+            table: table.clone(),
+            occurred_at: "zzzz-not-a-stamp".to_string(),
+        }))
+        .expect("wire form"),
+    );
+    assert_eq!(
+        probe.broadcast_count(),
+        0,
+        "a garbled-stamp status frame must not be forwarded to peers"
+    );
+    assert!(probe.emit_names().is_empty());
+
+    probe.run(
+        &serde_json::to_string(&TableSyncEvent::StatusChanged(TableStatusChanged {
+            table,
+            occurred_at: now(),
+        }))
+        .expect("wire form"),
+    );
+    assert_eq!(
+        probe.broadcast_count(),
+        1,
+        "a parseable status frame keeps the immediate re-broadcast"
+    );
+}
+
+#[test]
+fn a_refused_kds_recall_is_not_rebroadcast_to_peers() {
+    // The receive arm refuses a recall whole when its target status
+    // is one no producer emits (both producers publish Recalled only
+    // for preparing/pending; cancelled/served publish nothing, ready
+    // has its own event) or its stamp is unbelievable (a far-future
+    // stamp defeats the stale-recall guard and un-serves a finished
+    // ticket). But the frame was still re-broadcast raw to every
+    // other peer BEFORE that verdict -- the table lease/claim/status
+    // arms defer for exactly this reason -- so this terminal
+    // forwarded a frame it had just judged unapplyable to peers
+    // whose older receive arm would apply it: a "cancelled" recall
+    // cancelling a live ticket there. A recall no peer may
+    // legitimately apply must not be forwarded; a plausible one
+    // keeps the immediate re-broadcast (a peer holding the unique
+    // copy of the ticket still needs it).
+    let probe = UplinkProbe::new();
+    probe
+        .manager
+        .open_store("store-pos")
+        .expect("open the store");
+    let recall = |recall_to: &str, occurred_at: String| {
+        serde_json::to_string(&KdsSyncEvent::Recalled(KdsOrderRecalled {
+            kds_order_id: "kds-1".into(),
+            sale_id: "sale-1".into(),
+            line_item_id: None,
+            stations: vec![],
+            recall_to: recall_to.into(),
+            reason: None,
+            occurred_at,
+        }))
+        .expect("wire form")
+    };
+
+    probe.run(&recall("cancelled", now()));
+    assert_eq!(
+        probe.broadcast_count(),
+        0,
+        "an implausible-target recall must not be forwarded to peers"
+    );
+    assert_eq!(probe.kds_announce_count(), 0);
+
+    probe.run(&recall("preparing", "2999-01-01T00:00:00.000Z".to_string()));
+    assert_eq!(
+        probe.broadcast_count(),
+        0,
+        "an unbelievable-stamp recall must not be forwarded to peers"
+    );
+    assert_eq!(probe.kds_announce_count(), 0);
+
+    probe.run(&recall("preparing", now()));
+    assert_eq!(
+        probe.broadcast_count(),
+        1,
+        "a plausible recall keeps the immediate re-broadcast"
+    );
+}
+
+#[test]
+fn a_mixed_tenant_crdt_batch_is_not_rebroadcast_to_peers() {
+    // One batch belongs to one store: the receive arm judges EVERY
+    // item, so a batch mixing two stamped tenants is refused whole
+    // for every open store, stamped or not -- it cannot belong to a
+    // single store, and applying it inserts the whole batch into
+    // that store's outbox, carrying the other tenant's mutations on
+    // to the cloud. But the frame was still re-broadcast raw to
+    // every other peer BEFORE that verdict -- the lease/claim/
+    // status/recall arms defer for exactly this reason -- so this
+    // terminal forwarded a batch it had just judged unapplyable to
+    // peers whose older first-item judgement would apply it whole.
+    // A batch no peer may legitimately apply must not be forwarded;
+    // a single-tenant batch keeps the immediate re-broadcast (a peer
+    // holding that tenant still needs it), and a blank unstamped
+    // item beside this store's tenant keeps the legacy apply.
+    let probe = UplinkProbe::new();
+    let conn = probe.manager.open_store("store-pos").expect("open a store");
+    {
+        let db = conn.lock().expect("lock the store");
+        kasirmu_core::Settings::set(&db, "license.tenant_id", "tenant-local").expect("stamp");
+    }
+    let item = |id: &str, tenant: &str| foundation::sync_wire::OfflineQueueItem {
+        id: id.to_string(),
+        action: "complete_sale".to_string(),
+        payload: "{}".to_string(),
+        status: foundation::sync_wire::OfflineQueueStatus::Pending,
+        retry_count: 0,
+        last_error: None,
+        tenant_id: tenant.to_string(),
+        created_at: now(),
+        synced_at: None,
+        priority: foundation::sync_wire::SyncPriority::Normal,
+        origin_terminal_id: None,
+        sale_id: None,
+        v: 1,
+    };
+    let wire = |batch: Vec<foundation::sync_wire::OfflineQueueItem>| {
+        serde_json::to_string(&CrdtSyncEvent::DeltaBroadcast(CrdtDeltaBroadcast {
+            batch,
+            origin_terminal_id: "term-remote".to_string(),
+            occurred_at: now(),
+        }))
+        .expect("wire form")
+    };
+
+    probe.run(&wire(vec![
+        item("item-mixed-local", "tenant-local"),
+        item("item-mixed-foreign", "tenant-elsewhere"),
+    ]));
+    assert_eq!(
+        probe.broadcast_count(),
+        0,
+        "a mixed-tenant batch must not be forwarded to peers"
+    );
+    assert!(probe.emit_names().is_empty());
+
+    probe.run(&wire(vec![item("item-foreign", "tenant-elsewhere")]));
+    assert_eq!(
+        probe.broadcast_count(),
+        1,
+        "a single-tenant foreign batch keeps the relay to its holder"
+    );
+    assert!(probe.emit_names().is_empty());
+
+    probe.run(&wire(vec![
+        item("item-blank", ""),
+        item("item-local", "tenant-local"),
+    ]));
+    assert_eq!(probe.broadcast_count(), 2);
+    assert_eq!(
+        probe.emit_names(),
+        vec!["sync:crdt-delta-received".to_string()],
+        "a blank unstamped item beside the local tenant still applies"
+    );
+}
+
+#[test]
 fn a_status_change_for_an_unknown_table_announces_nothing() {
     use kasirmu_lan::TableStatusChanged;
 

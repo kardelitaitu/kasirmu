@@ -60,6 +60,13 @@ impl Drop for InstanceGuard {
 unsafe impl Send for InstanceGuard {}
 unsafe impl Sync for InstanceGuard {}
 
+/// Why acquiring the single-instance guard failed before contention was established.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcquisitionError {
+    /// The operating system could not create or open the named mutex.
+    MutexCreationFailed(u32),
+}
+
 /// Outcome of attempting to acquire single-instance ownership.
 #[derive(Debug)]
 pub enum Acquisition {
@@ -67,6 +74,8 @@ pub enum Acquisition {
     Acquired(InstanceGuard),
     /// Another instance is already running or holding the lock. The caller should exit cleanly.
     AlreadyRunning,
+    /// The guard could not determine ownership because the OS operation failed.
+    Failed(AcquisitionError),
 }
 
 /// The named-mutex identity two launches contend for. This string is a
@@ -118,8 +127,7 @@ type Dword = u32;
 type WideStrPtr = *const u16;
 
 /// GetLastError value meaning the named object already existed.
-#[cfg(windows)]
-const ERROR_ALREADY_EXISTS: Dword = 183;
+const ERROR_ALREADY_EXISTS: u32 = 183;
 /// ShowWindow flag: restore a minimised or maximised window to its normal size.
 #[cfg(windows)]
 const SW_RESTORE: i32 = 9;
@@ -192,10 +200,35 @@ fn to_wide(s: &str) -> Vec<u16> {
         .collect()
 }
 
+/// Classify the result of `CreateMutexW` before any handle cleanup.
+///
+/// A null handle means the OS operation failed and must never be reported as contention.
+/// A non-null handle with `ERROR_ALREADY_EXISTS` means the named mutex is held by another
+/// process; any other non-null result grants ownership to this process.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn classify_mutex_result(
+    handle_is_non_null: bool,
+    error_code: u32,
+) -> Result<bool, AcquisitionError> {
+    if !handle_is_non_null {
+        return Err(AcquisitionError::MutexCreationFailed(error_code));
+    }
+    Ok(error_code != ERROR_ALREADY_EXISTS)
+}
+
 /// Convert a handoff deadline to the bounded millisecond value Win32 accepts.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn handoff_timeout_millis(timeout: std::time::Duration) -> u32 {
     timeout.as_millis().clamp(1, u32::MAX as u128) as u32
+}
+
+/// Bound the contention retry sleep by the remaining acquisition deadline.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn acquisition_retry_delay(
+    timeout: std::time::Duration,
+    elapsed: std::time::Duration,
+) -> std::time::Duration {
+    std::time::Duration::from_millis(50).min(timeout.saturating_sub(elapsed))
 }
 
 /// The Windows acquisition loop: claim the mutex, or find the holder and hand off to it.
@@ -221,8 +254,10 @@ fn acquire_windows(mutex_name: &str, timeout: std::time::Duration) -> Acquisitio
         // describes, the only interval in which the value means anything.
         let err = unsafe { GetLastError() };
 
-        if !handle.is_null() && err != ERROR_ALREADY_EXISTS {
-            return Acquisition::Acquired(InstanceGuard { handle });
+        match classify_mutex_result(!handle.is_null(), err) {
+            Ok(true) => return Acquisition::Acquired(InstanceGuard { handle }),
+            Ok(false) => {}
+            Err(error) => return Acquisition::Failed(error),
         }
 
         if !handle.is_null() {
@@ -299,7 +334,7 @@ fn acquire_windows(mutex_name: &str, timeout: std::time::Duration) -> Acquisitio
             return Acquisition::AlreadyRunning;
         }
 
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::thread::sleep(acquisition_retry_delay(timeout, start.elapsed()));
     }
 }
 

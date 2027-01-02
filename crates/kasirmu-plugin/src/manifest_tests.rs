@@ -72,7 +72,6 @@ license = "MIT"
 
 [capabilities]
 scripts = ["a.lua", "b.lua"]
-drivers = ["printer.so"]
 hooks = ["on_sale", "on_refund"]
 
 [permissions]
@@ -93,7 +92,7 @@ allow_http = false
     assert_eq!(manifest.plugin.author.as_deref(), Some("Alice"));
     assert_eq!(manifest.plugin.license.as_deref(), Some("MIT"));
     assert_eq!(manifest.capabilities.scripts.len(), 2);
-    assert_eq!(manifest.capabilities.drivers.len(), 1);
+    assert!(manifest.capabilities.drivers.is_empty());
     assert_eq!(manifest.capabilities.hooks.len(), 2);
     assert!(!manifest.permissions.allow_network);
     assert!(!manifest.permissions.allow_filesystem);
@@ -158,6 +157,42 @@ required_permissions = ["cart:read"]
     let path = dir.path().join("plugin.toml");
     std::fs::write(&path, toml).unwrap();
     PluginManifest::load(&path).expect("explicit false must not fail the manifest");
+}
+
+/// Native drivers are declared in the manifest schema but nothing in
+/// the host loads them, and the signature digest does not cover the
+/// declaration -- so a signed plugin could gain a `drivers` entry after
+/// signing without invalidating its signature, and an operator reading
+/// the manifest would believe native code runs when none does. Like the
+/// unsupported `allow_*` flags, a non-empty declaration must refuse
+/// loudly instead of being silently ignored; an explicit empty list
+/// declares nothing and stays valid.
+#[test]
+fn declared_native_drivers_fail_closed() {
+    let dir = kasirmu_test_support::tempdir();
+    let path = dir.path().join("plugin.toml");
+    std::fs::write(
+        &path,
+        "[plugin]\nname = \"driverful\"\nversion = \"1.0.0\"\n\n[capabilities]\ndrivers = [\"printer.so\"]\n\n[permissions]\nrequired_permissions = [\"cart:read\"]\n",
+    )
+    .unwrap();
+    let err = PluginManifest::load(&path)
+        .expect_err("a declared but unimplemented native driver must not load");
+    assert!(
+        matches!(err, PluginError::Manifest(_)),
+        "expected Manifest refusal, got {err:?}"
+    );
+    assert!(
+        err.to_string().contains("drivers"),
+        "refusal must name the drivers declaration: {err}"
+    );
+
+    std::fs::write(
+        &path,
+        "[plugin]\nname = \"driverless\"\nversion = \"1.0.0\"\n\n[capabilities]\ndrivers = []\n",
+    )
+    .unwrap();
+    PluginManifest::load(&path).expect("explicit empty drivers list must load");
 }
 
 #[test]
@@ -702,14 +737,10 @@ fn manifest_declarations_at_exact_caps_are_accepted() {
     let path = dir.path().join("plugin.toml");
     let toml = format!(
         "[plugin]\nname = \"p\"\nversion = \"1.0.0\"\n\
-         [capabilities]\nscripts = [{}]\ndrivers = [{}]\nhooks = [{}]\n\
+         [capabilities]\nscripts = [{}]\nhooks = [{}]\n\
          [permissions]\nrequired_permissions = [{}]\n",
         (0..64)
             .map(|i| format!("\"s{i}.lua\""))
-            .collect::<Vec<_>>()
-            .join(","),
-        (0..64)
-            .map(|i| format!("\"d{i}.so\""))
             .collect::<Vec<_>>()
             .join(","),
         (0..128)
@@ -721,7 +752,7 @@ fn manifest_declarations_at_exact_caps_are_accepted() {
     std::fs::write(&path, toml).unwrap();
     let manifest = PluginManifest::load(&path).expect("at-cap declarations must load");
     assert_eq!(manifest.capabilities.scripts.len(), 64);
-    assert_eq!(manifest.capabilities.drivers.len(), 64);
+    assert!(manifest.capabilities.drivers.is_empty());
     assert_eq!(manifest.capabilities.hooks.len(), 128);
     assert_eq!(manifest.permissions.required_permissions.len(), 64);
 }

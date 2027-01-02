@@ -396,7 +396,12 @@ async fn apply_boot_decision(state: &AppState, image_dir: PathBuf, decision: Lan
 /// Persist a LAN save; a discovery toggle change that actually
 /// persisted audits `discovery_toggled` (ADR-88 D7/D8) — every
 /// caller is a save success path, so a refused/rolled-back save
-/// never claims a toggle happened.
+/// never claims a toggle happened. The audit is bound to
+/// `authorized_store`, the store the save's gate judged:
+/// re-resolving here would audit the toggle into a foreign
+/// branch that became primary while the listener still served
+/// the authorized store (the disable/same-config saves stay
+/// legitimate then, and their status is bound the same way).
 async fn persist_lan(
     state: &AppState,
     enabled: bool,
@@ -404,6 +409,7 @@ async fn persist_lan(
     port: u16,
     discovery: bool,
     toggled: bool,
+    authorized_store: &str,
 ) -> Result<(), AppError> {
     let db = state.db.lock().await;
     lan_doors::persist_lan_settings(&db, enabled, bind, port, discovery)
@@ -411,7 +417,7 @@ async fn persist_lan(
     drop(db);
     if toggled {
         let detail = if discovery { "enabled" } else { "disabled" };
-        emit_security(state, "discovery_toggled", detail, None).await;
+        emit_security(state, "discovery_toggled", detail, Some(authorized_store)).await;
     }
     Ok(())
 }
@@ -564,6 +570,7 @@ async fn update_config_door_with_image_dir(
             plan.port,
             plan.discovery,
             plan.toggled,
+            &authorized,
         )
         .await?;
         let was_on = previous.enabled || running.is_some();
@@ -640,6 +647,7 @@ async fn apply_enabled_lan_save(
             plan.port,
             plan.discovery,
             plan.toggled,
+            plan.authorized,
         )
         .await?;
         if let Some(handle) = state.local_api_lan.lock().await.as_ref() {
@@ -673,6 +681,7 @@ async fn apply_enabled_lan_save(
                 plan.port,
                 plan.discovery,
                 plan.toggled,
+                plan.authorized,
             )
             .await
             {
@@ -703,6 +712,7 @@ async fn apply_enabled_lan_save(
                         plan.port,
                         plan.discovery,
                         plan.toggled,
+                        plan.authorized,
                     )
                     .await
                     {

@@ -1961,3 +1961,124 @@ fn get_customer_refuses_duplicate_id_rows() {
     assert_eq!(single.loyalty_points, 700);
     assert_eq!(single.total_spent_minor, 54321);
 }
+
+/// A live row scanned before its erased twin must not free the id:
+/// the erased-id check on the create door read only the first
+/// matching row, so in a rebuilt/restored table without the primary
+/// key a live-plus-erased duplicate pair planted a fresh customer
+/// over the tombstone whenever the live row scanned first —
+/// resurrecting an identity that was erased, with new PII and
+/// balances, while the erased-first ordering refused. The verdict
+/// must not depend on scan order: any erased row retires the id.
+#[test]
+fn create_refuses_erased_id_behind_a_live_duplicate_row() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE customers;
+         CREATE TABLE customers (
+             id TEXT, name TEXT NOT NULL,
+             email TEXT, phone TEXT,
+             loyalty_points INTEGER NOT NULL DEFAULT 0,
+             total_spent_minor INTEGER NOT NULL DEFAULT 0,
+             currency TEXT NOT NULL DEFAULT 'USD',
+             notes TEXT NOT NULL DEFAULT '',
+             created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+             erased_at TEXT
+         );
+         INSERT INTO customers
+             (id, name, loyalty_points, total_spent_minor, currency,
+              created_at, updated_at, erased_at)
+         VALUES
+             ('cust-live-first', 'Sari', 900, 12345, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL),
+             ('cust-live-first', 'Erased customer', 0, 0, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z',
+              '2025-06-01T00:00:00.000Z'),
+             ('cust-erased-first', 'Erased customer', 0, 0, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z',
+              '2025-06-01T00:00:00.000Z'),
+             ('cust-erased-first', 'Sari', 900, 12345, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL);",
+    )
+    .unwrap();
+    let repo = CrmRepository::new(&conn);
+
+    for id in ["cust-live-first", "cust-erased-first"] {
+        let tx = conn.unchecked_transaction().unwrap();
+        let err = repo
+            .create_customer_tx(&tx, &make_customer(id, "Resurrected"))
+            .unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "id"),
+            "{id}: an erased twin retires the id in either scan order, got {err:?}"
+        );
+        drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM customers WHERE id = ?1",
+                rusqlite::params![id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 2, "{id}: the refused create must plant no row");
+    }
+}
+
+/// A live row beside its erased twin must not resurrect the retired
+/// identity on the read door: `get_customer` filtered tombstones out
+/// before judging multiplicity, so in a rebuilt/restored table
+/// without the primary key a live-plus-erased pair presented the
+/// live row — loyalty points and lifetime spend included — for an
+/// id the create door refuses as permanently erased, in either scan
+/// order. The read verdict must match: any erased twin beside a
+/// live row refuses as an ambiguous/retired identity, never a
+/// balance. An erased row alone still reads absent (pinned above),
+/// and a single live row on the same rebuilt schema still resolves.
+#[test]
+fn get_customer_refuses_live_row_beside_erased_twin() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE customers;
+         CREATE TABLE customers (
+             id TEXT, name TEXT NOT NULL,
+             email TEXT, phone TEXT,
+             loyalty_points INTEGER NOT NULL DEFAULT 0,
+             total_spent_minor INTEGER NOT NULL DEFAULT 0,
+             currency TEXT NOT NULL DEFAULT 'USD',
+             notes TEXT NOT NULL DEFAULT '',
+             created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+             erased_at TEXT
+         );
+         INSERT INTO customers
+             (id, name, loyalty_points, total_spent_minor, currency,
+              created_at, updated_at, erased_at)
+         VALUES
+             ('cust-live-first', 'Sari', 900, 12345, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL),
+             ('cust-live-first', 'Erased customer', 0, 0, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z',
+              '2025-06-01T00:00:00.000Z'),
+             ('cust-erased-first', 'Erased customer', 0, 0, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z',
+              '2025-06-01T00:00:00.000Z'),
+             ('cust-erased-first', 'Sari', 900, 12345, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL),
+             ('cust-single-live', 'Dewi', 700, 54321, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL);",
+    )
+    .unwrap();
+    let repo = CrmRepository::new(&conn);
+
+    for id in ["cust-live-first", "cust-erased-first"] {
+        let err = repo.get_customer(id).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "id"),
+            "{id}: a live row beside an erased twin must refuse, got {err:?}"
+        );
+    }
+
+    let single = repo.get_customer("cust-single-live").unwrap().unwrap();
+    assert_eq!(single.loyalty_points, 700);
+}

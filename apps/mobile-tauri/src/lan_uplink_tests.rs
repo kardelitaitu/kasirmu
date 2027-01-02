@@ -53,7 +53,7 @@ fn ready_publishes_order_ready_frame() {
     assert_eq!(v["sale_id"], "sale-1");
     assert_eq!(v["stations"], serde_json::json!([]));
     assert_eq!(v["display_number"], 42);
-    assert_eq!(v["ready_at"], "2026-12-30T05:05:00Z");
+    assert_eq!(v["ready_at"], "2026-12-30T05:05:00.000Z");
     assert_eq!(v["bumped_by"], "tablet-7");
     assert_eq!(v["occurred_at"], "2026-12-30T05:05:01Z");
 }
@@ -202,6 +202,51 @@ fn table_status_without_sale_link_publishes_absent_link() {
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(v["table"]["status"], "available");
     assert_eq!(v["table"]["active_sale_id"], serde_json::Value::Null);
+}
+
+/// The (status, sale link) pair is the state peers store: core's
+/// remote apply writes both verbatim and judges only that the status
+/// is in the floor-plan vocabulary, so an occupied row with no sale
+/// wedged the peer floor plan occupied-yet-unopenable, and a free
+/// status carrying a sale link wedged it free-yet-owned (shown
+/// available, refused by assign as held and by delete as linked).
+/// Core's own doors never mint either shape (TBL-01: occupied is
+/// reached only through assign, which links the sale; leaving
+/// occupied with a link is refused, freeing is release's job), and
+/// an unknown status is refused by every core table door, so none
+/// of them may leave this producer. Refuse whole, like the blank
+/// link above: publishing the pair as absent/available would invent
+/// a transition that never committed. The consistent pairs --
+/// occupied with its sale, and each free status without one --
+/// still publish.
+#[test]
+fn table_status_with_unknown_or_inconsistent_pair_publishes_nothing() {
+    for (status, sale) in [
+        ("occupied", None),
+        ("available", Some("sale-42")),
+        ("reserved", Some("sale-42")),
+        ("cleaning", Some("sale-42")),
+        ("seated", None),
+        (" occupied", Some("sale-42")),
+        ("", None),
+    ] {
+        let mut t = table();
+        t.status = status.to_string();
+        t.active_sale_id = sale.map(str::to_string);
+        assert!(
+            table_status_uplink(&t, "2026-12-30T05:05:01Z".to_string()).is_none(),
+            "status {status:?} with sale link {sale:?} must publish nothing"
+        );
+    }
+    for status in ["available", "reserved", "cleaning"] {
+        let mut t = table();
+        t.status = status.to_string();
+        t.active_sale_id = None;
+        assert!(
+            table_status_uplink(&t, "2026-12-30T05:05:01Z".to_string()).is_some(),
+            "free status {status:?} without a sale link still publishes"
+        );
+    }
 }
 
 /// A claim naming a table publishes `table.lock_acquired` keyed by
@@ -634,4 +679,57 @@ fn line_bump_with_blank_or_garbled_carried_identity_publishes_nothing() {
             "line {line_id:?} order {order_id:?} sale {sale_id:?} must publish nothing"
         );
     }
+}
+
+/// The ready frame's informational fields get the same believability
+/// judgement every other KDS door applies: a non-positive
+/// `display_number` (daily counter from 1, or `None` legacy) and a
+/// blank, garbled, pre-floor, or far-future `ready_at` are shapes the
+/// placed/discovered doors refuse as implausible, so the producer must
+/// not emit them verbatim for a consumer to trust. Like a garbled
+/// bumper, they publish as absent -- the transition itself still
+/// reaches peers, who apply it by ticket identity. A believable stamp
+/// publishes in the canonical spelling peers store and compare as
+/// text, not an offset spelling that sorts on the wrong side.
+#[test]
+fn ready_frame_unbelievable_display_and_stamp_publish_as_absent() {
+    for display_number in [Some(0), Some(-3)] {
+        let mut o = order("ready");
+        o.display_number = display_number;
+        let json = kds_status_uplink(&o, None, "2026-12-30T05:05:01Z".into())
+            .expect("ready transition still publishes");
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            v["display_number"],
+            serde_json::Value::Null,
+            "display_number {display_number:?} must publish as absent"
+        );
+        assert_eq!(v["kds_order_id"], "kds-1");
+    }
+    for ready_at in [
+        "",
+        "   ",
+        "not-a-stamp",
+        "1999-12-31T23:59:59Z",
+        "9999-01-01T00:00:00Z",
+    ] {
+        let mut o = order("ready");
+        o.ready_at = Some(ready_at.to_string());
+        let json = kds_status_uplink(&o, None, "2026-12-30T05:05:01Z".into())
+            .expect("ready transition still publishes");
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            v["ready_at"],
+            serde_json::Value::Null,
+            "ready_at {ready_at:?} must publish as absent"
+        );
+    }
+    // 05:05 UTC spelled at +07:00: same instant, canonical on the wire.
+    let mut o = order("ready");
+    o.ready_at = Some("2026-12-30T12:05:00+07:00".to_string());
+    let json = kds_status_uplink(&o, None, "2026-12-30T05:05:01Z".into())
+        .expect("ready transition publishes");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["ready_at"], "2026-12-30T05:05:00.000Z");
+    assert_eq!(v["display_number"], 42);
 }

@@ -257,7 +257,14 @@ fn enabled_db(interval: Option<&str>) -> DbConnection {
     db_with(|conn| {
         Settings::set_rate_sync_enabled(conn, true).unwrap();
         if let Some(value) = interval {
-            Settings::set_rate_sync_interval(conn, value).unwrap();
+            // Seed malformed persisted values through the raw API so these tests
+            // exercise the daemon's defensive read-side clamping.
+            Settings::set(
+                conn,
+                kasirmu_core::settings::keys::RATE_SYNC_INTERVAL,
+                value,
+            )
+            .unwrap();
         }
     })
 }
@@ -734,6 +741,74 @@ async fn enabled_tick_refuses_a_response_for_a_different_base() {
     );
     drop(s);
     assert!(stored_rates(&db).is_empty());
+}
+
+#[tokio::test]
+async fn stop_and_start_concurrently_leave_a_running_worker() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    let db = Arc::new(std::sync::Mutex::new(conn));
+    let daemon = Arc::new(RateSyncDaemon::new());
+    daemon.start(Arc::clone(&db)).await;
+    assert!(daemon.is_running().await);
+
+    // `stop` signals the worker and then waits for it without holding the
+    // start gate. A restart arriving in that window must not be swallowed by
+    // the old worker still reporting `running`.
+    let stopping = {
+        let daemon = Arc::clone(&daemon);
+        tokio::spawn(async move { daemon.stop().await })
+    };
+    let restarting = {
+        let daemon = Arc::clone(&daemon);
+        let db = Arc::clone(&db);
+        tokio::spawn(async move { daemon.start(db).await })
+    };
+    stopping.await.expect("stop task");
+    restarting.await.expect("restart task");
+
+    assert!(
+        daemon.is_running().await,
+        "a concurrent restart must not be lost while the old worker shuts down"
+    );
+    daemon.stop().await;
+    wait_stopped(&daemon).await;
+}
+
+#[tokio::test]
+async fn stop_timeout_keeps_stopping_until_blocked_worker_exits() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    let db = Arc::new(std::sync::Mutex::new(conn));
+    // Hold the DB lock from a plain thread, not this async fn: the
+    // worker must stay blocked on the lock across the start/stop
+    // awaits below, and a std MutexGuard held across an await point
+    // is what clippy::await_holding_lock refuses. The thread signals
+    // once it owns the lock and releases it on request (or when the
+    // release sender drops on unwind), so the blocking window is
+    // exactly the one the guard used to span.
+    let (locked_tx, locked_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let lock_holder = {
+        let db = Arc::clone(&db);
+        std::thread::spawn(move || {
+            let _guard = db.lock().unwrap();
+            let _ = locked_tx.send(());
+            let _ = release_rx.recv();
+        })
+    };
+    locked_rx.await.expect("lock holder acquired the DB lock");
+    let daemon = RateSyncDaemon::new();
+    daemon.start(Arc::clone(&db)).await;
+
+    // The first tick cannot acquire the DB lock, so stop reaches its bounded
+    // timeout while the worker is still alive. A restart must remain gated
+    // until that worker has actually cleared its running state.
+    daemon.stop().await;
+    assert!(daemon.stopping.load(Ordering::Acquire));
+    release_tx.send(()).expect("lock holder still waiting");
+    lock_holder.join().expect("lock holder thread");
+
+    wait_stopped(&daemon).await;
+    assert!(!daemon.stopping.load(Ordering::Acquire));
 }
 
 #[tokio::test]

@@ -641,6 +641,110 @@ fn pc2_typed_migrate_local_api_secret_reencrypts_legacy_once() {
 }
 
 #[test]
+fn typed_hardware_and_currency_closed_sets_reject_unknown_and_preserve() {
+    let conn = fresh();
+    Settings::set_printer_paper_size(&conn, "80").unwrap();
+    let err = Settings::set_printer_paper_size(&conn, "legal")
+        .expect_err("unknown paper size must reject");
+    assert!(
+        matches!(err, PlatformError::Validation { field, .. } if field == keys::PRINTER_PAPER_SIZE)
+    );
+    assert_eq!(Settings::get_printer_paper_size(&conn).unwrap(), "80");
+
+    Settings::set_scanner_input_mode(&conn, "auto").unwrap();
+    let err = Settings::set_scanner_input_mode(&conn, "camera")
+        .expect_err("unknown scanner mode must reject");
+    assert!(
+        matches!(err, PlatformError::Validation { field, .. } if field == keys::SCANNER_INPUT_MODE)
+    );
+    assert_eq!(Settings::get_scanner_input_mode(&conn).unwrap(), "auto");
+
+    Settings::set_currency_decimal_separator(&conn, "dot").unwrap();
+    let err = Settings::set_currency_decimal_separator(&conn, "semicolon")
+        .expect_err("unknown decimal separator must reject");
+    assert!(
+        matches!(err, PlatformError::Validation { field, .. } if field == keys::CURRENCY_DECIMAL_SEPARATOR)
+    );
+    assert_eq!(
+        Settings::get_currency_decimal_separator(&conn).unwrap(),
+        "dot"
+    );
+
+    Settings::set_currency_thousands_separator(&conn, "comma").unwrap();
+    let err = Settings::set_currency_thousands_separator(&conn, "semicolon")
+        .expect_err("unknown thousands separator must reject");
+    assert!(
+        matches!(err, PlatformError::Validation { field, .. } if field == keys::CURRENCY_THOUSANDS_SEPARATOR)
+    );
+    assert_eq!(
+        Settings::get_currency_thousands_separator(&conn).unwrap(),
+        "comma"
+    );
+}
+
+#[test]
+fn typed_currency_format_rejects_unknown_value_and_preserves_existing() {
+    let conn = fresh();
+    Settings::set_currency_format(&conn, "symbol").unwrap();
+    let err = Settings::set_currency_format(&conn, "bogus")
+        .expect_err("unknown currency format must be rejected");
+    assert!(
+        matches!(err, PlatformError::Validation { field, .. } if field == keys::CURRENCY_FORMAT)
+    );
+    assert_eq!(Settings::get_currency_format(&conn).unwrap(), "symbol");
+}
+
+#[test]
+fn typed_printer_connection_rejects_unknown_value_and_preserves_existing() {
+    let conn = fresh();
+    Settings::set_printer_connection(&conn, "usb").unwrap();
+    let err = Settings::set_printer_connection(&conn, "bogus")
+        .expect_err("unknown printer connection must be rejected");
+    assert!(
+        matches!(err, PlatformError::Validation { field, .. } if field == keys::PRINTER_CONNECTION)
+    );
+    assert_eq!(Settings::get_printer_connection(&conn).unwrap(), "usb");
+}
+
+#[test]
+fn set_default_currency_rolls_back_new_key_when_legacy_cleanup_fails() {
+    let conn = fresh();
+    seed(&conn, keys::OLD_DEFAULT_CURRENCY, "USD");
+    conn.execute_batch(
+        "CREATE TRIGGER reject_legacy_currency_delete
+         BEFORE DELETE ON settings WHEN OLD.key = 'store.default_currency'
+         BEGIN SELECT RAISE(ABORT, 'legacy cleanup blocked'); END;",
+    )
+    .unwrap();
+
+    let err = Settings::set_default_currency(&conn, " IDR ")
+        .expect_err("legacy cleanup failure must fail the canonical migration");
+    assert!(err.to_string().contains("legacy cleanup blocked"));
+    assert_eq!(raw(&conn, keys::DEFAULT_CURRENCY), None);
+    assert_eq!(
+        raw(&conn, keys::OLD_DEFAULT_CURRENCY).as_deref(),
+        Some("USD")
+    );
+}
+
+#[test]
+fn rate_sync_interval_canonicalizes_and_rejects_out_of_bounds_values() {
+    let conn = fresh();
+    Settings::set_rate_sync_interval(&conn, " 60  people").unwrap_err();
+    Settings::set_rate_sync_interval(&conn, "60").unwrap();
+    assert_eq!(Settings::get_rate_sync_interval(&conn).unwrap(), "60");
+
+    for invalid in ["0", "1441", "-1", "not-a-number"] {
+        let err = Settings::set_rate_sync_interval(&conn, invalid)
+            .expect_err("invalid interval must be rejected");
+        assert!(
+            matches!(err, PlatformError::Validation { field, .. } if field == keys::RATE_SYNC_INTERVAL)
+        );
+        assert_eq!(Settings::get_rate_sync_interval(&conn).unwrap(), "60");
+    }
+}
+
+#[test]
 fn pc2_typed_migrate_local_api_secret_leaves_ciphertext_untouched() {
     let conn = fresh();
     Settings::set_local_api_secret(&conn, "already-encrypted-fixture").unwrap();

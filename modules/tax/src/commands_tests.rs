@@ -2516,3 +2516,60 @@ fn list_refuses_stored_out_of_bound_rate_bps_like_the_repository() {
         assert_eq!(row.rate_bps, legal);
     }
 }
+
+/// The command list door projects stored `is_active` exactly, like
+/// the repository door beside it (`project_row` in
+/// `repository.rs`): only 0 (archived, hidden) and 1 (live) are
+/// booleans. The core list filters `is_active = 1` in SQL, so a
+/// tampered/restored 2 or -1 on the default rate used to vanish
+/// from the configuration listing with no error anywhere — the
+/// operator sees no default while sales fall back untaxed or to
+/// another tier. Garbage parked on an archived row (is_active = 0)
+/// stays hidden and must not block the live listing.
+#[test]
+fn list_refuses_non_boolean_stored_is_active_like_the_repository() {
+    let conn = temp_conn();
+    conn.execute(
+        "INSERT INTO tax_rates (id, name, rate_bps, is_default, is_inclusive, is_active)
+         VALUES ('t-corrupt', 'Corrupt VAT', 1100, 1, 0, 1),
+                ('t-arch', 'Archived VAT', 9999999, 0, 0, 0)",
+        [],
+    )
+    .unwrap();
+    let rows = run_list_tax_rates(&conn).unwrap();
+    assert!(rows.iter().any(|r| r.id == "t-corrupt"));
+    assert!(
+        rows.iter().all(|r| r.id != "t-arch"),
+        "archived garbage must not block or enter the live listing"
+    );
+
+    // The 20261229 boolean CHECK refuses planting a corrupt row;
+    // bypass it to prove the door still refuses a tampered one.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    for bad in [2_i64, -1] {
+        conn.execute(
+            "UPDATE tax_rates SET is_active = ?1 WHERE id = 't-corrupt'",
+            rusqlite::params![bad],
+        )
+        .unwrap();
+        let err = run_list_tax_rates(&conn).unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field, message }
+                if *field == "is_active" && message.contains("t-corrupt")),
+            "stored is_active={bad} must refuse the list naming the rate, got {err:?}"
+        );
+    }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+    conn.execute(
+        "UPDATE tax_rates SET is_active = 1 WHERE id = 't-corrupt'",
+        [],
+    )
+    .unwrap();
+    let rows = run_list_tax_rates(&conn).unwrap();
+    assert!(
+        rows.iter().any(|r| r.id == "t-corrupt"),
+        "restored boolean lists again"
+    );
+}

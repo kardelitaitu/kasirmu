@@ -725,6 +725,49 @@ fn get_product_refuses_a_non_positive_stored_version() {
     assert_eq!(p.version, 1);
 }
 
+/// Ceiling twin of the non-positive version refusal above: a stored
+/// `version` at `i64::MAX` is corrupt data (restored or imported
+/// row; no write door mints it, the token only increments from 1).
+/// Forwarding it hands callers a CAS token that can never advance:
+/// every write door computes `version + 1` (SQL increment on
+/// update/image doors, the delete door's tombstone version in
+/// Rust), which overflows at the ceiling -- the update fails as a
+/// storage fault and a wrapped tombstone version loses conflict
+/// resolution to the last update, resurrecting a deleted product
+/// at its old price and stock. Refuse by field name like the
+/// non-positive arm; `i64::MAX - 1` (one increment still
+/// representable) stays legitimate.
+#[test]
+fn get_product_refuses_a_stored_version_at_the_i64_ceiling() {
+    let conn = fresh();
+    seed_product(&conn, "p-ver-max", "VER-MAX", "Widget", 1500, "USD");
+    let repo = InventoryRepository::new(&conn);
+
+    conn.execute(
+        "UPDATE products SET version = ?1 WHERE id = 'p-ver-max'",
+        rusqlite::params![i64::MAX],
+    )
+    .unwrap();
+    let err = repo
+        .get_product("p-ver-max")
+        .expect_err("a stored version at i64::MAX must refuse, not read back");
+    assert!(
+        matches!(&err, InventoryError::Validation { field, .. } if *field == "version"),
+        "refusal must be a typed Validation naming version, got: {err:?}"
+    );
+
+    conn.execute(
+        "UPDATE products SET version = ?1 WHERE id = 'p-ver-max'",
+        rusqlite::params![i64::MAX - 1],
+    )
+    .unwrap();
+    let p = repo
+        .get_product("p-ver-max")
+        .unwrap()
+        .expect("version i64::MAX - 1 must still read back");
+    assert_eq!(p.version, i64::MAX - 1);
+}
+
 /// A stored negative `price_minor` must refuse, not read back as a
 /// negative shelf price. The column carries
 /// `CHECK (price_minor >= 0)`, but so do the boolean flags this
@@ -1203,4 +1246,52 @@ fn get_product_refuses_a_control_bearing_stored_name() {
         .unwrap()
         .expect("a non-ASCII name with interior space must still read back");
     assert_eq!(p.name, "Caff\u{00E9} Latte");
+}
+
+/// The exact-id match must not depend on the column collation a
+/// rebuilt/restored table happens to declare, the twin of the CRM
+/// customer lookup pin: under `COLLATE NOCASE` a case-variant
+/// spelling would otherwise resolve the row, price included, and
+/// under `COLLATE RTRIM` a canonical query would resolve a stored
+/// padded id — both spellings the exact-id guard above says name
+/// nothing. The exact spelling still resolves on the same rebuilt
+/// schema, so the refusal is the spelling, not the schema.
+#[test]
+fn get_product_exact_match_ignores_column_collation() {
+    for (collation, stored_id, variant_id) in
+        [("NOCASE", "p-case", "P-CASE"), ("RTRIM", "p-pad ", "p-pad")]
+    {
+        let conn = fresh();
+        conn.execute_batch(&format!(
+            "PRAGMA foreign_keys = OFF;
+             DROP TABLE products;
+             CREATE TABLE products (
+                 id TEXT PRIMARY KEY COLLATE {collation}, sku TEXT NOT NULL,
+                 name TEXT NOT NULL, price_minor INTEGER NOT NULL,
+                 currency TEXT NOT NULL, category_id TEXT, barcode TEXT,
+                 created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                 price_updated_at TEXT NOT NULL DEFAULT '2025-01-01T00:00:00.000Z',
+                 track_serial INTEGER NOT NULL DEFAULT 0, product_type TEXT,
+                 version INTEGER NOT NULL DEFAULT 1,
+                 cost_minor INTEGER NOT NULL DEFAULT 0,
+                 brand TEXT, rack_location TEXT, notes TEXT, unit TEXT,
+                 is_active INTEGER NOT NULL DEFAULT 1,
+                 default_supplier_id TEXT,
+                 popularity_score REAL NOT NULL DEFAULT 0, image_hash TEXT
+             );"
+        ))
+        .unwrap();
+        seed_product(&conn, stored_id, "COL-SKU", "Widget", 1500, "USD");
+        let repo = InventoryRepository::new(&conn);
+
+        assert!(
+            repo.get_product(variant_id).unwrap().is_none(),
+            "variant id {variant_id:?} must resolve nothing under COLLATE {collation}"
+        );
+        if collation == "NOCASE" {
+            let exact = repo.get_product(stored_id).unwrap().unwrap();
+            assert_eq!(exact.id, stored_id);
+            assert_eq!(exact.price.minor_units, 1500);
+        }
+    }
 }

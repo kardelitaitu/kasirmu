@@ -21351,3 +21351,15 @@ Added [0m[0mrefresh_picker_ticket_wrapper_rejects_an_unknown_session to apps/m
 Focused auth tests: 33 passed before, 34 after. Clean same-filter pair (commands::auth::tests) closed auth.rs from 98/117 (83.76%) to 106/117 (90.60%), identical denominator; reports are /Volumes/External/kasirmu-tmp/pair121-auth/{before,after}.json.
 
 Open objectives: continue improving test coverage.
+
+## Round 122 — Faktur tablet wrappers (2027-01-02, mobile)
+
+Added faktur_wrappers_enforce_sales_process_and_reach_the_bridge to apps/mobile-tauri/src/commands/history_tests.rs. A session without sales:process is refused by both stamp_faktur_pajak_scoped and create_faktur_pengganti_scoped; an authorized session stamps the seeded sale and creates its replacement through the registered tablet wrappers.
+
+Focused history tests: 20 passed before, 21 after. Clean same-filter pair (commands::history::tests) closed history.rs from 61/94 to 87/94, identical denominator (+26 lines); reports are /Volumes/External/kasirmu-tmp/pair122-history/{before,after}.json.
+
+Open objectives: continue improving test coverage.
+
+## Round 123 — mobile image LRU duplicate restoration
+
+Added lru_restore_skips_a_hash_tracked_again_while_delete_was_pending to apps/mobile-tauri/src/image_download_tests.rs. The case proves that a failed eviction restored after the same hash was touched does not duplicate the entry or resurrect the stale size: the tracker stays at two entries and 70 bytes, and no eviction is triggered. Focused test passed 1/1. A clean same-filter pair (image_download::tests) held the denominator at 516 lines and moved coverage from 466/516 (90.31%, 55 tests) to 467/516 (90.50%, 56 tests). Reports: /Volumes/External/kasirmu-tmp/pair123-lru/before.json and after.json.

@@ -35,7 +35,17 @@ use kasirmu_core::{KdsLineItem, KdsOrder, Table};
 /// `kds_order_id` match, so a legacy row holding padded spellings
 /// published a frame no peer could match while the local transition
 /// answered Ok, and a blank/garbled identity names no ticket a peer
-/// holds, so nothing publishes.
+/// holds, so nothing publishes. The ready frame's informational
+/// fields get the believability judgement the placed/discovered
+/// doors apply, with the bumper's outcome: a non-positive
+/// `display_number` (daily counter from 1, or `None` legacy) and a
+/// blank, garbled, pre-floor, or far-future `ready_at` publish as
+/// absent rather than verbatim -- shapes every other KDS door
+/// refuses as implausible must not leave this producer for a
+/// consumer to trust -- while the transition itself still reaches
+/// peers, who apply it by ticket identity. A believable stamp
+/// publishes in the canonical spelling peers store and compare as
+/// text, not an offset spelling that sorts on the wrong side.
 pub(crate) fn kds_status_uplink(
     order: &KdsOrder,
     terminal_id: Option<String>,
@@ -50,8 +60,12 @@ pub(crate) fn kds_status_uplink(
             kds_order_id,
             sale_id,
             stations: vec![],
-            display_number: order.display_number,
-            ready_at: order.ready_at.clone(),
+            display_number: order.display_number.filter(|n| *n >= 1),
+            ready_at: order
+                .ready_at
+                .as_deref()
+                .filter(|stamp| !stamp.trim().is_empty())
+                .and_then(|stamp| foundation::timestamp::bounded_stamp(stamp).ok()),
             bumped_by: foundation::identity::trimmed_identity_strict_control(terminal_id),
             occurred_at,
         }),
@@ -121,8 +135,25 @@ pub(crate) fn kds_line_bumped_uplink(
 /// and a blank/garbled identity names no row or sale a peer holds, so
 /// nothing publishes. An absent sale link stays absent (a free table);
 /// a present-but-blank link is not published as absent, which would
-/// hand peers an occupied row with no sale.
+/// hand peers an occupied row with no sale. The (status, sale link)
+/// pair itself is judged the same way: it is the state peers store
+/// verbatim (core's remote apply writes both and judges only the
+/// status vocabulary), so an occupied row with no sale wedged the
+/// peer floor plan occupied-yet-unopenable and a free status
+/// carrying a link wedged it free-yet-owned, while an unknown status
+/// is a frame every peer refuses. Core's doors never mint either
+/// shape (TBL-01: occupied is reached only through assign, which
+/// links the sale; leaving occupied with a link is refused), so a
+/// row carrying one -- a legacy or discovery-ingested row whose pair
+/// no door reconciled -- publishes nothing rather than wedging
+/// every peer; publishing it as available/absent would invent a
+/// transition that never committed.
 pub(crate) fn table_status_uplink(table: &Table, occurred_at: String) -> Option<String> {
+    if kasirmu_core::TableStatus::from_str(&table.status).is_none()
+        || (table.status == "occupied") != table.active_sale_id.is_some()
+    {
+        return None;
+    }
     let mut table = table.clone();
     table.id = foundation::identity::trimmed_identity_strict_control(Some(table.id))?;
     table.active_sale_id = match table.active_sale_id {

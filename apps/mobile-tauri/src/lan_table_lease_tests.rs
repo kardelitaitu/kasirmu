@@ -188,8 +188,9 @@ fn discovery_snapshot_replaces_stale_replica_and_seeds_refusals() {
 #[test]
 fn expired_or_conflicting_snapshot_entries_are_not_announced() {
     // An already-expired snapshot lease announces nothing and seeds no
-    // refusal; a conflicting duplicate inside one snapshot loses to the
-    // first entry, exactly as live frames do.
+    // refusal; conflicting duplicates inside one snapshot refuse every
+    // copy (the duplicate verdict below), rather than the first entry
+    // winning by wire order as live frames do.
     let mut tracker = TableLeaseTracker::new();
     let snapshot = vec![
         discovered_lease("terminal-a", NOW_MS - 1),
@@ -197,11 +198,8 @@ fn expired_or_conflicting_snapshot_entries_are_not_announced() {
         discovered_lease("terminal-c", NOW_MS + 60_000),
     ];
     let announced = reconcile_discovered_leases(&mut tracker, &snapshot, NOW_MS).acquired;
-    assert_eq!(announced.len(), 1);
-    assert_eq!(announced[0].terminal_id, "terminal-b");
-    let leases = tracker.active_leases(NOW_MS);
-    assert_eq!(leases.len(), 1);
-    assert_eq!(leases[0].terminal_id, "terminal-b");
+    assert!(announced.is_empty());
+    assert!(tracker.active_leases(NOW_MS).is_empty());
 }
 
 #[test]
@@ -714,4 +712,61 @@ fn discovery_snapshot_announces_release_of_lease_gone_while_disconnected() {
         second.released.is_empty(),
         "a lease the snapshot still carries announces no release"
     );
+}
+
+#[test]
+fn discovery_snapshot_refuses_duplicated_table_lease_ids_per_id() {
+    // The snapshot is one capture of the desktop tracker, whose leases
+    // are keyed by table_id, so one table appearing twice is wire
+    // drift or a forged cleartext batch -- the same duplicate verdict
+    // the KDS queue and table snapshots already reach. Applying the
+    // copies sequentially had no sound winner: rival holders were
+    // decided by wire order alone (first copy installed, second
+    // refused as a conflict), and same-holder copies naming different
+    // carts both announced, the tracker ending on the second cart
+    // while the UI was told about both. Refusing every copy keeps
+    // the table free in the replica and announces the previous
+    // holder's release; an unambiguous lease beside them still lands.
+    // A copy already refused on its own (expired here) does not
+    // incriminate its clean twin.
+    let mut tracker = TableLeaseTracker::new();
+    assert!(matches!(
+        apply_table_lease_event(&mut tracker, &lock_event("terminal-a"), NOW_MS),
+        Some(TableLeaseAnnouncement::Acquired(_))
+    ));
+    let rival = discovered_lease("terminal-b", NOW_MS + 120_000);
+    let mut rival_cart = discovered_lease("terminal-b", NOW_MS + 120_000);
+    rival_cart.held_cart_id = Some("cart-9".to_string());
+    let mut clean = discovered_lease("terminal-c", NOW_MS + 120_000);
+    clean.table_id = "table-lease-2".to_string();
+    clean.held_cart_id = Some("cart-2".to_string());
+    let outcome =
+        reconcile_discovered_leases(&mut tracker, &[rival, rival_cart, clean], NOW_MS + 1_000);
+    assert_eq!(
+        outcome.acquired.len(),
+        1,
+        "both duplicated copies refuse; the unambiguous lease lands"
+    );
+    assert_eq!(outcome.acquired[0].table_id, "table-lease-2");
+    assert_eq!(
+        outcome.released.len(),
+        1,
+        "the previous holder of the duplicated table announces released"
+    );
+    assert_eq!(outcome.released[0].terminal_id, "terminal-a");
+    assert!(
+        tracker
+            .active_leases(NOW_MS + 1_000)
+            .iter()
+            .all(|lease| lease.table_id != "table-lease-1"),
+        "no duplicated copy installs in the replica"
+    );
+
+    // An expired copy is refused on its own and does not incriminate
+    // its clean twin.
+    let expired = discovered_lease("terminal-b", NOW_MS + 500);
+    let clean_twin = discovered_lease("terminal-b", NOW_MS + 120_000);
+    let outcome = reconcile_discovered_leases(&mut tracker, &[expired, clean_twin], NOW_MS + 1_000);
+    assert_eq!(outcome.acquired.len(), 1);
+    assert_eq!(outcome.acquired[0].terminal_id, "terminal-b");
 }

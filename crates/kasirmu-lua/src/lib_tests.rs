@@ -2696,6 +2696,63 @@ fn load_file_refuses_fifo_without_blocking() {
     );
 }
 
+/// A FIFO swapped in between `read_script_file`'s metadata check
+/// and its open must refuse, not block in `open` waiting for a
+/// writer: the pre-open check only sees the regular file that was
+/// there a moment earlier, and the load hangs before any budget
+/// guard runs, through `load_file`, `load_file_in_env`, and
+/// `load_dir` alike. The swap is a race no fixture can schedule,
+/// so this drives the open door plus the opened-handle read
+/// directly on a FIFO (and a symlink to one) on a thread with a
+/// receive timeout: a blocking open fails bounded instead of
+/// hanging the suite. A regular file must still read through the
+/// same doors.
+#[cfg(unix)]
+#[test]
+fn open_script_file_refuses_fifo_swapped_in_after_metadata_check() {
+    let dir = std::env::temp_dir().join(format!("kasirmu-lua-fifo-swap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let fifo = dir.join("pipe.lua");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo must succeed for this test");
+    let link = dir.join("link.lua");
+    std::os::unix::fs::symlink(&fifo, &link).unwrap();
+
+    for input in [fifo, link] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let threaded = input.clone();
+        std::thread::spawn(move || {
+            let result = open_script_file(&threaded)
+                .and_then(|file| read_opened_script_file(&threaded, file))
+                .map_err(|err| err.to_string());
+            let _ = tx.send(result);
+        });
+        let result = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap_or_else(|_| {
+                panic!(
+                    "opening {input:?} did not return within 5s \u{2014} it is blocked on the FIFO"
+                )
+            });
+        let rendered =
+            result.expect_err("a FIFO swapped in after the metadata check is not a script");
+        assert!(
+            rendered.contains("not a regular file"),
+            "{input:?}: refusal must name the regular-file rule, got: {rendered}"
+        );
+    }
+
+    let regular = dir.join("real.lua");
+    std::fs::write(&regular, "function validate_order() return {} end").unwrap();
+    let code = read_opened_script_file(&regular, open_script_file(&regular).unwrap()).unwrap();
+    assert_eq!(code, "function validate_order() return {} end");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `print`/`warn` are ungated output channels: `oz.log` requires the
 /// `log:write` permission, so a plugin without it must not reach
 /// stdout/stderr through the base globals either — neither directly
@@ -5259,6 +5316,50 @@ fn load_dir_loads_case_variant_lua_extensions() {
     assert!(
         matches!(&marker, mlua::Value::String(s) if s.to_str().is_ok_and(|t| t == "from b")),
         "the .Lua file must load too, got {marker:?}"
+    );
+}
+
+/// A present-but-broken script directory must not read as an
+/// absent one: `load_dir` used `Path::exists`, which follows
+/// symlinks, so a dangling-symlink root (the plugin folder was
+/// moved or its volume unmounted) reported `Ok(())` with zero
+/// scripts loaded -- every hook silently absent while the load
+/// reports success, the same silent plugin loss the case-variant
+/// extension fix closed one level down. An absent directory stays
+/// a healthy no-scripts install (`load_dir_skips_missing_dir`),
+/// and a symlink to a real directory still loads through it.
+#[cfg(unix)]
+#[test]
+fn load_dir_refuses_dangling_symlink_root() {
+    let base = std::env::temp_dir().join(format!(
+        "kasirmu-lua-load-dir-symlink-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("real")).unwrap();
+    std::fs::write(
+        base.join("real").join("a.lua"),
+        "function validate_order() return { 'via symlink' } end",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(base.join("real"), base.join("linked")).unwrap();
+    std::os::unix::fs::symlink(base.join("gone"), base.join("dangling")).unwrap();
+
+    let lua = runtime();
+    let dangling = lua.load_dir(base.join("dangling"));
+    let linked = lua.load_dir(base.join("linked"));
+    let validate = lua.validate_order(&[], 0, "USD");
+    let _ = std::fs::remove_dir_all(&base);
+
+    assert!(
+        matches!(dangling, Err(LuaError::Load(_))),
+        "a dangling-symlink script dir is a broken install, not an absent one, got {dangling:?}"
+    );
+    linked.unwrap();
+    assert_eq!(
+        validate.unwrap(),
+        vec!["via symlink".to_string()],
+        "a symlink to a real script dir must still load through it"
     );
 }
 

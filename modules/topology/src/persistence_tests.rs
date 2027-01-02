@@ -40,6 +40,67 @@ fn template_name_refusal_is_invalid() {
 }
 
 #[test]
+fn reserved_recovery_segment_cannot_name_a_branch_diagram() {
+    // The recovery journal lives at `oz-pos/topology/apply-recovery`,
+    // exactly the key `topology_setting_key` derives for a branch
+    // named `apply-recovery`. Two logical records sharing one
+    // settings key corrupts both: persisting the journal overwrites
+    // that branch's diagram, and a save carrying a request ledger
+    // clears the recovery key inside its transaction -- deleting the
+    // envelope it just wrote, so the next save re-mints revision 1
+    // against the surviving revision row. The reserved segment must
+    // refuse as a branch id, and the diagram write doors must refuse
+    // the journal key itself, leaving the journal byte-identical.
+    let conn = conn();
+    let journal = "{\"journal\":true}";
+    kasirmu_core::Settings::set(&conn, TOPOLOGY_APPLY_RECOVERY_KEY, journal).unwrap();
+
+    let err = topology_setting_key(Some("apply-recovery")).unwrap_err();
+    assert!(matches!(err, TopologyError::Invalid(_)), "{err:?}");
+    // Neighbouring segments are ordinary branch ids: only the exact
+    // journal segment is reserved.
+    for branch in ["apply-request", "apply-recovery-2", "template"] {
+        let key = topology_setting_key(Some(branch)).unwrap();
+        assert_ne!(key, TOPOLOGY_APPLY_RECOVERY_KEY, "branch {branch}");
+    }
+
+    let node = serde_json::json!({"id": "store-1", "type": "store", "name": "store-1", "x": 0.0, "y": 0.0});
+    let err = save_topology_json_at_key_with_revision(
+        &conn,
+        vec![node],
+        vec![],
+        TOPOLOGY_APPLY_RECOVERY_KEY,
+        &[],
+        None,
+        Some(("oz-pos/topology/apply-request/req-1", "fingerprint-1")),
+        None,
+        None,
+    )
+    .unwrap_err();
+    assert!(matches!(err, TopologyError::Invalid(_)), "{err:?}");
+    assert_eq!(
+        kasirmu_core::Settings::get(&conn, TOPOLOGY_APPLY_RECOVERY_KEY)
+            .unwrap()
+            .as_deref(),
+        Some(journal),
+        "a refused save must not move the recovery journal"
+    );
+
+    for previous in [None, Some("{\"revision\":1}")] {
+        let err =
+            restore_topology_setting(&conn, TOPOLOGY_APPLY_RECOVERY_KEY, previous).unwrap_err();
+        assert!(matches!(err, TopologyError::Invalid(_)), "{err:?}");
+        assert_eq!(
+            kasirmu_core::Settings::get(&conn, TOPOLOGY_APPLY_RECOVERY_KEY)
+                .unwrap()
+                .as_deref(),
+            Some(journal),
+            "a refused restore must not move the recovery journal"
+        );
+    }
+}
+
+#[test]
 fn recovery_journal_persist_and_clear() {
     let conn = conn();
     let recovery = TopologyApplyRecovery {

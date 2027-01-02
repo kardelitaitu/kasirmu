@@ -58,12 +58,21 @@ export function readHeldCartPriceSettings(cartData: string): HeldCartPriceSettin
     const v = parsed[key];
     return typeof v === 'number' && Number.isFinite(v) ? v : 0;
   };
+  // The tax stamp is an amount in minor units, not a rate: every writer
+  // stamps only a positive integer, so a negative or fractional value is a
+  // malformed/other-writer record. Read it as no stamp rather than passing
+  // it to the merge sum (fractional minor units) or the printed bill
+  // (added to the derived total, omitted as a row) -- and never round it,
+  // which would invent money no writer charged. Rates above stay as
+  // stored: the resume setters clamp/round them, mergePriceConflict
+  // compares them as charged.
+  const taxStamp = num('includedTaxMinor');
   return {
     discountPercent: num('discountPercent'),
     tipPercent: num('tipPercent'),
     serviceChargeEnabled: parsed['serviceChargeEnabled'] === true,
     serviceChargePercent: num('serviceChargePercent'),
-    includedTaxMinor: num('includedTaxMinor'),
+    includedTaxMinor: Number.isInteger(taxStamp) && taxStamp > 0 ? taxStamp : 0,
   };
 }
 
@@ -77,8 +86,19 @@ export function readHeldCartPriceSettings(cartData: string): HeldCartPriceSettin
 export function mergePriceConflict(
   dest: HeldCartPriceInput,
   src: HeldCartPriceInput,
+  storeCurrency = '',
 ): MergePriceConflict | null {
-  if (dest.currency !== src.currency) return 'currency';
+  // A blank tab currency is not a currency of its own: every other reader
+  // in TableManagementScreen (bill print, move, seat, the combined record
+  // below the merge) reads it as the store currency
+  // (`full.currency || storeCurrency`), so a legacy/other-writer tab with
+  // no code prices in the store code. Comparing the raw strings refused
+  // blank-vs-store merges that change no bill, and reported the same
+  // refusal for blank-vs-foreign without knowing which side was foreign.
+  // Case/whitespace spellings of one code are likewise one currency.
+  const effective = (code: string): string =>
+    code.trim().toUpperCase() || storeCurrency.trim().toUpperCase();
+  if (effective(dest.currency) !== effective(src.currency)) return 'currency';
   const d = readHeldCartPriceSettings(dest.cartData);
   const s = readHeldCartPriceSettings(src.cartData);
   // Compare the rate actually CHARGED, not the stored value. Resuming a tab

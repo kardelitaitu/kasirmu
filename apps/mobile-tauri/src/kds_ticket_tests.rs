@@ -1366,3 +1366,65 @@ fn tickets_without_a_believable_ticket_prefix_refuse_the_whole_ticket() {
         "KDS-A"
     );
 }
+
+#[test]
+fn tickets_without_a_believable_table_number_refuse_the_whole_ticket() {
+    // The producer copies `table_number` from the `tables` row bound
+    // to the sale (core complete_sale_to_kds_fanout), or `None` when
+    // no table is bound (takeaway). Every table write door refuses a
+    // blank name (create_table, update_table, and the snapshot
+    // upsert all reject trim-empty), so `Some("")` / `Some("   ")`
+    // is a shape no producer emits: ingest upserts it verbatim, so a
+    // re-place carrying one blanked a resident ticket's table and
+    // the kitchen lost where the dish goes. Refuse the ticket whole
+    // on both doors, like the other header gates.
+    for table in ["", "   "] {
+        let mut event = placed(vec![line("l-1", 1)]);
+        event.table_number = Some(table.into());
+        assert!(
+            order_from_placed(&event).is_none(),
+            "placed table_number {table:?} must refuse the ticket whole"
+        );
+        let mut order = discovered(1);
+        order.table_number = Some(table.into());
+        assert!(
+            !discovered_ticket_plausible(&order, &[line("l-1", 1)]),
+            "discovered table_number {table:?} must refuse the ticket whole"
+        );
+    }
+    // Padding and length are not judged: the table doors refuse
+    // blank names but store the name untrimmed and unbounded, so a
+    // padded or long table name is producer-mintable and still
+    // lands, as does takeaway `None`.
+    for table in [None, Some("T5"), Some(" T5 "), Some("Meja Panjang Sekali")] {
+        let mut event = placed(vec![line("l-1", 1)]);
+        event.table_number = table.map(str::to_owned);
+        assert!(
+            order_from_placed(&event).is_some(),
+            "placed table_number {table:?} is producer-mintable and lands"
+        );
+        let mut order = discovered(1);
+        order.table_number = table.map(str::to_owned);
+        assert!(
+            discovered_ticket_plausible(&order, &[line("l-1", 1)]),
+            "discovered table_number {table:?} is producer-mintable and lands"
+        );
+    }
+    // And a refused re-place leaves the resident ticket's table
+    // untouched.
+    let db = kasirmu_core::migrations::fresh_db();
+    assert!(apply_placed(&db, &placed(vec![line("l-1", 2)])));
+    let mut blanked = placed(vec![line("l-1", 2)]);
+    blanked.table_number = Some("   ".into());
+    assert!(!apply_placed(&db, &blanked));
+    let store = kasirmu_core::db::Store::new(&db);
+    assert_eq!(
+        store
+            .get_kds_order("kds-1")
+            .unwrap()
+            .unwrap()
+            .table_number
+            .as_deref(),
+        Some("T5")
+    );
+}

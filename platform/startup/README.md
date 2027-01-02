@@ -57,7 +57,11 @@ The background sync daemon stays in each shell because it depends on that shell'
   (`start_gate`): exactly one worker spawns and the rest no-op as
   already-running, so a later `stop()` stops that sole worker (pinned by
   `concurrent_daemon_starts_leave_one_stoppable_worker`); `stop()` itself
-  does not take the start gate.
+  takes the start gate and marks the handle stopping, and a concurrent
+  `start()` waits out the stop before spawning — a racing stop+start
+  leaves a running worker instead of the start no-oping as
+  already-running and then being killed (pinned by
+  `stop_and_start_concurrently_leave_a_running_worker`).
 - **`rate_sync` refuses a Frankfurter response that does not answer the
   request:** `amount` must be exactly 1 (no `amount` parameter is sent, so
   rates are per-unit) and `base` must match the configured base currency

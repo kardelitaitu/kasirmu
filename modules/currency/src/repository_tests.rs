@@ -2707,3 +2707,48 @@ fn currency_format_setters_refuse_out_of_vocabulary_values_and_keep_previous() {
     repo.set_currency_thousands_separator("space").unwrap();
     assert_eq!(repo.get_currency_thousands_separator().unwrap(), "space");
 }
+
+#[test]
+fn currency_format_getters_canonicalize_legacy_stored_values() {
+    // The setters refuse out-of-vocabulary values and canonicalise a
+    // padded or upper-case spelling, but rows written before that
+    // refusal -- or hand-edited since, seeded raw below -- can
+    // still hold "COMMA" or " Dot ". The
+    // getters promise a closed vocabulary and downstream readers
+    // match it exactly, so handing back the stored spelling reads
+    // as a different setting: a stored "COMMA" decimal separator
+    // matches neither "dot" nor "comma" and amounts render with
+    // the wrong separator (a 1000x misread in comma-decimal
+    // locales), and a stored "DOT" thousands separator ungroups
+    // large amounts. Like get_default_currency, the read must
+    // canonicalise a real value's spelling without a migration. A
+    // stored value outside the vocabulary entirely stays verbatim,
+    // mirroring get_default_currency: silently substituting the
+    // default would hide the corrupt setting from the operator
+    // instead of surfacing it at the next save, where the setter
+    // now refuses it naming the field.
+    let conn = fresh();
+    use platform_core::settings::{Settings as RawSettings, keys};
+    RawSettings::set(&conn, keys::CURRENCY_FORMAT, " CODE ").unwrap();
+    RawSettings::set(&conn, keys::CURRENCY_SYMBOL_POSITION, "Suffix").unwrap();
+    RawSettings::set(&conn, keys::CURRENCY_DECIMAL_SEPARATOR, "COMMA").unwrap();
+    RawSettings::set(&conn, keys::CURRENCY_THOUSANDS_SEPARATOR, " Dot ").unwrap();
+    let repo = CurrencyRepository::new(&conn);
+    assert_eq!(repo.get_currency_format().unwrap(), "code");
+    assert_eq!(repo.get_currency_symbol_position().unwrap(), "suffix");
+    assert_eq!(repo.get_currency_decimal_separator().unwrap(), "comma");
+    assert_eq!(repo.get_currency_thousands_separator().unwrap(), "dot");
+
+    RawSettings::set(&conn, keys::CURRENCY_DECIMAL_SEPARATOR, "banana").unwrap();
+    assert_eq!(
+        repo.get_currency_decimal_separator().unwrap(),
+        "banana",
+        "out-of-vocabulary stored value must stay visible, not default"
+    );
+    // "none" is a thousands-separator value, not a decimal one: the
+    // per-setting vocabularies must not be shared on the read side
+    // either, or a stored decimal " NONE " would canonicalise into
+    // a value no decimal reader recognises.
+    RawSettings::set(&conn, keys::CURRENCY_DECIMAL_SEPARATOR, " NONE ").unwrap();
+    assert_eq!(repo.get_currency_decimal_separator().unwrap(), " NONE ");
+}

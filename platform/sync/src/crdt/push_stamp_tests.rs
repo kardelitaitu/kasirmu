@@ -9,6 +9,14 @@ fn fields(payload: &str) -> Value {
 }
 
 #[test]
+fn malformed_terminal_identity_leaves_payload_unstamped() {
+    let payload = r#"{"sku":"SKU-A"}"#;
+    for terminal in ["", "   ", "term id", "term\t id", "term\u{7}id"] {
+        assert_eq!(stamp_payload(payload, terminal, 3), payload, "{terminal:?}");
+    }
+}
+
+#[test]
 fn stamping_adds_both_fields_and_keeps_the_originals() {
     let payload = r#"{"sku":"SKU-A","delta":-2}"#;
 
@@ -119,6 +127,20 @@ fn restamping_never_regresses_or_drops_other_terminals() {
 /// malformed-counter vector is exactly what the server's extractor
 /// rejects, so reporting it as stamped would hide a peer that
 /// predates (or garbles) vector support.
+#[test]
+fn malformed_terminal_keys_are_not_usable_stamps() {
+    for payload in [
+        r#"{"_vector":{"term id":7}}"#,
+        r#"{"_vector":{"term\t id":7}}"#,
+        r#"{"_vector":{"term\u0007id":7}}"#,
+    ] {
+        assert!(!is_stamped(payload), "{payload} must not be a usable stamp");
+        let stamped = fields(&stamp_payload(payload, "t1", 5));
+        assert_eq!(stamped[VECTOR_FIELD].as_object().unwrap().len(), 1);
+        assert_eq!(stamped[VECTOR_FIELD]["t1"], 5);
+    }
+}
+
 #[test]
 fn is_stamped_requires_a_well_formed_vector() {
     for payload in [

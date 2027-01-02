@@ -95,6 +95,7 @@ impl DeltaMutation {
             ("movement_id", delta.movement_id.as_str()),
             ("sku", delta.sku.as_str()),
             ("terminal_id", delta.terminal_id.as_str()),
+            ("clock.terminal_id", delta.clock.terminal_id()),
         ] {
             if identity.trim().is_empty() {
                 return Err(DeltaError::EmptyIdentity(field));

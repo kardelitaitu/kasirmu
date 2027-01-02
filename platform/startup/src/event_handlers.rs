@@ -579,11 +579,13 @@ impl EventHandler<SettingsUpdated> for SettingsUpdatedHandler {
         let changed_keys = event.changed_keys.clone();
         let terminal_id = event.terminal_id.clone();
 
-        // Spawn non-blocking — publish() returns immediately.
-        tokio::spawn(async move {
+        // Spawn non-blocking when a runtime is present. EventBus is also usable
+        // synchronously during startup/tests, where there may be no runtime;
+        // execute inline there instead of letting `tokio::spawn` panic.
+        let notify = move || {
             let payload = serde_json::json!({
-                "changed_keys": changed_keys,
-                "terminal_id": terminal_id,
+                "changed_keys": changed_keys.clone(),
+                "terminal_id": terminal_id.clone(),
             });
             // Clone the callback while holding the mutex, then release the
             // lock before invoking application code. The callback may replace
@@ -602,7 +604,14 @@ impl EventHandler<SettingsUpdated> for SettingsUpdatedHandler {
                     "settings_updated Tauri bridge not yet wired"
                 );
             }
-        });
+        };
+        if tokio::runtime::Handle::try_current().is_ok() {
+            tokio::spawn(async move {
+                notify();
+            });
+        } else {
+            notify();
+        }
         Ok(())
     }
 }

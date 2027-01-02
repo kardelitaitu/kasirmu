@@ -25,6 +25,12 @@ use std::cmp::Ordering;
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Deserialize)]
+struct LamportClockWire {
+    counter: Counter,
+    terminal_id: String,
+}
+
 /// A Lamport counter value.
 pub type Counter = u64;
 
@@ -33,10 +39,38 @@ pub type Counter = u64;
 /// Ordering is `(counter, terminal_id)`. Two clocks are `Equal` only when both
 /// the counter and the terminal match, which keeps `Ord` consistent with the
 /// derived `PartialEq`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LamportClock {
     counter: Counter,
     terminal_id: String,
+}
+
+impl<'de> Deserialize<'de> for LamportClock {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = LamportClockWire::deserialize(deserializer)?;
+        if wire.terminal_id.trim().is_empty() {
+            return Err(serde::de::Error::custom(
+                "lamport terminal identity must not be blank",
+            ));
+        }
+        if wire.terminal_id.chars().any(char::is_control) {
+            return Err(serde::de::Error::custom(
+                "lamport terminal identity must not contain control characters",
+            ));
+        }
+        if wire.terminal_id.chars().any(char::is_whitespace) {
+            return Err(serde::de::Error::custom(
+                "lamport terminal identity must not contain whitespace",
+            ));
+        }
+        Ok(Self {
+            counter: wire.counter,
+            terminal_id: wire.terminal_id,
+        })
+    }
 }
 
 impl LamportClock {

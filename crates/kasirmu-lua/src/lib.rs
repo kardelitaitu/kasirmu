@@ -180,10 +180,14 @@ use std::time::{Duration, Instant};
 pub mod bridge;
 mod deadline_guards;
 pub mod error;
+mod script_file;
 
 #[cfg(test)]
 use deadline_guards::MAX_OS_DATE_DIRECTIVES;
 use deadline_guards::{check_invocation_deadline, install_deadline_guards, install_poison_hook};
+use script_file::read_script_file;
+#[cfg(test)]
+use script_file::{open_script_file, read_opened_script_file};
 
 pub use bridge::LuaEventBridge;
 pub use error::LuaError;
@@ -1383,6 +1387,11 @@ impl LuaRuntime {
     /// `Ok(())` would leave its hooks absent while the load
     /// reports success.
     ///
+    /// An absent directory is a healthy no-scripts install and
+    /// loads nothing; a present-but-broken one (a dangling
+    /// symlink, an unreadable entry) errors instead of silently
+    /// loading zero or fewer scripts behind an `Ok(())`.
+    ///
     /// All-or-nothing w.r.t. top-level definitions: if any file
     /// fails, globals are restored to their pre-`load_dir` state,
     /// so an earlier file's hooks do not stay live behind an `Err`.
@@ -1395,12 +1404,28 @@ impl LuaRuntime {
     /// [`load_str`](LuaRuntime::load_str).
     pub fn load_dir(&self, dir: impl AsRef<Path>) -> Result<(), LuaError> {
         let dir = dir.as_ref();
-        if !dir.exists() {
-            return Ok(());
+        // Absent is a healthy no-scripts install; present but
+        // broken is not. `Path::exists` follows symlinks, so a
+        // dangling-symlink root read as absent and reported
+        // `Ok(())` with zero scripts loaded -- every hook
+        // silently absent behind a successful load. Judge the
+        // entry itself (`symlink_metadata`): only a genuinely
+        // absent path is the healthy case, anything else that
+        // cannot be read (dangling target, unreadable parent)
+        // errors from `read_dir` below or here.
+        match std::fs::symlink_metadata(dir) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(LuaError::Load(format!("read dir {dir:?}: {e}"))),
         }
+        // Entry errors propagate for the same reason: silently
+        // skipping an unreadable entry is a script that never
+        // loads behind an `Ok(())`.
         let mut entries: Vec<_> = std::fs::read_dir(dir)
             .map_err(|e| LuaError::Load(format!("read dir {dir:?}: {e}")))?
-            .filter_map(|e| e.ok())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| LuaError::Load(format!("read dir {dir:?}: {e}")))?
+            .into_iter()
             .filter(|e| {
                 e.path()
                     .extension()
@@ -1805,43 +1830,6 @@ fn parse_tax_override(val: mlua::Value) -> Option<TaxOverride> {
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────
-
-/// Read a script file with the [`MAX_SCRIPT_FILE_SIZE`] cap and a
-/// regular-file refusal, before any of it executes.
-///
-/// Metadata is checked before opening: opening a FIFO blocks until
-/// a writer appears, so an open-then-check shape hangs the load
-/// forever on a FIFO named like a script. The bounded `take` read
-/// then caps host allocation even if the file grows (or is swapped)
-/// between the metadata check and the read, and invalid UTF-8
-/// refuses as a load error instead of being lossy-decoded into
-/// something executable.
-fn read_script_file(path: &Path) -> Result<String, LuaError> {
-    use std::io::Read as _;
-
-    let meta =
-        std::fs::metadata(path).map_err(|e| LuaError::Load(format!("read {path:?}: {e}")))?;
-    if !meta.is_file() {
-        return Err(LuaError::Load(format!("read {path:?}: not a regular file")));
-    }
-    if meta.len() > MAX_SCRIPT_FILE_SIZE {
-        return Err(LuaError::Load(format!(
-            "read {path:?}: exceeds maximum script file size ({MAX_SCRIPT_FILE_SIZE} bytes)"
-        )));
-    }
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .map_err(|e| LuaError::Load(format!("read {path:?}: {e}")))?
-        .take(MAX_SCRIPT_FILE_SIZE + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| LuaError::Load(format!("read {path:?}: {e}")))?;
-    if bytes.len() as u64 > MAX_SCRIPT_FILE_SIZE {
-        return Err(LuaError::Load(format!(
-            "read {path:?}: exceeds maximum script file size ({MAX_SCRIPT_FILE_SIZE} bytes)"
-        )));
-    }
-    String::from_utf8(bytes).map_err(|e| LuaError::Load(format!("read {path:?}: {e}")))
-}
 
 /// Build an mlua table from CartLineData.
 fn build_lines_table(lua: &mlua::Lua, lines: &[CartLineData]) -> Result<mlua::Table, LuaError> {

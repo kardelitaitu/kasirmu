@@ -380,8 +380,12 @@ pub fn get_local_topology_watermark(
 ) -> Result<u64, rusqlite::Error> {
     let rev: Option<i64> = conn
         .query_row(
+            // Exact branch identity, not the column's declared
+            // collation (see `load_topology_revision_row`): a loosened
+            // match would let another branch's revisions raise this
+            // branch's watermark and wedge its replication.
             "SELECT revision FROM topology_revisions
-             WHERE branch_id = ?1
+             WHERE branch_id = ?1 COLLATE BINARY
              ORDER BY revision DESC LIMIT 1",
             params![branch_id],
             |row| row.get(0),
@@ -788,132 +792,205 @@ fn check_duplicate_revision_content(
     conn: &Connection,
     item: &RemoteTopologyRevision,
 ) -> Result<(), TopologyReplicationError> {
-    type StoredRow = (
-        Option<String>,
-        Option<i64>,
-        Option<String>,
-        Option<String>,
-        String,
-        String,
-        String,
-        i64,
-        i64,
-        i64,
-    );
-    let stored: Option<StoredRow> = conn
-        .query_row(
-            "SELECT diagram, base_revision, key_id, signature,
-                    actor, published_by, change_note,
-                    workspace_creations, workspace_updates, workspace_archives
-             FROM topology_revisions
-             WHERE branch_id = ?1 AND revision = ?2",
-            params![item.branch_id, item.revision],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                    row.get(7)?,
-                    row.get(8)?,
-                    row.get(9)?,
-                ))
-            },
-        )
-        .optional()?;
-    let Some((
-        stored_diagram,
-        stored_base,
-        stored_key_id,
-        stored_signature,
-        stored_actor,
-        stored_published_by,
-        stored_change_note,
-        stored_creations,
-        stored_updates,
-        stored_archives,
-    )) = stored
-    else {
+    let Some(stored) = load_stored_duplicate_row(conn, item)? else {
         return Ok(());
     };
+    check_duplicate_base_revision(&stored, item)?;
+    check_duplicate_attribution(&stored, item)?;
+    check_duplicate_diagram(&stored, item)
+}
 
-    let conflict = |reason: &str| TopologyReplicationError::InvalidTopology {
+/// The applied row a duplicate replay is compared against: exactly
+/// the fields the apply door persisted for this revision.
+struct StoredDuplicateRow {
+    diagram: Option<String>,
+    base_revision: Option<i64>,
+    key_id: Option<String>,
+    signature: Option<String>,
+    actor: String,
+    published_by: String,
+    change_note: String,
+    workspace_creations: i64,
+    workspace_updates: i64,
+    workspace_archives: i64,
+}
+
+/// Load the applied row for the incoming (branch, revision)
+/// identity, refusing an ambiguous one. Exact branch identity
+/// (COLLATE BINARY, see `load_topology_revision_row`), and at most
+/// two rows read: a duplicate (branch, revision) identity —
+/// possible only without the UNIQUE constraint — must refuse
+/// rather than let the first row vouch for a divergent second row
+/// as a duplicate skip.
+fn load_stored_duplicate_row(
+    conn: &Connection,
+    item: &RemoteTopologyRevision,
+) -> Result<Option<StoredDuplicateRow>, TopologyReplicationError> {
+    let mut stmt = conn.prepare(
+        "SELECT diagram, base_revision, key_id, signature,
+                actor, published_by, change_note,
+                workspace_creations, workspace_updates, workspace_archives
+         FROM topology_revisions
+         WHERE branch_id = ?1 COLLATE BINARY AND revision = ?2
+         LIMIT 2",
+    )?;
+    let mut rows = stmt.query_map(params![item.branch_id, item.revision], |row| {
+        Ok(StoredDuplicateRow {
+            diagram: row.get(0)?,
+            base_revision: row.get(1)?,
+            key_id: row.get(2)?,
+            signature: row.get(3)?,
+            actor: row.get(4)?,
+            published_by: row.get(5)?,
+            change_note: row.get(6)?,
+            workspace_creations: row.get(7)?,
+            workspace_updates: row.get(8)?,
+            workspace_archives: row.get(9)?,
+        })
+    })?;
+    let stored = rows.next().transpose()?;
+    if rows.next().transpose()?.is_some() {
+        return Err(TopologyReplicationError::InvalidTopology {
+            revision: item.revision,
+            reason: format!(
+                "revision {} matches more than one applied row; identity is ambiguous",
+                item.revision
+            ),
+        });
+    }
+    Ok(stored)
+}
+
+/// The divergent-duplicate refusal, naming the revision and the
+/// diverging aspect but never any compared values.
+fn duplicate_content_conflict(
+    item: &RemoteTopologyRevision,
+    reason: &str,
+) -> TopologyReplicationError {
+    TopologyReplicationError::InvalidTopology {
         revision: item.revision,
         reason: format!(
             "revision {} already applied with different content: {reason}",
             item.revision
         ),
-    };
-
-    if stored_base.unwrap_or(0) != item.base_revision.unwrap_or(0) {
-        return Err(conflict("base_revision differs from the applied row"));
     }
+}
 
-    // Persisted-but-unsigned attribution (see the doc comment):
-    // compare exactly the fields the apply door stores verbatim.
-    // The reason names no values -- attribution strings are
-    // attacker-controlled on this path and do not belong in an
-    // error that may be logged or surfaced.
-    // A stored empty `actor` is the pre-metadata-column absent
-    // sentinel (the readers' `non_empty` convention), not a
-    // recorded attribution: it proves no divergence.
-    if (!stored_actor.is_empty() && stored_actor != item.actor)
-        || stored_published_by != item.published_by
-        || stored_change_note != item.change_note
-        || stored_creations != item.workspace_creations
-        || stored_updates != item.workspace_updates
-        || stored_archives != item.workspace_archives
-    {
-        return Err(conflict(
+/// The signed predecessor must match the applied row's, with
+/// `None` and `Some(0)` the same predecessor (see the caller).
+fn check_duplicate_base_revision(
+    stored: &StoredDuplicateRow,
+    item: &RemoteTopologyRevision,
+) -> Result<(), TopologyReplicationError> {
+    if stored.base_revision.unwrap_or(0) != item.base_revision.unwrap_or(0) {
+        return Err(duplicate_content_conflict(
+            item,
+            "base_revision differs from the applied row",
+        ));
+    }
+    Ok(())
+}
+
+/// Persisted-but-unsigned attribution (see the caller): compare
+/// exactly the fields the apply door stores verbatim. The reason
+/// names no values -- attribution strings are attacker-controlled
+/// on this path and do not belong in an error that may be logged
+/// or surfaced.
+fn check_duplicate_attribution(
+    stored: &StoredDuplicateRow,
+    item: &RemoteTopologyRevision,
+) -> Result<(), TopologyReplicationError> {
+    if duplicate_attribution_diverges(stored, item) {
+        return Err(duplicate_content_conflict(
+            item,
             "unsigned attribution metadata differs from the applied row",
         ));
     }
-
-    match (&stored_diagram, &item.diagram) {
-        (Some(stored), Some(incoming)) => {
-            if stored != incoming {
-                let same_content = match (
-                    serde_json::from_str::<Value>(stored),
-                    serde_json::from_str::<Value>(incoming),
-                ) {
-                    (Ok(a), Ok(b)) => a == b,
-                    _ => false,
-                };
-                if !same_content {
-                    return Err(conflict("diagram differs from the applied row"));
-                }
-            }
-        }
-        (None, Some(_)) => {
-            // Deflated row: fall back to the deterministic-signature
-            // proof, only when every other canonical field is known
-            // equal (raw base included) and the key is the same.
-            let same_key = matches!(
-                (&stored_key_id, &item.key_id),
-                (Some(a), Some(b)) if !a.is_empty() && a == b
-            );
-            if same_key
-                && stored_base == item.base_revision
-                && let (Some(stored_sig), Some(incoming_sig)) = (&stored_signature, &item.signature)
-                && !stored_sig.is_empty()
-                // Hex case is spelling, not content: a row stored
-                // with the uppercase spelling before the verify
-                // gate refused it carries the same HMAC bytes as
-                // the legitimate lowercase replay, and must not
-                // false-conflict against it once deflated.
-                && !stored_sig.eq_ignore_ascii_case(incoming_sig)
-            {
-                return Err(conflict(
-                    "signature differs from the applied (deflated) row under the same key",
-                ));
-            }
-        }
-        _ => {}
-    }
     Ok(())
+}
+
+/// Whether any persisted-but-unsigned attribution field differs.
+/// A stored empty `actor` is the pre-metadata-column absent
+/// sentinel (the readers' `non_empty` convention), not a recorded
+/// attribution: it proves no divergence.
+fn duplicate_attribution_diverges(
+    stored: &StoredDuplicateRow,
+    item: &RemoteTopologyRevision,
+) -> bool {
+    (!stored.actor.is_empty() && stored.actor != item.actor)
+        || stored.published_by != item.published_by
+        || stored.change_note != item.change_note
+        || stored.workspace_creations != item.workspace_creations
+        || stored.workspace_updates != item.workspace_updates
+        || stored.workspace_archives != item.workspace_archives
+}
+
+/// The diagram proof: both diagrams present and semantically
+/// different refuses; a deflated stored diagram falls back to the
+/// deterministic-signature proof. Any other combination proves
+/// nothing and keeps the idempotent skip.
+fn check_duplicate_diagram(
+    stored: &StoredDuplicateRow,
+    item: &RemoteTopologyRevision,
+) -> Result<(), TopologyReplicationError> {
+    match (&stored.diagram, &item.diagram) {
+        (Some(stored_diagram), Some(incoming))
+            if diagram_content_diverges(stored_diagram, incoming) =>
+        {
+            Err(duplicate_content_conflict(
+                item,
+                "diagram differs from the applied row",
+            ))
+        }
+        (None, Some(_)) if deflated_signature_diverges(stored, item) => {
+            Err(duplicate_content_conflict(
+                item,
+                "signature differs from the applied (deflated) row under the same key",
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Semantic diagram divergence: parsed comparison, so a
+/// re-serialised replay of the same content still skips; an
+/// unparseable side cannot prove sameness and diverges.
+fn diagram_content_diverges(stored: &str, incoming: &str) -> bool {
+    if stored == incoming {
+        return false;
+    }
+    match (
+        serde_json::from_str::<Value>(stored),
+        serde_json::from_str::<Value>(incoming),
+    ) {
+        (Ok(a), Ok(b)) => a != b,
+        _ => true,
+    }
+}
+
+/// Deflated-row divergence proof: the deterministic signature,
+/// only when every other canonical field is known equal (raw base
+/// included) and the key is the same. A different `key_id` proves
+/// nothing (key rotation re-signs identical content).
+fn deflated_signature_diverges(stored: &StoredDuplicateRow, item: &RemoteTopologyRevision) -> bool {
+    let same_key = matches!(
+        (&stored.key_id, &item.key_id),
+        (Some(a), Some(b)) if !a.is_empty() && a == b
+    );
+    if same_key
+        && stored.base_revision == item.base_revision
+        && let (Some(stored_sig), Some(incoming_sig)) = (&stored.signature, &item.signature)
+        && !stored_sig.is_empty()
+        // Hex case is spelling, not content: a row stored with
+        // the uppercase spelling before the verify gate refused
+        // it carries the same HMAC bytes as the legitimate
+        // lowercase replay, and must not false-conflict against
+        // it once deflated.
+        && !stored_sig.eq_ignore_ascii_case(incoming_sig)
+    {
+        return true;
+    }
+    false
 }
 
 /// Monotonic next-revision gate (I4 & T5): past the duplicate
@@ -953,7 +1030,10 @@ fn check_next_revision_order(
 /// Honour a server-set pin inside the caller's transaction, on
 /// both the duplicate-replay and first-apply paths: set, never
 /// clear, so an unpinned replay cannot drop a pin stored
-/// locally or remotely.
+/// locally or remotely. Exact branch identity (`COLLATE BINARY`,
+/// see `load_topology_revision_row`): under a loosened column
+/// collation the update would also pin a case-variant branch's
+/// row at the same revision.
 fn honour_remote_pin(
     conn: &Connection,
     item: &RemoteTopologyRevision,
@@ -962,7 +1042,7 @@ fn honour_remote_pin(
     if item.pinned {
         conn.execute(
             "UPDATE topology_revisions SET pinned = 1
-             WHERE branch_id = ?1 AND revision = ?2",
+             WHERE branch_id = ?1 COLLATE BINARY AND revision = ?2",
             params![item.branch_id, revision],
         )?;
     }

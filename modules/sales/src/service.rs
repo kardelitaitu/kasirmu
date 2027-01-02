@@ -12,6 +12,7 @@ refused with refund-flow guidance instead of being voided directly, verified
 */
 
 use crate::error::SalesError;
+use crate::pos_helpers::PaymentKind;
 use foundation::{Cart, Money, SaleStatus};
 use rusqlite::Connection;
 
@@ -65,6 +66,43 @@ impl SalesService {
             currency: sale.currency,
         };
 
+        // Stamp the canonical spelling every other checkout door
+        // writes (trimmed, lowercased): the shift drawer buckets
+        // and cash-refund subtraction match `sales.payment_method`
+        // verbatim (`tender = 'cash'`), so persisting the caller's
+        // " Cash " filed a completed cash sale under other tender
+        // and its cash never entered the drawer expectation. A
+        // blank or control-bearing method names no tender, and
+        // the reserved `split` marker claims payment legs this
+        // single-tender door never records, hiding the whole
+        // total from the cash/card buckets the same way. A
+        // deferred tender (`open_bill` / `pay_later` / `credit`,
+        // the ADR-64 pending vocabulary) is refused for the same
+        // structural reason: it is a promise to pay, and the
+        // runtime settlement door raises a kasbon receivable for
+        // it in the sale transaction, keyed to the customer who
+        // owes it. This door takes no customer and writes no
+        // payment or receivable row, so completing one here
+        // persisted a debt nobody owed -- absent from the kasbon
+        // screen and uncollectable. Judged on the canonical stamp,
+        // so a padded or cased spelling cannot slip past as a
+        // custom rail.
+        let payment_method = PaymentKind::stamped_method::<()>(&payment_method, None);
+        if payment_method.is_empty()
+            || payment_method.chars().any(char::is_control)
+            || payment_method == PaymentKind::SPLIT_MARKER
+            || matches!(
+                payment_method.as_str(),
+                "open_bill" | "pay_later" | "credit"
+            )
+        {
+            return Err(SalesError::validation(
+                "payment_method",
+                "payment method must name a single collected tender, not be blank, \
+                 control-bearing, the reserved split marker, or a deferred tender \
+                 this door cannot raise a receivable for",
+            ));
+        }
         sale.payment_method = Some(payment_method);
         sale.transition_to(SaleStatus::Active)?;
         sale.transition_to(SaleStatus::Completed)?;

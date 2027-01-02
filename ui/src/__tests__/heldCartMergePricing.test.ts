@@ -193,6 +193,28 @@ describe('mergePriceConflict', () => {
     ).toBe('currency');
   });
 
+  it('reads a blank tab currency as the store currency, like every other reader', () => {
+    // A legacy/other-writer tab can carry a blank currency. The bill print,
+    // move, seat and combined-currency paths in TableManagementScreen all
+    // read that as the store currency (`full.currency || storeCurrency`),
+    // so the merge decision must too: blank vs the store code priced
+    // identically and refusing it blocks a merge that changes no bill,
+    // while blank vs a foreign code is still a real currency conflict.
+    expect(
+      mergePriceConflict({ currency: '', cartData: cart() }, { currency: 'IDR', cartData: cart() }, 'IDR'),
+    ).toBeNull();
+    expect(
+      mergePriceConflict({ currency: 'USD', cartData: cart() }, { currency: '  ', cartData: cart() }, 'USD'),
+    ).toBeNull();
+    expect(
+      mergePriceConflict({ currency: '', cartData: cart() }, { currency: 'USD', cartData: cart() }, 'IDR'),
+    ).toBe('currency');
+    // Case/whitespace spellings of the same code are the same currency.
+    expect(
+      mergePriceConflict({ currency: ' idr ', cartData: cart() }, { currency: 'IDR', cartData: cart() }, 'IDR'),
+    ).toBeNull();
+  });
+
   it('treats an unparsable record as carrying no charges', () => {
     // `cart_data` is written by more than one screen across releases. A record the
     // resume path cannot read must not throw inside a merge — and two such records
@@ -228,6 +250,20 @@ describe('readHeldCartPriceSettings', () => {
 
   it('reports the exclusive tax a tab was parked with', () => {
     expect(readHeldCartPriceSettings(cart({ includedTaxMinor: 18000 })).includedTaxMinor).toBe(18000);
+  });
+
+  it('reads a tax stamp that is not a whole minor-unit amount as no stamp', () => {
+    // Writers stamp only a positive integer (`includedTaxMinor > 0` at every
+    // park site), so a negative or fractional stamp is a malformed or
+    // other-writer record, not a tax that was charged. Passing it through
+    // breaks both readers: the merge sums it into the combined tab's stamp
+    // (a fractional minor unit no total can reconcile to), and the printed
+    // bill adds it to the derived total while omitting the tax row for a
+    // non-positive stamp, so the printed rows no longer sum to the total.
+    // Reading it as absent matches the wrong-type rule below: never invent
+    // or rescale money from a record shape no writer produces.
+    expect(readHeldCartPriceSettings(cart({ includedTaxMinor: -18000 })).includedTaxMinor).toBe(0);
+    expect(readHeldCartPriceSettings(cart({ includedTaxMinor: 18000.5 })).includedTaxMinor).toBe(0);
   });
 
   it('ignores a value of the wrong type instead of coercing it', () => {

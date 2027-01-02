@@ -66,7 +66,7 @@ credential keys before touching the table, asking platform-core's
 `is_secret_setting_key` through the kasirmu-core re-export — the deny list
 (`platform/core/src/settings/keys.rs`) is never copied here, and near-miss
 spellings fold onto it. The funnel's exact-spelling `smtp_config` cleartext
-exception is deliberately not replicated, so this door is stricter there.
+exception is deliberately not replicated, so this door is stricter there. The scoped spelling of a credential (`smtp_config:{tenant}`, the per-tenant form the cloud API writes) refuses on both doors too — the base before the first colon is asked of the same predicate, value never named; ordinary scoped keys pass. Pinned by `scoped_credential_names_refuse_on_both_doors`.
 The write door also asks the canonical typed-value and bounds gate
 (`Settings::validated_value` through kasirmu-core, the same question the
 tracked funnel and the sync receiving door ask) and stores the
@@ -83,7 +83,7 @@ corrupt bytes or a padded pseudo-terminal), so an older remote write
 cannot overwrite it and an overwrite never keeps the previous writer's
 origin; a pre-origin-stamp table degrades to the unstamped write. Pinned by
 `set_stamps_unpaired_when_stored_terminal_identity_is_not_text`, `set_stamps_unpaired_when_stored_terminal_identity_is_oversized`, `origin_lww_set_stamps_unpaired_when_stored_terminal_identity_is_oversized`, and
-`set_stamps_the_identity_the_canonical_reader_reads`.
+`set_stamps_the_identity_the_canonical_reader_reads`. The stamp is taken with the write lock held, never before `BEGIN IMMEDIATE`, so a write queued behind a rival writer does not age while it waits and lose last-writer-wins to a remote edit stamped during the wait. Pinned by `set_stamps_after_the_write_lock_wait_not_before_it`.
 Pinned by `set_refuses_every_deny_listed_credential_key` and
 `get_refuses_deny_listed_credential_key_even_if_row_exists` in
 `src/repository_tests.rs`.

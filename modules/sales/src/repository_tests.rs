@@ -2091,3 +2091,60 @@ fn create_sale_tx_refuses_duplicate_or_noncanonical_serial_number() {
         assert_eq!(fetched.lines[1].serial_number.as_deref(), second);
     }
 }
+
+/// Canonical-stamp invariant at the write door itself: a present
+/// `payment_method` must already be the trimmed, lowercased stamp
+/// every checkout producer writes, because the shift drawer
+/// buckets and cash-refund subtraction match it verbatim
+/// (`tender = 'cash'`). Persisting " Cash ", "CARD", a blank, or a
+/// control-bearing spelling here stored a completed sale whose
+/// tender no bucket counted as cash/card. `None` stays the legacy
+/// no-method shape, and canonical custom rails and the `split`
+/// marker (whose legs live in `payments`) stay legitimate.
+#[test]
+fn create_sale_tx_refuses_non_canonical_payment_method() {
+    for (label, method) in [
+        ("padded cash", " cash "),
+        ("cased card", "CARD"),
+        ("blank", ""),
+        ("whitespace only", "   "),
+        ("control-bearing", "cash\u{7}"),
+    ] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.payment_method = Some(method.to_string());
+        let tx = conn.transaction().unwrap();
+        let err = SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .expect_err("a non-canonical payment method must be refused");
+        tx.commit().unwrap();
+        assert!(
+            matches!(
+                &err,
+                SalesError::Validation {
+                    field: "payment_method",
+                    ..
+                }
+            ),
+            "{label}: expected a Validation error on `payment_method`, got {err:?}"
+        );
+        assert_eq!(count_rows(&conn, "sales"), 0, "{label}: header written");
+        assert_eq!(count_rows(&conn, "sale_lines"), 0, "{label}: lines written");
+    }
+
+    for method in [None, Some("cash"), Some("bank transfer"), Some("split")] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.payment_method = method.map(str::to_string);
+        let tx = conn.transaction().unwrap();
+        SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .unwrap_or_else(|e| panic!("method {method:?} must persist: {e:?}"));
+        tx.commit().unwrap();
+        let fetched = SalesRepository::new(&conn)
+            .get_sale(&sale.id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(fetched.payment_method.as_deref(), method);
+    }
+}

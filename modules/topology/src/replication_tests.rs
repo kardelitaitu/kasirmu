@@ -2700,3 +2700,36 @@ fn uppercase_signature_hex_refuses_first_apply_and_never_false_conflicts_a_defla
         RevisionApplyOutcome::SkippedDuplicate { revision: 1 }
     );
 }
+
+/// The replication watermark keys on exact branch identity, not on
+/// whatever collation a rebuilt/restored `topology_revisions` table
+/// declares: under `COLLATE NOCASE` another branch's higher revision
+/// would otherwise raise this branch's watermark, so its next signed
+/// revision reads as a duplicate/gap and replication wedges. The
+/// exact spelling still reads its own watermark on the same schema.
+#[test]
+fn watermark_matches_branch_identity_exactly_not_by_column_collation() {
+    let conn = fresh_conn();
+    conn.execute_batch(
+        "DROP TABLE topology_revisions;
+         CREATE TABLE topology_revisions (
+             id TEXT PRIMARY KEY,
+             branch_id TEXT NOT NULL DEFAULT '' COLLATE NOCASE,
+             revision INTEGER NOT NULL,
+             UNIQUE (branch_id, revision)
+         );
+         INSERT INTO topology_revisions (id, branch_id, revision)
+             VALUES ('row-1', 'branch-case', 5);",
+    )
+    .unwrap();
+
+    assert_eq!(
+        get_local_topology_watermark(&conn, "BRANCH-CASE").unwrap(),
+        0,
+        "case-variant branch must not inherit another branch's watermark"
+    );
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch-case").unwrap(),
+        5
+    );
+}

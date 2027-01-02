@@ -154,9 +154,31 @@ impl Settings {
                     "code must be a three-letter ISO-4217 currency code; got {code:?}"
                 ),
             })?;
-        Self::set(conn, keys::DEFAULT_CURRENCY, &canonical)?;
-        let _ = Self::remove(conn, keys::OLD_DEFAULT_CURRENCY);
-        Ok(())
+        if !conn.is_autocommit() {
+            Self::set(conn, keys::DEFAULT_CURRENCY, &canonical)?;
+            Self::remove(conn, keys::OLD_DEFAULT_CURRENCY)?;
+            return Ok(());
+        }
+
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        let result = (|| {
+            Self::set(conn, keys::DEFAULT_CURRENCY, &canonical)?;
+            Self::remove(conn, keys::OLD_DEFAULT_CURRENCY)?;
+            Ok::<(), PlatformError>(())
+        })();
+        match result {
+            Ok(()) => match conn.execute_batch("COMMIT") {
+                Ok(()) => Ok(()),
+                Err(error) => {
+                    let _ = conn.execute_batch("ROLLBACK");
+                    Err(error.into())
+                }
+            },
+            Err(error) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                Err(error)
+            }
+        }
     }
 
     /// Get the store branch name.
@@ -208,7 +230,12 @@ impl Settings {
         conn: &Connection,
         val: &str,
     ) -> Result<(), PlatformError> {
-        Self::set(conn, keys::RECEIPT_DECIMAL_SEP, val)
+        Self::set_choice(
+            conn,
+            keys::RECEIPT_DECIMAL_SEP,
+            val,
+            &["dot", "comma", "none"],
+        )
     }
 
     /// Whether to show the tax line on receipts.
@@ -241,7 +268,12 @@ impl Settings {
 
     /// Set the paper width.
     pub fn set_receipt_paper_width(conn: &Connection, val: &str) -> Result<(), PlatformError> {
-        Self::set(conn, keys::RECEIPT_PAPER_WIDTH, val)
+        Self::set_choice(
+            conn,
+            keys::RECEIPT_PAPER_WIDTH,
+            val,
+            &["standard", "narrow"],
+        )
     }
 
     /// Whether to show the table number on cart and receipts.
@@ -280,6 +312,23 @@ impl Settings {
             });
         }
         Self::set(conn, key, &value.to_string())
+    }
+
+    /// Store a closed-set string setting after validating the requested value.
+    /// Validation runs before any write, preserving the previous value on error.
+    fn set_choice(
+        conn: &Connection,
+        key: &'static str,
+        value: &str,
+        allowed: &[&str],
+    ) -> Result<(), PlatformError> {
+        if !allowed.contains(&value) {
+            return Err(PlatformError::Validation {
+                field: key,
+                message: format!("must be one of {}; got {value:?}", allowed.join(", ")),
+            });
+        }
+        Self::set(conn, key, value)
     }
 
     /// Margin from paper top edge in mm. Default `"0"`.
@@ -357,7 +406,7 @@ impl Settings {
 
     /// Set the tax rounding mode (`"half_up"` or `"truncate"`).
     pub fn set_tax_rounding_mode(conn: &Connection, val: &str) -> Result<(), PlatformError> {
-        Self::set(conn, keys::TAX_ROUNDING_MODE, val)
+        Self::set_choice(conn, keys::TAX_ROUNDING_MODE, val, &["half_up", "truncate"])
     }
 
     // ── Printer settings ─────────────────────────────────────────
@@ -369,7 +418,12 @@ impl Settings {
 
     /// Set printer connection type.
     pub fn set_printer_connection(conn: &Connection, val: &str) -> Result<(), PlatformError> {
-        Self::set(conn, keys::PRINTER_CONNECTION, val)
+        Self::set_choice(
+            conn,
+            keys::PRINTER_CONNECTION,
+            val,
+            &["auto", "network", "usb", "serial", "bluetooth", "disabled"],
+        )
     }
 
     /// Printer device path.
@@ -389,7 +443,12 @@ impl Settings {
 
     /// Set printer paper size.
     pub fn set_printer_paper_size(conn: &Connection, val: &str) -> Result<(), PlatformError> {
-        Self::set(conn, keys::PRINTER_PAPER_SIZE, val)
+        Self::set_choice(
+            conn,
+            keys::PRINTER_PAPER_SIZE,
+            val,
+            &["58", "80", "a4", "letter"],
+        )
     }
 
     // ── Scanner settings ─────────────────────────────────────────
@@ -411,7 +470,12 @@ impl Settings {
 
     /// Set scanner input mode.
     pub fn set_scanner_input_mode(conn: &Connection, val: &str) -> Result<(), PlatformError> {
-        Self::set(conn, keys::SCANNER_INPUT_MODE, val)
+        Self::set_choice(
+            conn,
+            keys::SCANNER_INPUT_MODE,
+            val,
+            &["keyboard", "serial", "auto", "none"],
+        )
     }
 
     // ── Credit settings ──────────────────────────────────────────
@@ -827,8 +891,32 @@ impl Settings {
     }
 
     /// Set the exchange rate sync interval in minutes.
+    ///
+    /// Values are validated against the daemon's safe 5 minute to 24 hour
+    /// bounds and stored in canonical decimal form.
     pub fn set_rate_sync_interval(conn: &Connection, val: &str) -> Result<(), PlatformError> {
-        Self::set(conn, keys::RATE_SYNC_INTERVAL, val)
+        const MIN_MINUTES: u64 = 5;
+        const MAX_MINUTES: u64 = 24 * 60;
+        let minutes = val
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| PlatformError::Validation {
+                field: keys::RATE_SYNC_INTERVAL,
+                message: format!(
+                    "{} must be an integer number of minutes; got {val:?}",
+                    keys::RATE_SYNC_INTERVAL
+                ),
+            })?;
+        if !(MIN_MINUTES..=MAX_MINUTES).contains(&minutes) {
+            return Err(PlatformError::Validation {
+                field: keys::RATE_SYNC_INTERVAL,
+                message: format!(
+                    "{} must be between {MIN_MINUTES} and {MAX_MINUTES} minutes; got {minutes}",
+                    keys::RATE_SYNC_INTERVAL
+                ),
+            });
+        }
+        Self::set(conn, keys::RATE_SYNC_INTERVAL, &minutes.to_string())
     }
 
     /// Get the base currency for exchange rate sync.
@@ -841,7 +929,17 @@ impl Settings {
         conn: &Connection,
         currency: &str,
     ) -> Result<(), PlatformError> {
-        Self::set(conn, keys::RATE_SYNC_BASE_CURRENCY, currency)
+        let canonical = currency
+            .trim()
+            .parse::<foundation::Currency>()
+            .map(|parsed| parsed.to_string())
+            .map_err(|_| PlatformError::Validation {
+                field: "currency",
+                message: format!(
+                    "currency must be a three-letter ISO-4217 currency code; got {currency:?}"
+                ),
+            })?;
+        Self::set(conn, keys::RATE_SYNC_BASE_CURRENCY, &canonical)
     }
 
     // ── Global Currency display settings ───────────────────────────
@@ -853,7 +951,7 @@ impl Settings {
 
     /// Set the currency display format.
     pub fn set_currency_format(conn: &Connection, fmt: &str) -> Result<(), PlatformError> {
-        Self::set(conn, keys::CURRENCY_FORMAT, fmt)
+        Self::set_choice(conn, keys::CURRENCY_FORMAT, fmt, &["symbol", "code"])
     }
 
     /// Get the currency symbol position: `"prefix"` or `"suffix"`.
@@ -863,7 +961,12 @@ impl Settings {
 
     /// Set the currency symbol position.
     pub fn set_currency_symbol_position(conn: &Connection, pos: &str) -> Result<(), PlatformError> {
-        Self::set(conn, keys::CURRENCY_SYMBOL_POSITION, pos)
+        Self::set_choice(
+            conn,
+            keys::CURRENCY_SYMBOL_POSITION,
+            pos,
+            &["prefix", "suffix"],
+        )
     }
 
     /// Get the decimal separator: `"dot"` or `"comma"`.
@@ -876,7 +979,12 @@ impl Settings {
         conn: &Connection,
         sep: &str,
     ) -> Result<(), PlatformError> {
-        Self::set(conn, keys::CURRENCY_DECIMAL_SEPARATOR, sep)
+        Self::set_choice(
+            conn,
+            keys::CURRENCY_DECIMAL_SEPARATOR,
+            sep,
+            &["dot", "comma", "none"],
+        )
     }
 
     /// Get the thousands separator: `"comma"`, `"dot"`, `"space"`, or `"none"`.
@@ -889,7 +997,12 @@ impl Settings {
         conn: &Connection,
         sep: &str,
     ) -> Result<(), PlatformError> {
-        Self::set(conn, keys::CURRENCY_THOUSANDS_SEPARATOR, sep)
+        Self::set_choice(
+            conn,
+            keys::CURRENCY_THOUSANDS_SEPARATOR,
+            sep,
+            &["comma", "dot", "space", "none"],
+        )
     }
 
     // ── LAN Server PSK (secret — encrypted at rest) ─────────────

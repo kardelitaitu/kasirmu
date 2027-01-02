@@ -1,3 +1,8 @@
+---
+name: skill-drift-guard
+description: Meta-skill that detects and patches drift in the other kasir.mu skills. Use when a code change is made that touches a path, type, trait, or convention referenced in a skill; when onboarding a new contributor who might have added a crate or module; or as a periodic CI check. Always run before merging a change that touches `kasirmu-*` crates, `apps/desktop-tauri/`, or `ui/`.
+---
+
 <!-- Audit stamp: 2026-11-08 · DSH · status: EXTENDED — §CI and the tests table re-counted at tip ·
      Triggered by this skill's own detect.sh: both skills carrying `last audited` footers had crossed
      the 30-day threshold (39/42 days), i.e. the meta-skill flagged its own corpus and the other
@@ -19,10 +24,6 @@
      codebase-memory graph statistics (node/edge counts, latency table) remain on their 2026-09-08
      measurements — no MCP client was attached to this session, so they were neither re-measured
      nor re-quoted. -->
----
-name: skill-drift-guard
-description: Meta-skill that detects and patches drift in the other kasir.mu skills. Use when a code change is made that touches a path, type, trait, or convention referenced in a skill; when onboarding a new contributor who might have added a crate or module; or as a periodic CI check. Always run before merging a change that touches `kasirmu-*` crates, `apps/desktop-tauri/`, or `ui/`.
----
 
 <!-- Superseded audit stamp: 2026-07-22 · Hermes-Agent · status: ACCURATE at audit time (1 noted finding, doc-staleness) · its F1 claimed crates/kasirmu-hal did not exist — obsolete since the HAL crate landed (see rev-2 stamp above) -->
 

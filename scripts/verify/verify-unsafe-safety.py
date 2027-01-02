@@ -106,7 +106,18 @@ COMMENT_RE = re.compile(r"^\s*(//|/\*|\*)")
 # Declarations, not constructs — they have no body to justify.
 ATTRIBUTE_RE = re.compile(r"#!\[(deny|allow)\(unsafe_code\)\]")
 
-SAFETY_RE = re.compile(r"SAFETY")
+# The marker is a COMMENT carrying `SAFETY:` -- not the bare word anywhere in
+# the window. Measured 2027-01-02: the bare-substring pattern let prose
+# ("// SAFETY comments are required in this module."), an identifier
+# (SAFETY_BASIS), or a string literal ("SAFETY:") within 12 lines justify an
+# otherwise unmarked construct, and the gate printed OK with a census of 1.
+# Audit stamps in this repo routinely mention SAFETY in prose near the top of
+# a file, so an accidental false justification needed no deliberate evasion.
+# The comment opener may be a line comment, a block comment, or a block
+# continuation line; trailing markers (`code; // SAFETY: ...`) and
+# prefixed forms (`/// SYNC SAFETY: ...`) in the real tree still count, and the whole
+# tree (123 constructs) still passes under the tightened pattern.
+SAFETY_RE = re.compile(r"(?://|/\*|^\s*\*)[^\n]*\bSAFETY:")
 
 # How far back to look for the marker. See the module docstring for why 12.
 LOOKBACK = 12
@@ -199,6 +210,29 @@ def _self_test_marker_cases(expect) -> None:
     ]
     expect("a marker outside the lookback window does NOT count",
            _has_finding(far, 21))
+
+    # (4b) a MENTION of SAFETY is not a marker. The bare-substring pattern
+    # this replaced let each of these justify an unmarked construct within
+    # the lookback window (measured 2027-01-02 through main(): prose mention
+    # plus one unmarked block printed OK, census 1). Only a comment carrying
+    # `SAFETY:` counts; the real marker shapes in the tree still do.
+    for mention in (
+        "// SAFETY comments are required in this module.",
+        "// no SAFETY issue here, honest",
+        "const SAFETY_BASIS: &str = \"x\";",
+        "let label = \"SAFETY:\";",
+    ):
+        expect(f"a SAFETY mention is not a marker: {mention[:34]!r}",
+               _has_finding([mention, "let y = unsafe { foo() };"], 1))
+    for marker in (
+        "// SAFETY: the pointer is non-null.",
+        "/// SYNC SAFETY: the lock is held.",
+        "let x = 1; // SAFETY: trailing marker for the group below.",
+        "/* SAFETY: the API contract guarantees it. */",
+        " * SAFETY: block-comment continuation marker.",
+    ):
+        expect(f"a comment SAFETY: marker still counts: {marker[:34]!r}",
+               not _has_finding([marker, "let y = unsafe { foo() };"], 1))
 
     # (5) an attribute declaration is not a construct.
     decl = ["#![allow(unsafe_code)]", "#![deny(unsafe_code)]"]
@@ -358,6 +392,18 @@ def _self_test_shell_cases():
                        + chr(10) + "pub unsafe fn raw_entry(p: *mut u8) {}" + chr(10)})
     if rc != 0 or "(1 construct(s), every one justified)" not in text:
         print(f"  x a marked pub unsafe fn must read OK with its census (rc={rc!r} text={text[-90:]!r})", file=sys.stderr)
+        return None
+    shell += 1
+    # A prose MENTION of SAFETY above an unmarked construct is not a
+    # justification: through main() this fixture printed OK before the
+    # marker pattern required a comment carrying `SAFETY:`. This case lives
+    # here, with the other shell cases, because _shell and UNMARKED are
+    # locals of this helper -- written in self_test() it raised NameError
+    # and the case never ran (DeepSource PYL-E0602 on PR #199).
+    rc, text = _shell({"probe.rs": "// SAFETY comments are required here."
+                       + chr(10) + UNMARKED})
+    if rc != 1 or "1 of 1 unsafe construct(s)" not in text or "probe.rs:3" not in text:
+        print(f"  x a prose SAFETY mention must not justify a construct (rc={rc!r} text={text[-120:]!r})", file=sys.stderr)
         return None
     return shell
 

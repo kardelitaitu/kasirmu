@@ -1498,3 +1498,72 @@ fn get_terminal_locked_database_errors_never_reports_absence_and_replay_recovers
         assert!(repo.get_terminal("t-new").unwrap().is_none());
     }
 }
+
+/// The duplicate-`device_id` claimant check is exact-match, never
+/// loosened by the column collation a rebuilt/restored table
+/// declares: under `COLLATE NOCASE` on `device_id`, a case-variant
+/// device identity is still a distinct identity (the schema's BINARY
+/// unique index admits both spellings), so counting it as a second
+/// claimant would refuse a singly-claimed register — secret withheld,
+/// device unable to bind — for a collision that does not exist.
+/// Exact duplicates on the same rebuilt schema still refuse, so the
+/// refusal is the multiplicity, not the schema. Twin of the id-match
+/// collation pin above, for the second query this door runs.
+#[test]
+fn get_terminal_device_claimant_match_ignores_column_collation() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE terminals;
+         CREATE TABLE terminals (
+             id TEXT, name TEXT, device_id TEXT COLLATE NOCASE,
+             terminal_secret TEXT, is_active INTEGER,
+             last_seen_at TEXT, metadata TEXT,
+             created_at TEXT, updated_at TEXT
+         );
+         INSERT INTO terminals VALUES
+             ('t-live', 'POS', 'dev-shared', 'live-secret', 1, NULL, NULL, 'c', 'u'),
+             ('t-dead', 'POS', 'dev-shared', 'dead-secret', 0, NULL, NULL, 'c', 'u'),
+             ('t-case', 'POS', 'DEV-SHARED', 'case-secret', 1, NULL, NULL, 'c', 'u'),
+             ('t-single', 'POS', 'dev-only', 'only-secret', 1, NULL, NULL, 'c', 'u');",
+    )
+    .unwrap();
+    // Setup proof, so the pin cannot pass vacuously: the declared
+    // collation really does merge the case-variant spelling into the
+    // exact-duplicate pair when a comparison lets it.
+    let merged: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM terminals WHERE device_id = 'DEV-SHARED'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(merged, 3, "declared NOCASE collation must merge spellings");
+    let repo = TerminalRepository::new(&conn);
+
+    let case = repo.get_terminal("t-case").unwrap().unwrap();
+    assert_eq!(case.device_id, "DEV-SHARED");
+    assert!(case.is_active);
+    assert_eq!(
+        case.terminal_secret.as_deref(),
+        Some("case-secret"),
+        "a case-variant device_id is a distinct identity, not a second claimant"
+    );
+
+    for id in ["t-live", "t-dead"] {
+        let err = repo.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Validation { field, .. } if field == "device_id"),
+            "{id}: exact duplicate device_id rows must still refuse, got {err:?}"
+        );
+        assert!(
+            !format!("{err} {err:?}").contains("live-secret")
+                && !format!("{err} {err:?}").contains("dead-secret")
+                && !format!("{err} {err:?}").contains("case-secret"),
+            "{id}: refusal must not disclose any secret, got {err:?}"
+        );
+    }
+
+    let single = repo.get_terminal("t-single").unwrap().unwrap();
+    assert_eq!(single.terminal_secret.as_deref(), Some("only-secret"));
+}

@@ -1,5 +1,6 @@
 use super::test_helpers::fresh;
 use super::*;
+use crate::error::PlatformError;
 use rusqlite::{Connection, params};
 
 // ── Raw get / set / remove ───────────────────────────────────
@@ -384,6 +385,25 @@ fn set_receipt_decimal_separator_comma() {
 }
 
 #[test]
+fn typed_receipt_setters_reject_unknown_values_without_overwriting() {
+    let conn = fresh();
+    Settings::set_receipt_decimal_separator(&conn, "comma").unwrap();
+    Settings::set_receipt_paper_width(&conn, "narrow").unwrap();
+    Settings::set_tax_rounding_mode(&conn, "truncate").unwrap();
+
+    assert!(Settings::set_receipt_decimal_separator(&conn, "semicolon").is_err());
+    assert!(Settings::set_receipt_paper_width(&conn, "wide").is_err());
+    assert!(Settings::set_tax_rounding_mode(&conn, "bankers").is_err());
+
+    assert_eq!(
+        Settings::get_receipt_decimal_separator(&conn).unwrap(),
+        "comma"
+    );
+    assert_eq!(Settings::get_receipt_paper_width(&conn).unwrap(), "narrow");
+    assert_eq!(Settings::get_tax_rounding_mode(&conn).unwrap(), "truncate");
+}
+
+#[test]
 fn receipt_show_tax_default_true() {
     let conn = fresh();
     assert!(Settings::get_receipt_show_tax(&conn).unwrap());
@@ -597,6 +617,26 @@ fn set_rate_sync_base_currency() {
     let conn = fresh();
     Settings::set_rate_sync_base_currency(&conn, "EUR").unwrap();
     assert_eq!(Settings::get_rate_sync_base_currency(&conn).unwrap(), "EUR");
+}
+
+#[test]
+fn set_rate_sync_base_currency_rejects_malformed_and_preserves_existing() {
+    let conn = fresh();
+    Settings::set_rate_sync_base_currency(&conn, "EUR").unwrap();
+
+    let err = Settings::set_rate_sync_base_currency(&conn, "US")
+        .expect_err("malformed currency must be rejected");
+    assert!(matches!(
+        err,
+        PlatformError::Validation {
+            field: "currency",
+            ..
+        }
+    ));
+    assert_eq!(Settings::get_rate_sync_base_currency(&conn).unwrap(), "EUR");
+
+    Settings::set_rate_sync_base_currency(&conn, "  jpy  ").unwrap();
+    assert_eq!(Settings::get_rate_sync_base_currency(&conn).unwrap(), "JPY");
 }
 
 #[test]

@@ -2399,3 +2399,237 @@ fn replay_and_due_doors_refuse_noncanonical_denomination() {
         "due derivation in canonical denomination returns the due"
     );
 }
+
+#[test]
+fn expiry_offset_instant_agrees_across_issue_redeem_and_top_up_doors() {
+    // Timezone parity across the three expiry doors: an expiry is an
+    // INSTANT, not a wall-clock reading. The same instant spelled in
+    // UTC, at +07:00 (this product's home offset) and at -05:00 must
+    // get the same verdict at issue, redemption and top-up, or the
+    // doors disagree about whether stored value is live: a door that
+    // drops or flips the offset admits a card an hour past expiry
+    // when it is spelled +07:00 (its wall reading is still six hours
+    // in the future) and refuses a live card spelled -05:00 (its
+    // wall reading is already four hours past). The helper-level
+    // offset pin lives in foundation; this pins that every door this
+    // vertical owns actually consults that instant comparison, so a
+    // future door-local parse cannot drift from the others.
+    //
+    // No chrono dev-dependency in this package, so format the
+    // instants from the system clock with the civil-from-days
+    // algorithm; the one-hour margins make the verdicts insensitive
+    // to execution delay.
+    fn rfc3339_at_offset(unix_secs: i64, offset_hours: i64) -> String {
+        let wall = unix_secs + offset_hours * 3_600;
+        let days = wall.div_euclid(86_400);
+        let secs_of_day = wall.rem_euclid(86_400);
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z.rem_euclid(146_097);
+        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = yoe + era * 400 + i64::from(month <= 2);
+        let (hour, minute, second) = (
+            secs_of_day / 3_600,
+            secs_of_day % 3_600 / 60,
+            secs_of_day % 60,
+        );
+        if offset_hours == 0 {
+            format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+        } else {
+            let sign = if offset_hours < 0 { '-' } else { '+' };
+            format!(
+                "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}{sign}{:02}:00",
+                offset_hours.abs()
+            )
+        }
+    }
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system clock after the Unix epoch")
+        .as_secs() as i64;
+    // One instant an hour past, one an hour ahead; each spelled three
+    // ways. The +07:00 spelling of the past instant reads as a future
+    // wall time and the -05:00 spelling of the future instant reads
+    // as a past one, so only a true instant comparison agrees.
+    for (instant, live) in [(now - 3_600, false), (now + 3_600, true)] {
+        for offset_hours in [0, 7, -5] {
+            let expiry = rfc3339_at_offset(instant, offset_hours);
+            let card = gift_card(10_000, "active", Some(&expiry));
+            let frozen = gift_card(10_000, "frozen", Some(&expiry));
+            let issue = IssueGiftCardInput {
+                card_number: "GC-1".into(),
+                initial_amount_minor: 5_000,
+                currency: "IDR".into(),
+                issued_to: None,
+                created_by: "staff-1".into(),
+                expiry_date: Some(expiry.clone()),
+            };
+            if live {
+                assert!(
+                    models::validate_card_for_redemption(&card, 100, Some("IDR")).is_ok(),
+                    "live expiry {expiry} must redeem"
+                );
+                assert!(
+                    models::validate_card_for_top_up(&frozen, Some("IDR")).is_ok(),
+                    "live expiry {expiry} must top up (frozen reactivates)"
+                );
+                assert_eq!(
+                    models::validate_issue_input(&issue).unwrap(),
+                    "IDR",
+                    "live expiry {expiry} must issue"
+                );
+            } else {
+                assert_eq!(
+                    refusal_field(models::validate_card_for_redemption(
+                        &card,
+                        100,
+                        Some("IDR")
+                    )),
+                    "expiry_date",
+                    "past expiry {expiry} must refuse redemption"
+                );
+                assert_eq!(
+                    refusal_field(models::validate_card_for_top_up(&frozen, Some("IDR"))),
+                    "expiry_date",
+                    "past expiry {expiry} must refuse top-up"
+                );
+                assert_eq!(
+                    refusal_field(models::validate_issue_input(&issue)),
+                    "expiry_date",
+                    "past expiry {expiry} must refuse issue"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn sale_store_scope_admits_agreement_on_blank_store_identity() {
+    // Hazard pin, store-scope twin of the agreed-garbage
+    // denomination the money doors now refuse: every other identity
+    // in the sale door is checked against something fixed -- the
+    // tenant against the local tenant constant, the status against
+    // the open set, the denomination for canonical form -- but the
+    // store stamp is checked only for AGREEMENT with the resolved
+    // store. Agreement is not validity here either: a sale stamped
+    // with a blank store id (a corrupt/synced row; both checkout
+    // doors leave the stamp unset or stamp a real store) settles
+    // whenever the resolved store is blank in the same way, whether
+    // that blank came from the caller's explicit store argument or
+    // a blank primary-location id. Stored value then tenders onto
+    // a sale whose store origin is unknown, booking the tender to
+    // whichever store this database happens to be. A padded stamp
+    // agreeing with a padded resolved store admits the same way,
+    // so the gap is the unvalidated identity, not one spelling.
+    // The durable fix belongs in the sale door itself (refuse a
+    // blank store stamp or blank resolved store, the foundation
+    // blank-identity rule its sibling doors use); when it lands,
+    // the Ok assertions below must flip deliberately.
+    for blank in ["", "  "] {
+        let mut sale = settlement_row(10_000);
+        sale.store_id = Some(blank.into());
+        assert!(
+            models::validate_sale_for_redemption(&sale, "sale-1", "IDR", Some(blank)).is_ok(),
+            "hazard: blank store stamp {blank:?} agreeing with blank resolved store admits"
+        );
+    }
+    let mut padded = settlement_row(10_000);
+    padded.store_id = Some(" store-1 ".into());
+    assert!(
+        models::validate_sale_for_redemption(&padded, "sale-1", "IDR", Some(" store-1 ")).is_ok(),
+        "hazard: padded store identity agreeing with itself admits"
+    );
+
+    // Controls: the door is not blanket Ok, and the comparison is
+    // exact -- a blank stamp refuses against no resolved store and
+    // against a real one, a real stamp refuses against a blank
+    // resolved store, and a padded stamp does not trim-match the
+    // real store it pads. A real stamp agreeing with itself and
+    // the legacy unstamped sale still admit, so the hazard is
+    // specifically agreement on an unvalidated identity.
+    let mut blank_stamped = settlement_row(10_000);
+    blank_stamped.store_id = Some(String::default());
+    for resolved in [None, Some("store-1")] {
+        assert_eq!(
+            refusal_field(models::validate_sale_for_redemption(
+                &blank_stamped,
+                "sale-1",
+                "IDR",
+                resolved
+            )),
+            "store_id",
+            "blank stamp against {resolved:?} refuses"
+        );
+    }
+    let mut real_stamped = settlement_row(10_000);
+    real_stamped.store_id = Some("store-1".into());
+    assert_eq!(
+        refusal_field(models::validate_sale_for_redemption(
+            &real_stamped,
+            "sale-1",
+            "IDR",
+            Some("")
+        )),
+        "store_id",
+        "real stamp against blank resolved store refuses"
+    );
+    assert_eq!(
+        refusal_field(models::validate_sale_for_redemption(
+            &padded,
+            "sale-1",
+            "IDR",
+            Some("store-1")
+        )),
+        "store_id",
+        "padded stamp does not trim-match the real store"
+    );
+    assert!(
+        models::validate_sale_for_redemption(&real_stamped, "sale-1", "IDR", Some("store-1"))
+            .is_ok(),
+        "real stamp agreeing with itself admits"
+    );
+    let unstamped = settlement_row(10_000);
+    assert!(
+        models::validate_sale_for_redemption(&unstamped, "sale-1", "IDR", None).is_ok(),
+        "legacy unstamped sale belongs to the local store"
+    );
+
+    // Blank-store agreement does not waive the other scope doors:
+    // tenant, open status, and denomination still refuse in door
+    // order on the same blank-stamped sale.
+    let mut foreign = blank_stamped.clone();
+    foreign.tenant_id = "other-tenant".into();
+    assert_eq!(
+        refusal_field(models::validate_sale_for_redemption(
+            &foreign,
+            "sale-1",
+            "IDR",
+            Some("")
+        )),
+        "tenant_id",
+        "tenant scope still refuses ahead of the blank store agreement"
+    );
+    let mut closed = blank_stamped.clone();
+    closed.status = "completed".into();
+    assert_eq!(
+        refusal_field(models::validate_sale_for_redemption(
+            &closed,
+            "sale-1",
+            "IDR",
+            Some("")
+        )),
+        "sale_id",
+        "closed status still refuses behind the blank store agreement"
+    );
+    assert_eq!(
+        models::validate_sale_for_redemption(&blank_stamped, "sale-1", "USD", Some(""))
+            .unwrap_err(),
+        GiftCardRefusal::CurrencyMismatch("USD".into(), "IDR".into()),
+        "denomination still refuses behind the blank store agreement"
+    );
+}

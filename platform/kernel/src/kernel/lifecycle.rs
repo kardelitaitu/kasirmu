@@ -401,10 +401,32 @@ impl Kernel {
     ///
     /// Auto-loads if `load_all` was not called explicitly.
     ///
+    /// A replay after a fully successful start is refused: every
+    /// module is already [`Started`](ModuleStatus::Started), so
+    /// there is nothing to resume and silently succeeding would
+    /// mask a double boot. A retry after a partial failure is
+    /// different -- `started` is only set once every module and
+    /// service is up -- and resumes where the failed attempt left
+    /// off, skipping modules and services that already started.
+    /// Likewise, a module stopped individually (`stop_module`)
+    /// after a successful start is restarted by the next
+    /// `start_all`, which skips the modules still running.
+    ///
     /// # Errors
     ///
-    /// Propagates errors from module or service start.
+    /// Returns [`KernelError::Internal`] on a double start (see
+    /// above). Propagates errors from module or service start.
     pub fn start_all(&mut self) -> Result<(), KernelError> {
+        if self.started
+            && self
+                .statuses
+                .values()
+                .all(|status| *status == ModuleStatus::Started)
+        {
+            return Err(KernelError::Internal(
+                "kernel is already started; stop_all before starting again".to_string(),
+            ));
+        }
         if !self.loaded {
             self.load_all()?;
         }
@@ -422,7 +444,25 @@ impl Kernel {
                 .get(id)
                 .copied()
                 .unwrap_or(ModuleStatus::Registered);
-            if current_status != ModuleStatus::Loaded && current_status != ModuleStatus::Stopped {
+            // A prior start_all may have started this module before a later
+            // module or service failed. Retrying must preserve that progress
+            // and start only the unfinished items.
+            if current_status == ModuleStatus::Started {
+                debug!(module = id, "module already started — skipping on retry");
+                continue;
+            }
+            if current_status == ModuleStatus::Stopped {
+                debug!(module = id, "re-loading stopped module before start");
+                module.on_load().map_err(|e| KernelError::LifecycleError {
+                    module: id,
+                    operation: "load",
+                    source: e,
+                })?;
+                let ctx = KernelContext::new(id, &self.capabilities);
+                module.on_context(&ctx);
+                self.statuses.insert(id, ModuleStatus::Loaded);
+            }
+            if self.statuses.get(id).copied() != Some(ModuleStatus::Loaded) {
                 let msg = format!(
                     "module '{id}' is in state {current_status:?}, expected Loaded or Stopped"
                 );
@@ -441,8 +481,18 @@ impl Kernel {
         // Start services after modules. Track each successfully-started
         // service id so stop_all only stops services that actually started
         // (skip services after a partial-start failure point).
-        self.started_service_indices.clear();
+        // Preserve successfully started service instances across retries after
+        // a partial failure. stop_all clears this list when a cycle ends.
+        let previously_started: HashSet<usize> =
+            self.started_service_indices.iter().copied().collect();
         for (index, service) in self.services.iter_mut().enumerate() {
+            if previously_started.contains(&index) {
+                debug!(
+                    svc = service.id(),
+                    "service already started — skipping on retry"
+                );
+                continue;
+            }
             let id = service.id();
             debug!(svc = id, "starting service");
             service.start().map_err(|e| KernelError::ServiceError {
@@ -497,6 +547,7 @@ impl Kernel {
         // can panic/misbehave for services that allocate stop() resources
         // in start().
         let started: HashSet<usize> = self.started_service_indices.iter().copied().collect();
+        let mut stopped_service_indices = HashSet::new();
         for (index, service) in self.services.iter_mut().enumerate().rev() {
             let id = service.id();
             if !started.contains(&index) {
@@ -511,8 +562,12 @@ impl Kernel {
                     operation: "stop",
                     source: e,
                 });
+            } else {
+                stopped_service_indices.insert(index);
             }
         }
+        self.started_service_indices
+            .retain(|index| !stopped_service_indices.contains(index));
 
         let already_stopped: HashSet<&'static str> = self
             .statuses
@@ -520,6 +575,7 @@ impl Kernel {
             .filter(|(_, status)| **status == ModuleStatus::Stopped)
             .map(|(id, _)| *id)
             .collect();
+        let mut stopped_modules = HashSet::new();
 
         // Modules that never loaded in this cycle (still Registered:
         // `stop_all` before any load, or left behind by a partial
@@ -557,12 +613,14 @@ impl Kernel {
                                 operation: "stop",
                                 source: e,
                             });
+                        } else {
+                            stopped_modules.insert(id);
                         }
                     }
                     // Remove this module's event-bus handlers so a stopped
                     // module doesn't keep receiving events. Done regardless of
-                    // on_stop outcome: stop_all tears down the entire kernel,
-                    // so every module is marked Stopped below.
+                    // on_stop outcome; a failed module keeps its Started
+                    // status below so a later stop_all can retry on_stop.
                     self.event_bus.unsubscribe_module(id);
                 }
             }
@@ -588,6 +646,8 @@ impl Kernel {
                             operation: "stop",
                             source: stop_err,
                         });
+                    } else {
+                        stopped_modules.insert(*id);
                     }
                     // Remove handlers even in fallback shutdown so stopped
                     // modules don't keep receiving events.
@@ -596,18 +656,20 @@ impl Kernel {
             }
         }
 
-        // Update statuses to Stopped for any module that was Started or Loaded.
-        for status in self.statuses.values_mut() {
-            if *status == ModuleStatus::Started || *status == ModuleStatus::Loaded {
+        // Mark only modules whose on_stop completed successfully. Failed
+        // cleanup remains Started/Loaded so a later stop_all can retry it.
+        for (id, status) in &mut self.statuses {
+            if stopped_modules.contains(id) {
                 *status = ModuleStatus::Stopped;
             }
         }
 
         self.started = false;
         self.loaded = false;
-        // Clear the started-service tracking so a subsequent start_all
-        // records a fresh set (no stale ids from the prior run).
-        self.started_service_indices.clear();
+        // Successful service stops were removed above. Any index left here
+        // identifies an incomplete stop and remains retryable on the next
+        // stop_all call; a subsequent start_all also preserves it until the
+        // service eventually stops successfully.
 
         match first_error {
             Some(e) => Err(e),
@@ -875,17 +937,22 @@ impl Kernel {
         }
 
         debug!(module = id, "stopping single module");
-        module.on_stop().map_err(|e| KernelError::LifecycleError {
+        let stop_result = module.on_stop().map_err(|e| KernelError::LifecycleError {
             module: id,
             operation: "stop",
             source: e,
-        })?;
-        // Remove this module's event-bus handlers so a stopped module
-        // doesn't keep receiving events after shutdown.
+        });
+        // Complete teardown even when on_stop fails: handlers must be
+        // removed and the status must leave Started so a failed cleanup
+        // cannot leave a module receiving events forever. Unlike
+        // stop_all, which keeps a failed module Started so a later
+        // stop_all can retry it, this marks Stopped -- so callers must
+        // judge the returned error kind, not the status, to tell a
+        // failed on_stop from an already-stopped refusal.
         self.event_bus.unsubscribe_module(id);
         self.statuses.insert(id, ModuleStatus::Stopped);
         info!(module = id, "single module stopped");
-        Ok(())
+        stop_result
     }
 
     // ── Event Bus ────────────────────────────────────────────────

@@ -1940,3 +1940,136 @@ fn noncanonical_status_projects_verbatim_never_as_spendable() {
         "BLOB status must error, not project a card with a coerced status"
     );
 }
+
+/// Two rows carrying one identity is an ambiguous balance, never a
+/// first-row-wins lookup, the twin of the CRM/terminal duplicate-id
+/// refusals: the schema declares `customer_id`/`card_number` UNIQUE,
+/// so duplicates mean the table was rebuilt/restored outside the
+/// writers, and the rows can disagree on exactly the figure a caller
+/// trusts — one account with 500 points, its twin with 999,999; one
+/// card with 5,000 minor units, its twin with 999,999. Answering
+/// with whichever row scans first would present an arbitrary balance
+/// as spendable. Identical duplicates refuse too: the identity is
+/// ambiguous even when today's rows happen to agree. A single row on
+/// the same rebuilt schema still resolves, so the refusal is the
+/// multiplicity, not the schema.
+#[test]
+fn duplicate_identity_rows_refuse_at_both_balance_doors() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE loyalty_accounts;
+         CREATE TABLE loyalty_accounts (
+             id TEXT, customer_id TEXT,
+             points INTEGER NOT NULL DEFAULT 0,
+             lifetime_points INTEGER NOT NULL DEFAULT 0,
+             tier_id TEXT,
+             updated_at TEXT NOT NULL, created_at TEXT NOT NULL
+         );
+         INSERT INTO loyalty_accounts
+             (id, customer_id, points, lifetime_points, updated_at, created_at)
+         VALUES
+             ('acct-dup-a', 'cust-dup', 500, 2000, '2025-01-01', '2025-01-01'),
+             ('acct-dup-b', 'cust-dup', 999999, 999999, '2025-01-01', '2025-01-01'),
+             ('acct-same-a', 'cust-same', 500, 2000, '2025-01-01', '2025-01-01'),
+             ('acct-same-b', 'cust-same', 500, 2000, '2025-01-01', '2025-01-01'),
+             ('acct-single', 'cust-single', 700, 2100, '2025-01-01', '2025-01-01');
+         DROP TABLE gift_cards;
+         CREATE TABLE gift_cards (
+             id TEXT, card_number TEXT,
+             initial_balance_minor INTEGER NOT NULL DEFAULT 0,
+             current_balance_minor INTEGER NOT NULL DEFAULT 0,
+             currency TEXT NOT NULL DEFAULT 'IDR',
+             status TEXT NOT NULL DEFAULT 'active',
+             issued_to TEXT NOT NULL DEFAULT '',
+             issue_date TEXT NOT NULL, expiry_date TEXT,
+             created_by TEXT, updated_at TEXT NOT NULL
+         );
+         INSERT INTO gift_cards
+             (id, card_number, initial_balance_minor, current_balance_minor,
+              currency, status, issued_to, issue_date, updated_at)
+         VALUES
+             ('gc-dup-a', 'GC-DUP', 5000, 5000, 'IDR', 'active', '', '2025-01-01', '2025-01-01'),
+             ('gc-dup-b', 'GC-DUP', 999999, 999999, 'IDR', 'active', '', '2025-01-01', '2025-01-01'),
+             ('gc-same-a', 'GC-SAME', 5000, 5000, 'IDR', 'active', '', '2025-01-01', '2025-01-01'),
+             ('gc-same-b', 'GC-SAME', 5000, 5000, 'IDR', 'active', '', '2025-01-01', '2025-01-01'),
+             ('gc-single', 'GC-SINGLE', 7000, 7000, 'IDR', 'active', '', '2025-01-01', '2025-01-01');",
+    )
+    .unwrap();
+    let repo = LoyaltyRepository::new(&conn);
+
+    for customer_id in ["cust-dup", "cust-same"] {
+        let err = repo.get_account_by_customer(customer_id).unwrap_err();
+        assert!(
+            matches!(err, LoyaltyError::Validation { field, .. } if field == "customer_id"),
+            "{customer_id}: duplicate account rows must refuse as ambiguous identity, got {err:?}"
+        );
+    }
+    for card_number in ["GC-DUP", "GC-SAME"] {
+        let err = repo.get_gift_card_by_number(card_number).unwrap_err();
+        assert!(
+            matches!(err, LoyaltyError::Validation { field, .. } if field == "card_number"),
+            "{card_number}: duplicate card rows must refuse as ambiguous identity, got {err:?}"
+        );
+    }
+
+    let single = repo
+        .get_account_by_customer("cust-single")
+        .unwrap()
+        .unwrap();
+    assert_eq!(single.points, 700);
+    assert_eq!(single.lifetime_points, 2100);
+    let card = repo.get_gift_card_by_number("GC-SINGLE").unwrap().unwrap();
+    assert_eq!(card.current_balance_minor, 7_000);
+    assert_eq!(card.initial_balance_minor, 7_000);
+}
+
+// ── Bug: the duplicate-card refusal echoed the bearer credential ─────
+//
+// `card_number` is the sole bearer credential (foundation's GiftCard
+// Debug redacts it for exactly this reason), yet the ambiguous-identity
+// refusal at this door embedded the presented number verbatim in the
+// error message — so any caller logging or reporting the error with
+// `{}` or `{:?}` wrote a spendable credential to the log, readable by
+// anyone with log access who never held the card. The refusal must
+// name the field, never the credential.
+#[test]
+fn duplicate_card_refusal_never_echoes_the_card_number() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF; DROP TABLE gift_cards;
+         CREATE TABLE gift_cards (
+             id TEXT, card_number TEXT,
+             initial_balance_minor INTEGER NOT NULL DEFAULT 0,
+             current_balance_minor INTEGER NOT NULL DEFAULT 0,
+             currency TEXT NOT NULL DEFAULT 'IDR',
+             status TEXT NOT NULL DEFAULT 'active',
+             issued_to TEXT NOT NULL DEFAULT '',
+             issue_date TEXT NOT NULL, expiry_date TEXT,
+             created_by TEXT, updated_at TEXT NOT NULL
+         );
+         INSERT INTO gift_cards
+             (id, card_number, initial_balance_minor, current_balance_minor,
+              currency, status, issued_to, issue_date, updated_at)
+         VALUES
+             ('gc-secret-a', 'GC-SECRET-CREDENTIAL-4242', 5000, 5000, 'IDR', 'active', '', '2025-01-01', '2025-01-01'),
+             ('gc-secret-b', 'GC-SECRET-CREDENTIAL-4242', 999999, 999999, 'IDR', 'active', '', '2025-01-01', '2025-01-01');",
+    )
+    .unwrap();
+    let repo = LoyaltyRepository::new(&conn);
+    let err = repo
+        .get_gift_card_by_number("GC-SECRET-CREDENTIAL-4242")
+        .unwrap_err();
+    assert!(
+        matches!(err, LoyaltyError::Validation { field, .. } if field == "card_number"),
+        "duplicate card rows must refuse as ambiguous identity, got {err:?}"
+    );
+    assert!(
+        !format!("{err}").contains("GC-SECRET-CREDENTIAL-4242"),
+        "error Display must never echo the bearer card number"
+    );
+    assert!(
+        !format!("{err:?}").contains("GC-SECRET-CREDENTIAL-4242"),
+        "error Debug must never echo the bearer card number"
+    );
+}

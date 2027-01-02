@@ -138,7 +138,7 @@ func TestAttestHasItsOwnRateLimitBudget(t *testing.T) {
 	seedLicenseKey(t, app, "OZ-ATTEST-SPLIT01", "pro", "unused", futureTestExpiryRFC3339())
 	activate := func() int {
 		req := httptest.NewRequest("POST", "/api/v1/license/activate",
-			strings.NewReader(`{"key":"OZ-ATTEST-SPLIT01","email":"attestsplit0001@example.com","machine_id":"attestsplitmach01"}`))
+			strings.NewReader(`{"key":"OZ-ATTEST-SPLIT01","email":"attestsplit0001@example.com","machine_id":"attestsplitm001"}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.RemoteAddr = testAddr
 		rec := httptest.NewRecorder()
@@ -202,7 +202,7 @@ func TestStatusPollHasItsOwnRateLimitBudget(t *testing.T) {
 	seedLicenseKey(t, app, "OZ-STATUS-SPLIT01", "pro", "unused", futureTestExpiryRFC3339())
 	activate := func() int {
 		req := httptest.NewRequest("POST", "/api/v1/license/activate",
-			strings.NewReader(`{"key":"OZ-STATUS-SPLIT01","email":"statuspoll0001@example.com","machine_id":"statuspollmach01"}`))
+			strings.NewReader(`{"key":"OZ-STATUS-SPLIT01","email":"statuspoll0001@example.com","machine_id":"statuspollmach1"}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.RemoteAddr = testAddr
 		rec := httptest.NewRecorder()

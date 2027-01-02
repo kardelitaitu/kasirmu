@@ -596,6 +596,21 @@ fn stop_module_propagates_lifecycle_error() {
     }
 }
 
+/// A failed single-module stop still completes teardown: the module is marked
+/// stopped and its event handlers are removed, matching stop_all semantics.
+#[test]
+fn stop_module_failure_still_marks_stopped_and_unsubscribes() {
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(TestModule::new("bad").with_fail_stop()))
+        .unwrap();
+    kernel.start_all().unwrap();
+
+    let result = kernel.stop_module("bad");
+    assert!(result.is_err());
+    assert_eq!(kernel.module_status("bad"), Some(ModuleStatus::Stopped));
+}
+
 #[test]
 fn event_bus_returns_reference() {
     let kernel = Kernel::new();
@@ -791,6 +806,45 @@ fn stop_module_unsubscribes_that_modules_handlers() {
 /// restore the load-time invariant, mirroring how `start_all` after
 /// `stop_all` already re-runs `load_all` → `on_load` (because
 /// `stop_all` clears `self.loaded`).
+#[test]
+fn restart_via_start_all_re_runs_on_load_after_stop_module() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicI32;
+
+    #[derive(Debug)]
+    struct CountingModule {
+        loads: Arc<AtomicI32>,
+    }
+    impl Module for CountingModule {
+        fn id(&self) -> &'static str {
+            "restartable"
+        }
+        fn on_load(&mut self) -> ModuleResult {
+            self.loads.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    let loads = Arc::new(AtomicI32::new(0));
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(CountingModule {
+            loads: Arc::clone(&loads),
+        }))
+        .unwrap();
+    kernel.start_all().expect("initial start succeeds");
+    assert_eq!(loads.load(Ordering::SeqCst), 1);
+    kernel.stop_module("restartable").expect("module stops");
+    kernel
+        .start_all()
+        .expect("start_all restarts stopped module");
+    assert_eq!(
+        loads.load(Ordering::SeqCst),
+        2,
+        "start_all must re-run on_load after stop_module"
+    );
+}
+
 #[test]
 fn restart_via_start_module_re_runs_on_load_to_restore_handlers() {
     use std::sync::Arc;
@@ -2211,6 +2265,138 @@ fn stop_all_after_a_partial_load_stops_only_the_loaded_modules() {
     );
 }
 
+/// Regression coverage for retrying a partial module start.
+#[test]
+fn start_all_retry_skips_modules_started_before_a_later_failure() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    #[derive(Debug)]
+    struct RetryModule {
+        id: &'static str,
+        fail: Arc<AtomicBool>,
+        starts: Arc<AtomicUsize>,
+    }
+
+    impl Module for RetryModule {
+        fn id(&self) -> &'static str {
+            self.id
+        }
+        fn on_load(&mut self) -> ModuleResult {
+            Ok(())
+        }
+        fn on_start(&mut self) -> ModuleResult {
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            if self.fail.load(Ordering::SeqCst) {
+                Err(anyhow::anyhow!("transient start failure"))
+            } else {
+                Ok(())
+            }
+        }
+        fn on_stop(&mut self) -> ModuleResult {
+            Ok(())
+        }
+    }
+
+    let mut kernel = Kernel::new();
+    let fail_b = Arc::new(AtomicBool::new(true));
+    let starts_a = Arc::new(AtomicUsize::new(0));
+    let starts_b = Arc::new(AtomicUsize::new(0));
+    kernel
+        .register(Box::new(RetryModule {
+            id: "a",
+            fail: Arc::new(AtomicBool::new(false)),
+            starts: starts_a.clone(),
+        }))
+        .unwrap();
+    kernel
+        .register(Box::new(RetryModule {
+            id: "b",
+            fail: fail_b.clone(),
+            starts: starts_b.clone(),
+        }))
+        .unwrap();
+
+    assert!(kernel.start_all().is_err(), "first start must fail at b");
+    assert_eq!(kernel.module_status("a"), Some(ModuleStatus::Started));
+    fail_b.store(false, Ordering::SeqCst);
+
+    kernel
+        .start_all()
+        .expect("retry should start the failed module");
+    assert_eq!(
+        starts_a.load(Ordering::SeqCst),
+        1,
+        "already-started module must not run on_start twice"
+    );
+    assert_eq!(
+        starts_b.load(Ordering::SeqCst),
+        2,
+        "failed module should be retried"
+    );
+}
+
+/// The partial-start retry above must not turn a replay after a
+/// fully successful start into a silent success: with every module
+/// Started there is nothing to resume, so the second `start_all`
+/// is refused and no `on_start` re-runs. The refusal leaves the
+/// kernel started, so a clean stop/restart cycle still works.
+#[test]
+fn start_all_replay_after_full_start_is_refused() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[derive(Debug)]
+    struct CountingModule {
+        starts: Arc<AtomicUsize>,
+    }
+
+    impl Module for CountingModule {
+        fn id(&self) -> &'static str {
+            "counting"
+        }
+        fn on_load(&mut self) -> ModuleResult {
+            Ok(())
+        }
+        fn on_start(&mut self) -> ModuleResult {
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn on_stop(&mut self) -> ModuleResult {
+            Ok(())
+        }
+    }
+
+    let starts = Arc::new(AtomicUsize::new(0));
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(CountingModule {
+            starts: starts.clone(),
+        }))
+        .unwrap();
+
+    kernel.start_all().expect("first start succeeds");
+    match kernel.start_all() {
+        Err(KernelError::Internal(_)) => {}
+        other => panic!("expected Internal refusal on double start, got {other:?}"),
+    }
+    assert_eq!(
+        starts.load(Ordering::SeqCst),
+        1,
+        "double start must not re-run on_start"
+    );
+    assert!(kernel.is_started(), "refusal must leave kernel started");
+
+    kernel.stop_all().expect("stop after refused replay");
+    kernel.start_all().expect("restart after stop");
+    assert_eq!(starts.load(Ordering::SeqCst), 2);
+    kernel.stop_all().expect("final stop");
+}
+
 /// A restart whose reload succeeds but whose `on_start` fails has still
 /// completed the load half of the cycle: the module is Loaded, not
 /// Stopped. Leaving it Stopped makes the retry re-run `on_load`,
@@ -2280,5 +2466,183 @@ fn failed_restart_start_leaves_module_loaded_so_retry_does_not_reload() {
         loads.load(Ordering::SeqCst),
         2,
         "retrying the failed start must not re-run on_load"
+    );
+}
+
+/// A failed service stop remains retryable on a later shutdown attempt.
+#[test]
+fn stop_all_retries_a_service_that_failed_to_stop() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    #[derive(Debug)]
+    struct RetryStopService {
+        fail_stop: Arc<AtomicBool>,
+        stops: Arc<AtomicUsize>,
+    }
+    impl Service for RetryStopService {
+        fn id(&self) -> &'static str {
+            "retry-stop"
+        }
+        fn start(&mut self) -> ModuleResult {
+            Ok(())
+        }
+        fn stop(&mut self) -> ModuleResult {
+            self.stops.fetch_add(1, Ordering::SeqCst);
+            if self.fail_stop.load(Ordering::SeqCst) {
+                Err(anyhow::anyhow!("transient service stop failure"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let fail_stop = Arc::new(AtomicBool::new(true));
+    let stops = Arc::new(AtomicUsize::new(0));
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(TestModule::new("module")))
+        .unwrap();
+    kernel.register_service(Box::new(RetryStopService {
+        fail_stop: Arc::clone(&fail_stop),
+        stops: Arc::clone(&stops),
+    }));
+    kernel.start_all().expect("start succeeds");
+
+    assert!(
+        kernel.stop_all().is_err(),
+        "first stop should surface failure"
+    );
+    fail_stop.store(false, Ordering::SeqCst);
+    kernel
+        .stop_all()
+        .expect("second stop retries incomplete service cleanup");
+    assert_eq!(stops.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn stop_all_retries_a_module_that_failed_to_stop() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    #[derive(Debug)]
+    struct RetryModule {
+        fail_stop: Arc<AtomicBool>,
+        stops: Arc<AtomicUsize>,
+    }
+    impl Module for RetryModule {
+        fn id(&self) -> &'static str {
+            "retry-module"
+        }
+        fn on_stop(&mut self) -> ModuleResult {
+            self.stops.fetch_add(1, Ordering::SeqCst);
+            if self.fail_stop.load(Ordering::SeqCst) {
+                Err(anyhow::anyhow!("transient module stop failure"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let fail_stop = Arc::new(AtomicBool::new(true));
+    let stops = Arc::new(AtomicUsize::new(0));
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(RetryModule {
+            fail_stop: Arc::clone(&fail_stop),
+            stops: Arc::clone(&stops),
+        }))
+        .unwrap();
+    kernel.start_all().expect("start succeeds");
+
+    assert!(
+        kernel.stop_all().is_err(),
+        "first stop should surface failure"
+    );
+    assert_eq!(
+        kernel.module_status("retry-module"),
+        Some(ModuleStatus::Started),
+        "failed cleanup remains retryable"
+    );
+    fail_stop.store(false, Ordering::SeqCst);
+    kernel
+        .stop_all()
+        .expect("second stop retries incomplete module cleanup");
+    assert_eq!(stops.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        kernel.module_status("retry-module"),
+        Some(ModuleStatus::Stopped)
+    );
+}
+
+#[test]
+fn start_all_retry_skips_services_started_before_a_later_failure() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    #[derive(Debug)]
+    struct FlakyService {
+        id: &'static str,
+        fail: Arc<AtomicBool>,
+        starts: Arc<AtomicUsize>,
+    }
+    impl Service for FlakyService {
+        fn id(&self) -> &'static str {
+            self.id
+        }
+        fn start(&mut self) -> ModuleResult {
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            if self.fail.load(Ordering::SeqCst) {
+                Err(anyhow::anyhow!("transient service start failure"))
+            } else {
+                Ok(())
+            }
+        }
+        fn stop(&mut self) -> ModuleResult {
+            Ok(())
+        }
+    }
+
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(TestModule::new("module")))
+        .unwrap();
+    let starts_a = Arc::new(AtomicUsize::new(0));
+    let starts_b = Arc::new(AtomicUsize::new(0));
+    let fail_b = Arc::new(AtomicBool::new(true));
+    kernel.register_service(Box::new(FlakyService {
+        id: "a",
+        fail: Arc::new(AtomicBool::new(false)),
+        starts: Arc::clone(&starts_a),
+    }));
+    kernel.register_service(Box::new(FlakyService {
+        id: "b",
+        fail: Arc::clone(&fail_b),
+        starts: Arc::clone(&starts_b),
+    }));
+
+    assert!(
+        kernel.start_all().is_err(),
+        "first start must fail at service b"
+    );
+    fail_b.store(false, Ordering::SeqCst);
+    kernel
+        .start_all()
+        .expect("retry should start failed service");
+    assert_eq!(
+        starts_a.load(Ordering::SeqCst),
+        1,
+        "already-started service must not start twice"
+    );
+    assert_eq!(
+        starts_b.load(Ordering::SeqCst),
+        2,
+        "failed service should be retried"
     );
 }

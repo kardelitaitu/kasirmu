@@ -29,7 +29,7 @@ opts in may oversell; a location that does not must be refused.
 > for the policy flag and `Repository::adjust_stock_tx` (`modules/inventory/src/repository.rs:130`) <!-- dead-ref: ok: deliberately quotes the STALE coordinate this note records; repairing it would erase the evidence (verified 2026-10-19) -->
 > for the raw UPDATE. Both were stale: the flag now lives in `foundation` (the inventory
 > model was extracted there), and `adjust_stock_tx` **no longer exists** — `get_stock` and
-> `adjust_stock_tx` were REMOVED on 2026-09-29 (`modules/inventory/src/repository.rs:441`)
+> `adjust_stock_tx` were REMOVED on 2026-09-29 (`modules/inventory/src/repository.rs:504`)
 > because they read `inventory.sku` / `low_stock_threshold`, columns the migrations do not
 > carry, and had no caller. The invariant itself is unchanged; only the anchors were.
 > See the "Not a gate" note at the foot of this file for why this drifted unnoticed.
@@ -164,7 +164,7 @@ is promised.
 - `platform/sync/tests/convergence_replay.rs` — `replaying_every_item_a_second_time_changes_nothing`
 - `platform/sync/src/conflict_proptests.rs` — `sale_resolution_is_symmetric_in_outcome_rank` and `version_resolution_is_symmetric_in_outcome_version` (property: swapping the arguments cannot change the surviving rank)
 - `platform/sync/src/conflict_proptests.rs` — `a_more_advanced_status_always_wins_over_a_less_advanced_one` (a completed sale is never reverted by a stale `active` copy)
-- `platform/sync/src/crdt/version_vector_proptests.rs` — zero counters are absent from the representation: deserialisation normalises explicit `{"a":0}` entries away and `record(terminal, 0)` is a no-op, so causally identical vectors are equal, serialise identically, and present the same terminal-key set to the cloud LWW tie-break; a no-event entry cannot flip the winner
+- `platform/sync/src/crdt/version_vector_proptests.rs` — zero counters are absent from the representation: deserialisation normalises explicit `{"a":0}` entries away and `record(terminal, 0)` is a no-op, so causally identical vectors are equal, serialise identically, and present the same terminal-key set to the cloud LWW tie-break; a no-event entry cannot flip the winner; a blank or whitespace-only terminal key refuses deserialisation whole (`"version vector terminal identity must not be blank"`, any counter including 0, checked before zero-normalisation), so a stamped `_vector` carrying one fails the whole-vector parse instead of dropping that entry — pinned by `blank_terminal_identity_is_rejected`
 - `platform/sync/src/crdt/push_stamp.rs` — the push-stamp door honours the same zero-is-absent rule: `stamp_payload` emits no zero entries (stamping at counter 0 mints no entry for this terminal, and zero/malformed peer entries are dropped while positive siblings survive pointwise-max), and `is_stamped` requires at least one positive counter, so an all-zero `_vector` the server reads as empty is never reported as a usable stamp
 - `platform/sync/src/crdt/lamport_tests.rs:50` — `tie_break_is_deterministic_across_argument_order`, and `:62` — `ordering_is_transitive_over_a_scrambled_set` (the two order-independence properties; no test named "commutativity" exists)
 

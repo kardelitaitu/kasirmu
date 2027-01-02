@@ -781,3 +781,178 @@ fn stored_inexact_device_station_refuses_at_resolve_instead_of_broadcast() {
         "the corrected stored device receives its station ticket"
     );
 }
+
+#[test]
+fn stored_inexact_product_kitchen_zone_refuses_at_resolve_instead_of_broadcast() {
+    // Third station source, twin of the stored rule-station and
+    // device-station gates: when no rule wins a line, the product
+    // `kitchen_zone` is the station, matched verbatim against
+    // device `station_ids`. A stored padded zone (" grill ") claims
+    // no device, so the unclaimed-station catch-all broadcasts the
+    // ticket to every display instead of the grill alone; a
+    // whitespace-only zone does the same. Resolution must refuse by
+    // field when the inexact zone actually bears on a line. An
+    // empty zone is the legitimate unzoned spelling the fanout and
+    // queue doors already honour (no station, so only broadcast
+    // devices receive the line — here none), and a winning rule
+    // makes the zone not bear at all.
+    let (conn, order_id, grill, bar) = routed_conn();
+    let set_zone = |zone: &str| {
+        conn.execute(
+            "UPDATE products SET kitchen_zone = ?1 WHERE sku = 'BURGER'",
+            rusqlite::params![zone],
+        )
+        .unwrap();
+    };
+
+    for zone in [" grill ", "   "] {
+        set_zone(zone);
+        let err = resolve_targets(&conn, "pos-main", &order_id).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                KitchenError::Validation {
+                    field: "kitchen_zone",
+                    ..
+                }
+            ),
+            "stored inexact kitchen_zone {zone:?} bearing on a line must refuse by field: {err:?}"
+        );
+    }
+
+    set_zone("");
+    assert!(
+        resolve_targets(&conn, "pos-main", &order_id)
+            .unwrap()
+            .is_empty(),
+        "empty zone is unzoned: no station-bound device is claimed and nothing broadcasts"
+    );
+
+    set_zone(" grill ");
+    save_rules(
+        &conn,
+        "pos-main",
+        &[KdsRoutingRuleInput {
+            priority: 1,
+            matcher: KdsRuleMatcher::Sku,
+            matcher_value: "BURGER".into(),
+            target_station: "bar".into(),
+            is_active: true,
+        }],
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![bar],
+        "a winning rule supplies the station, so the padded zone does not bear"
+    );
+
+    save_rules(&conn, "pos-main", &[]).unwrap();
+    set_zone("grill");
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![grill],
+        "the corrected stored zone routes to its station alone"
+    );
+}
+
+#[test]
+fn stored_inexact_product_category_refuses_at_resolve_instead_of_zone_fallback() {
+    // Fact-side twin of the stored padded category-matcher gate:
+    // the rule matcher is exact ("cat-food" -> bar) but the stored
+    // product `category_id` is padded (" cat-food "), so the
+    // category rule never matches verbatim and the line silently
+    // falls back to the kitchen_zone station — the bar never sees
+    // the ticket and the grill cooks it. Resolution must refuse by
+    // field when the inexact category actually bears: an active
+    // category rule names its trimmed spelling and would win (or
+    // tie-break against) the line if the category were exact. An
+    // inactive or unrelated category rule, and a category rule
+    // outranked by a winning SKU rule, do not bear.
+    let (conn, order_id, grill, bar) = routed_conn();
+    let category_rule = |matcher_value: &str, is_active: bool| KdsRoutingRuleInput {
+        priority: 1,
+        matcher: KdsRuleMatcher::Category,
+        matcher_value: matcher_value.into(),
+        target_station: "bar".into(),
+        is_active,
+    };
+    let set_category = |category_id: &str| {
+        conn.execute(
+            "INSERT OR IGNORE INTO categories (id, name, colour, icon, created_at, updated_at) VALUES (?1, ?1, '#06b6d4', '', '2026-08-09T12:00:00.000Z', '2026-08-09T12:00:00.000Z')",
+            rusqlite::params![category_id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE products SET category_id = ?1 WHERE sku = 'BURGER'",
+            rusqlite::params![category_id],
+        )
+        .unwrap();
+    };
+
+    save_rules(&conn, "pos-main", &[category_rule("cat-food", true)]).unwrap();
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![bar.clone()],
+        "exact category routes by the category rule"
+    );
+
+    for category_id in [" cat-food ", "\tcat-food\n"] {
+        set_category(category_id);
+        let err = resolve_targets(&conn, "pos-main", &order_id).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                KitchenError::Validation {
+                    field: "category_id",
+                    ..
+                }
+            ),
+            "stored inexact category_id {category_id:?} bearing on a line must refuse by field: {err:?}"
+        );
+    }
+
+    save_rules(
+        &conn,
+        "pos-main",
+        &[
+            category_rule("cat-food", false),
+            category_rule("cat-drinks", true),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![grill.clone()],
+        "an inactive category rule does not bear, so the zone routes"
+    );
+
+    save_rules(
+        &conn,
+        "pos-main",
+        &[
+            KdsRoutingRuleInput {
+                priority: 0,
+                matcher: KdsRuleMatcher::Sku,
+                matcher_value: "BURGER".into(),
+                target_station: "grill".into(),
+                is_active: true,
+            },
+            category_rule("cat-food", true),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![grill],
+        "a category rule outranked by the winning SKU rule does not bear"
+    );
+
+    set_category("cat-food");
+    save_rules(&conn, "pos-main", &[category_rule("cat-food", true)]).unwrap();
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![bar],
+        "the corrected stored category routes by its rule again"
+    );
+}

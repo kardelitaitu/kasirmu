@@ -24,5 +24,5 @@ pub mod single_instance;
 pub mod storage;
 
 pub use file_lock::{ExclusiveFileLock, FileLockError, try_lock_exclusive};
-pub use single_instance::{Acquisition, InstanceGuard, acquire};
+pub use single_instance::{Acquisition, AcquisitionError, InstanceGuard, acquire};
 pub use storage::{DiskSpace, LOW_STORAGE_THRESHOLD_BYTES, get_disk_space, is_storage_low};
