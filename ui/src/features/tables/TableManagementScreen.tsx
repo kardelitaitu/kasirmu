@@ -17,6 +17,7 @@ import { ReleaseConfirmation } from './ReleaseConfirmation';
 import { DeleteTableConfirmation } from './DeleteTableConfirmation';
 import { QuickSeatSelector } from './QuickSeatSelector';
 import { ReserveTableAction } from './ReserveTableAction';
+import { AssignTableToOrderAction } from './AssignTableToOrderAction';
 import { useSectionListState } from './useSectionListState';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -2304,22 +2305,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
 
             <div className="tables-detail-actions">
-              {onSelectTable && (
-                <Button
-                  variant="primary"
-                  size="sm"
-                  className="tables-primary-action-btn"
-                  data-testid="tables-assign-to-order-btn"
-                  onClick={() => {
-                    onSelectTable(selected.name);
-                    closeDetail();
-                  }}
-                >
-                  <Localized id={activeBill ? 'tables-resume-tab' : 'tables-assign-to-order'}>
-                    <span>{activeBill ? 'Resume Tab / Order' : 'Select for Order'}</span>
-                  </Localized>
-                </Button>
-              )}
+              {onSelectTable && <AssignTableToOrderAction hasActiveBill={Boolean(activeBill)} onSelect={() => { onSelectTable(selected.name); closeDetail(); }} />}
               {!showReleaseConfirm && !showDeleteConfirm && (
                 <>
                   {selected.status === 'reserved' && (
