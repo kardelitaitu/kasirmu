@@ -1094,3 +1094,106 @@ fn stored_edge_control_spellings_refuse_at_resolve_instead_of_misrouting() {
         "an unrelated edge-control station entry does not block this order"
     );
 }
+
+#[test]
+fn stored_inexact_line_sku_refuses_at_resolve_instead_of_misrouting() {
+    // Fact-side twin of the stored inexact category gate, for the
+    // other matcher fact source: the SKU rule is exact
+    // ("BURGER" -> bar) but the stored line SKU is padded or
+    // edge-control-bearing, so the rule never matches verbatim and
+    // the line silently falls back to the zone station (or, when
+    // the catalog lookup keyed by the inexact spelling also
+    // misses, to nobody) — the bar never sees the ticket.
+    // Resolution must refuse by field when an active SKU rule
+    // names the line SKU's bearing core. An inactive, unrelated
+    // or Tag rule does not bear, and an interior control names a
+    // different SKU altogether.
+    let (conn, order_id, grill, bar) = routed_conn();
+    let rule =
+        |matcher: KdsRuleMatcher, matcher_value: &str, is_active: bool| KdsRoutingRuleInput {
+            priority: 1,
+            matcher,
+            matcher_value: matcher_value.into(),
+            target_station: "bar".into(),
+            is_active,
+        };
+    let set_sku = |sku: &str| {
+        conn.execute(
+            "UPDATE kds_line_items SET sku = ?1 WHERE kds_order_id = ?2",
+            rusqlite::params![sku, order_id],
+        )
+        .unwrap();
+    };
+    // A catalog row stored under the padded spelling, so the zone
+    // fallback still routes when no SKU rule bears on the line.
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, category_id, kitchen_zone, created_at, updated_at) VALUES ('BURGER-PADDED', ' BURGER ', 'Burger', 500, 'USD', 'cat-food', 'grill', '2026-08-09T12:00:00.000Z', '2026-08-09T12:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+
+    save_rules(
+        &conn,
+        "pos-main",
+        &[rule(KdsRuleMatcher::Sku, "BURGER", true)],
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![bar.clone()],
+        "exact line SKU routes by the SKU rule"
+    );
+
+    for sku in [" BURGER ", "\tBURGER\n", "BURGER\u{1b}", "\u{1b}BURGER"] {
+        set_sku(sku);
+        let err = resolve_targets(&conn, "pos-main", &order_id).unwrap_err();
+        assert!(
+            matches!(err, KitchenError::Validation { field: "sku", .. }),
+            "stored inexact line sku {sku:?} bearing on a rule must refuse by field: {err:?}"
+        );
+    }
+
+    set_sku(" BURGER ");
+    for (rules, why) in [
+        (
+            vec![rule(KdsRuleMatcher::Sku, "BURGER", false)],
+            "an inactive SKU rule does not bear, so the zone routes",
+        ),
+        (
+            vec![rule(KdsRuleMatcher::Tag, "BURGER", true)],
+            "a Tag rule never matches, so it does not bear",
+        ),
+        (
+            vec![rule(KdsRuleMatcher::Sku, "FRIES", true)],
+            "an unrelated SKU rule does not bear, so the zone routes",
+        ),
+    ] {
+        save_rules(&conn, "pos-main", &rules).unwrap();
+        assert_eq!(
+            resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+            vec![grill.clone()],
+            "{why}"
+        );
+    }
+
+    save_rules(
+        &conn,
+        "pos-main",
+        &[rule(KdsRuleMatcher::Sku, "BURGER", true)],
+    )
+    .unwrap();
+    set_sku("BUR\u{1b}GER");
+    assert!(
+        resolve_targets(&conn, "pos-main", &order_id)
+            .unwrap()
+            .is_empty(),
+        "an interior control names a different SKU, so no rule bears on it"
+    );
+
+    set_sku("BURGER");
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![bar],
+        "the corrected stored line SKU routes by its rule again"
+    );
+}
