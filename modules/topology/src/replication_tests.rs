@@ -2927,3 +2927,94 @@ fn non_semantic_diagram_refuses_instead_of_wiping_the_live_topology() {
         assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 1 });
     }
 }
+
+/// Structural twin of the local Apply/save doors
+/// (`validate_diagram_payloads` refuses `duplicate wire id`): the
+/// replication verify ran the load-shape gate (every wire carries
+/// an id) and the semantic gate (duplicate NODE ids, unknown
+/// endpoints, duplicate location wires), but nothing checked
+/// wire-id uniqueness. A validly signed semantic diagram whose
+/// location wire and operation wire share one id applied whole:
+/// the editor keys wires by id, so one wire shadows the other on
+/// load and the next local save silently drops a route, and the
+/// runtime plan carries two routes under one `wire_id`. No
+/// legitimate producer mints duplicate wire ids -- Apply and
+/// save both refuse them. Refuse whole at verify, watermark
+/// unmoved, legitimate revision at the same number still applies.
+#[test]
+fn duplicate_wire_id_refuses_instead_of_shadowing_a_route() {
+    let config = test_config("branch-main", "tenant-1");
+    let legitimate = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+
+    let envelope = json!({
+        "schema_version": 1,
+        "revision": 1,
+        "nodes": [
+            {"id": "branch", "type": "branch-location", "name": "Main Branch",
+             "store_profile_id": "branch-main"},
+            {"id": "pos-1", "type": "workspace", "name": "Register 1",
+             "metadata": {"typeKey": "restaurant-pos"}},
+            {"id": "kds-1", "type": "workspace", "name": "Kitchen",
+             "metadata": {"typeKey": "kds"}}
+        ],
+        "wires": [
+            {"id": "wire-1", "from_node_id": "branch", "to_node_id": "pos-1",
+             "direction": "one-way", "from_port_id": "location-out",
+             "to_port_id": "location-in", "relationship_type": "location"},
+            {"id": "wire-1", "from_node_id": "pos-1", "to_node_id": "kds-1",
+             "direction": "one-way", "from_port_id": "operation-out",
+             "to_port_id": "operation-in", "relationship_type": "generic"}
+        ]
+    });
+    let diagram = serde_json::to_string(&envelope).unwrap();
+    let mut poisoned = legitimate.clone();
+    poisoned.signature = Some(sign_topology_revision_payload(
+        TEST_KEY,
+        &canonical_topology_revision_payload(
+            "tenant-1",
+            "org-hq",
+            "branch-main",
+            1,
+            None,
+            &diagram,
+        ),
+    ));
+    poisoned.diagram = Some(diagram);
+    poisoned.node_count = 3;
+    poisoned.wire_count = 2;
+
+    let mut conn = fresh_conn();
+    let err = apply_single_replicated_revision(&mut conn, &poisoned, &config)
+        .expect_err("duplicate wire id must refuse whole");
+    assert!(
+        matches!(
+            err,
+            TopologyReplicationError::InvalidTopology { revision: 1, .. }
+        ),
+        "expected InvalidTopology refusal, got {err:?}"
+    );
+    assert_eq!(
+        get_local_topology_watermark(&conn, "branch-main").unwrap(),
+        0,
+        "refusal must not advance the watermark"
+    );
+    let setting_key = topology_setting_key(Some("branch-main")).unwrap();
+    assert!(
+        kasirmu_core::Settings::get(&conn, &setting_key)
+            .unwrap()
+            .is_none(),
+        "refusal must not write the live diagram"
+    );
+
+    let outcome = apply_single_replicated_revision(&mut conn, &legitimate, &config)
+        .unwrap_or_else(|e| panic!("legitimate revision must still apply: {e:?}"));
+    assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 1 });
+}
