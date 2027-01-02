@@ -55,6 +55,29 @@ const TYPED_KEYS: &[&str] = &[
 /// compromised signing secret.
 const TOKEN_REVOCATIONS_KEY: &str = "auth.token_revocations";
 
+/// Audit-owned security state persisted in the settings table by
+/// kasirmu-core's audit lane: the hash-chain re-anchor point chain
+/// verification starts from (`audit.chain.anchor`), the keyed head
+/// checkpoint (`audit.chain.head.v1`, kasirmu-crypto), and the rate
+/// limiter's window/count/dropped/gap accounting
+/// (`audit.rate_limit.*`). Their constants live in crates this
+/// module does not depend on for them, so the literals are carried
+/// here — the same shape as `TOKEN_REVOCATIONS_KEY` above. No
+/// canonical predicate the mirror asks names them, so without this
+/// arm the unpermissioned mirror could re-anchor or decapitate
+/// chain verification, saturate the limiter to drop non-security
+/// audit writes, or falsify the dropped/gap accounting. The sweep
+/// marker (`audit.retention_sweep_active`) is absent on purpose:
+/// `manager_owned_key_refusal` already refuses it.
+const AUDIT_OWNED_KEYS: &[&str] = &[
+    "audit.chain.anchor",
+    "audit.chain.head.v1",
+    "audit.rate_limit.count",
+    "audit.rate_limit.window_start",
+    "audit.rate_limit.dropped_total",
+    "audit.rate_limit.gap_window",
+];
+
 /// The settings module's own namespace id, as the ownership map names it.
 const OWNER: ModuleId = ModuleId("settings");
 
@@ -233,6 +256,10 @@ impl<'a> SettingsRepository<'a> {
     /// API token-revocation record (`auth.token_revocations`) refuses
     /// as well: no canonical predicate names it, and one empty write
     /// through this unpermissioned door would un-revoke every token.
+    /// Audit-owned security state (`audit.chain.anchor`,
+    /// `audit.chain.head.v1`, `audit.rate_limit.*`) refuses likewise:
+    /// no canonical predicate names it, and one write could re-anchor
+    /// chain verification or saturate the audit rate limiter.
     /// The synthetic
     /// terminal id names this door for the validation
     /// question only; it stamps no delta (see below). The row itself
@@ -343,6 +370,23 @@ impl<'a> SettingsRepository<'a> {
                 "key",
                 format!(
                     "{key} is the token-revocation record — the settings mirror refuses to rewrite it"
+                ),
+            ));
+        }
+        // Audit-owned security state refuses on write too, for the
+        // token-revocation reason: no canonical predicate names the
+        // chain anchor/head checkpoint or the rate-limiter
+        // accounting (see `AUDIT_OWNED_KEYS`), and this door has no
+        // permission check, so admitting them would let an
+        // untrusted-equivalent caller re-anchor chain verification
+        // or saturate the limiter. Folded like the revocation
+        // record; reads are unaffected — hashes and counters are
+        // not credentials.
+        if AUDIT_OWNED_KEYS.contains(&normalised_candidate(key).as_str()) {
+            return Err(SettingsError::validation(
+                "key",
+                format!(
+                    "{key} is audit-owned security state — the settings mirror refuses to rewrite it"
                 ),
             ));
         }
