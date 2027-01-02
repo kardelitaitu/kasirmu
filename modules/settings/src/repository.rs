@@ -78,6 +78,21 @@ const AUDIT_OWNED_KEYS: &[&str] = &[
     "audit.rate_limit.gap_window",
 ];
 
+/// The persisted sync vector clock: platform-sync's `CLOCK_KEY`
+/// (`platform/sync/src/crdt/clock_store.rs`), the counter the daemon
+/// seeds its push stamping from and persists after every push attempt
+/// so a restart cannot rewind it. Its constant lives in a crate this
+/// module does not depend on, so the literal is carried here — the
+/// same shape as `TOKEN_REVOCATIONS_KEY` above. No canonical
+/// predicate the mirror asks names it: it is not a credential, not
+/// manager-owned, not device identity, and not a peer-named hazard
+/// (`sync_server_url`/`sync_enabled` are listed, the clock is not),
+/// so without this arm the unpermissioned mirror could rewind it —
+/// the server then classifies every push from this terminal as stale
+/// and conflict detection silently stops — or plant garbage, which
+/// degrades the terminal to unstamped pushes.
+const SYNC_CLOCK_COUNTER_KEY: &str = "sync.clock.counter";
+
 /// The settings module's own namespace id, as the ownership map names it.
 const OWNER: ModuleId = ModuleId("settings");
 
@@ -260,7 +275,11 @@ impl<'a> SettingsRepository<'a> {
     /// `audit.chain.head.v1`, `audit.rate_limit.*`) refuses likewise:
     /// no canonical predicate names it, and one write could re-anchor
     /// chain verification or saturate the audit rate limiter.
-    /// Feature-flag rows (`feature.<kebab-name>`) refuse as well:
+    /// The persisted sync vector clock (`sync.clock.counter`)
+    /// refuses as well: the daemon seeds its push stamping from it,
+    /// and a rewound counter makes the server classify every push
+    /// from this terminal as stale. Feature-flag rows
+    /// (`feature.<kebab-name>`) refuse as well:
     /// the dedicated feature doors gate toggles behind
     /// `settings:edit`, run disable safety guards, cascade
     /// dependencies, and drive kernel module lifecycle, and the
@@ -393,6 +412,24 @@ impl<'a> SettingsRepository<'a> {
                 "key",
                 format!(
                     "{key} is audit-owned security state — the settings mirror refuses to rewrite it"
+                ),
+            ));
+        }
+        // The persisted sync vector clock refuses on write too, for
+        // the token-revocation reason: no canonical predicate names
+        // it (see `SYNC_CLOCK_COUNTER_KEY`), and this door has no
+        // permission check, so admitting it would let an
+        // untrusted-equivalent caller rewind the counter the daemon
+        // seeds push stamping from — every later push classified
+        // stale, conflict detection silently stopped — or plant
+        // garbage that degrades the terminal to unstamped pushes.
+        // Folded like the revocation record; reads are unaffected,
+        // a counter is not a credential.
+        if normalised_candidate(key) == SYNC_CLOCK_COUNTER_KEY {
+            return Err(SettingsError::validation(
+                "key",
+                format!(
+                    "{key} is the persisted sync clock counter — the settings mirror refuses to rewrite it"
                 ),
             ));
         }
