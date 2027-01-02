@@ -3130,6 +3130,20 @@ fn record_verified_apk_rejects_an_untrusted_name_or_digest() {
     let mut conn = rusqlite::Connection::open_in_memory().expect("in-memory db");
     kasirmu_core::migrations::run(&mut conn).expect("apply migrations");
 
+    conn.execute_batch("DROP TABLE settings;")
+        .expect("drop settings table");
+    let error = record_verified_apk(
+        &conn,
+        "kasirmu-0.0.42-android-arm64-v8a.apk",
+        &"a".repeat(64),
+    )
+    .expect_err("a settings write failure must not record a verified download");
+    assert!(
+        error.to_string().contains("Record verified APK"),
+        "the database failure must retain its context, got: {error}"
+    );
+
+    kasirmu_core::migrations::run(&mut conn).expect("restore settings schema");
     for (name, digest) in [
         ("other-app.apk", "a".repeat(64)),
         ("kasirmu-0.0.42.apk", "not-a-sha".to_string()),
