@@ -601,6 +601,66 @@ fn start_module_restart_refuses_a_redeclared_ungranted_requirement() {
 /// starting A directly must refuse — A was verified against the old
 /// declaration, not the one now in force.
 #[test]
+fn load_retry_redelivers_context_after_capability_redeclaration() {
+    let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut kernel = Kernel::new();
+    #[derive(Debug)]
+    struct FailingLoad {
+        attempts: usize,
+    }
+    impl Module for FailingLoad {
+        fn id(&self) -> &'static str {
+            "broken"
+        }
+        fn dependencies(&self) -> &'static [&'static str] {
+            &["inventory"]
+        }
+        fn on_load(&mut self) -> ModuleResult {
+            self.attempts += 1;
+            if self.attempts == 1 {
+                Err(anyhow::anyhow!("load failed"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+    kernel
+        .register(Box::new(ProbingModule {
+            id: "inventory",
+            on_load_calls: Arc::new(AtomicUsize::new(0)),
+            observed: Arc::clone(&observed),
+        }))
+        .unwrap();
+    kernel
+        .register(Box::new(FailingLoad { attempts: 0 }))
+        .unwrap();
+    kernel.declare_capabilities(
+        "inventory",
+        ModuleCapabilities::none().grant(cap("read:inventory")),
+    );
+    assert!(
+        kernel.load_all().is_err(),
+        "second module forces a partial load"
+    );
+    assert_eq!(
+        *observed.lock().unwrap(),
+        vec!["read:inventory".to_string()]
+    );
+
+    // A failed load leaves the cycle open, so declarations may be replaced.
+    kernel.declare_capabilities(
+        "inventory",
+        ModuleCapabilities::none().grant(cap("write:sales")),
+    );
+    kernel.load_all().expect("retry load succeeds");
+    assert_eq!(
+        *observed.lock().unwrap(),
+        vec!["write:sales".to_string()],
+        "retrying after a declaration change must refresh loaded module context",
+    );
+}
+
+#[test]
 fn start_module_refuses_an_ungranted_requirement_declared_after_a_partial_load() {
     #[derive(Debug)]
     struct FailingLoadModule;

@@ -366,6 +366,19 @@ impl Kernel {
                 .unwrap_or(ModuleStatus::Registered);
             if current_status == ModuleStatus::Loaded || current_status == ModuleStatus::Started {
                 debug!(module = id, "already loaded — skipping on_load");
+                // A partial load may leave this module Loaded while the
+                // capability declaration is repaired before retry. Refresh
+                // its context so it cannot retain stale grants. Started
+                // modules are already running and keep their current context.
+                if current_status == ModuleStatus::Loaded {
+                    let module = self.modules.get_mut(id).ok_or_else(|| {
+                        KernelError::Internal(format!(
+                            "module '{id}' not found after dependency resolution"
+                        ))
+                    })?;
+                    let ctx = KernelContext::new(id, &self.capabilities);
+                    module.on_context(&ctx);
+                }
                 continue;
             }
 
