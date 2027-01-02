@@ -950,7 +950,28 @@ impl Settings {
 
     /// Get the exchange rate sync interval in minutes.
     pub fn get_rate_sync_interval(conn: &Connection) -> Result<String, PlatformError> {
-        Ok(Self::get(conn, keys::RATE_SYNC_INTERVAL)?.unwrap_or_else(|| "360".into()))
+        let raw = Self::get(conn, keys::RATE_SYNC_INTERVAL)?;
+        let value = raw.unwrap_or_else(|| "360".into());
+        let minutes = value
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| PlatformError::Validation {
+                field: keys::RATE_SYNC_INTERVAL,
+                message: format!(
+                    "{} must be an integer number of minutes; got {value:?}",
+                    keys::RATE_SYNC_INTERVAL
+                ),
+            })?;
+        if !(5..=24 * 60).contains(&minutes) {
+            return Err(PlatformError::Validation {
+                field: keys::RATE_SYNC_INTERVAL,
+                message: format!(
+                    "{} must be between 5 and 1440 minutes; got {minutes}",
+                    keys::RATE_SYNC_INTERVAL
+                ),
+            });
+        }
+        Ok(minutes.to_string())
     }
 
     /// Set the exchange rate sync interval in minutes.
@@ -984,7 +1005,18 @@ impl Settings {
 
     /// Get the base currency for exchange rate sync.
     pub fn get_rate_sync_base_currency(conn: &Connection) -> Result<String, PlatformError> {
-        Ok(Self::get(conn, keys::RATE_SYNC_BASE_CURRENCY)?.unwrap_or_else(|| "USD".into()))
+        let value = Self::get(conn, keys::RATE_SYNC_BASE_CURRENCY)?.unwrap_or_else(|| "USD".into());
+        value
+            .trim()
+            .parse::<foundation::Currency>()
+            .map(|currency| currency.to_string())
+            .map_err(|_| PlatformError::Validation {
+                field: keys::RATE_SYNC_BASE_CURRENCY,
+                message: format!(
+                    "{} must be a three-letter ISO-4217 currency code; got {value:?}",
+                    keys::RATE_SYNC_BASE_CURRENCY
+                ),
+            })
     }
 
     /// Set the base currency for exchange rate sync.

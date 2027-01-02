@@ -722,6 +722,24 @@ fn set_default_currency_rolls_back_new_key_when_legacy_cleanup_fails() {
 }
 
 #[test]
+fn persisted_rate_sync_interval_is_validated_on_read() {
+    let conn = fresh();
+    seed(&conn, keys::RATE_SYNC_INTERVAL, "0");
+    assert!(Settings::get_rate_sync_interval(&conn).is_err());
+    seed(&conn, keys::RATE_SYNC_INTERVAL, "not-a-number");
+    assert!(Settings::get_rate_sync_interval(&conn).is_err());
+}
+
+#[test]
+fn persisted_rate_sync_base_currency_is_validated_on_read() {
+    let conn = fresh();
+    seed(&conn, keys::RATE_SYNC_BASE_CURRENCY, "not-a-currency");
+    assert!(Settings::get_rate_sync_base_currency(&conn).is_err());
+    seed(&conn, keys::RATE_SYNC_BASE_CURRENCY, " idr ");
+    assert_eq!(Settings::get_rate_sync_base_currency(&conn).unwrap(), "IDR");
+}
+
+#[test]
 fn rate_sync_interval_canonicalizes_and_rejects_out_of_bounds_values() {
     let conn = fresh();
     Settings::set_rate_sync_interval(&conn, " 60  people").unwrap_err();
