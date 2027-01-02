@@ -398,6 +398,35 @@ fn stored_role_grants(role: &Role) -> Option<Vec<String>> {
     serde_json::from_str(&role.permissions).ok()
 }
 
+/// The grants a role must be JUDGED by on an assignment door: its
+/// stored grants, plus — for a builtin preset id — the preset grants
+/// the seeder will restore. Preset rows are seeder-owned:
+/// `seed_default_roles` upserts every preset id and overwrites its
+/// grants on startup (and from the UI), so a stored Owner/Admin row
+/// narrowed to `[]` (crafted, sync-applied or restored) is a delayed
+/// grant, not an empty one. Judging the stored row alone let a
+/// `staff:manage_roles` holder mint an Owner account while the
+/// preset read empty — the next seed handed it `*` — and let a
+/// grant-limited caller assign, or PIN-reset a holder of, a narrowed
+/// Admin preset the seeder then refilled: the same revival the
+/// trashed-role and unreadable-grants arms already refuse. The union
+/// keeps a stored row WIDER than its preset judged by what it
+/// actually grants today. `None` stays the unreadable verdict.
+fn judged_role_grants(role: &Role) -> Option<Vec<String>> {
+    let mut grants = stored_role_grants(role)?;
+    if let Some(preset) = platform_core::rbac::ROLE_PRESETS
+        .iter()
+        .find(|preset| preset.id == role.id)
+    {
+        for grant in preset.permissions {
+            if !grants.iter().any(|held| held == grant) {
+                grants.push((*grant).to_string());
+            }
+        }
+    }
+    Some(grants)
+}
+
 /// Whether every grant of `role_id` is already held by `caller_role`.
 ///
 /// Each target grant is judged through the caller's own RBAC resolver
@@ -430,7 +459,7 @@ pub fn role_grants_subset_of_caller(
     let Some(role) = store.get_role(role_id)? else {
         return Ok(false);
     };
-    let Some(grants) = stored_role_grants(&role) else {
+    let Some(grants) = judged_role_grants(&role) else {
         return Ok(false);
     };
     Ok(match caller_role {
@@ -561,7 +590,10 @@ pub fn enforce_role_authoring_grants(
 ///   assignment must not be the way around it. A role whose stored
 ///   grants cannot be read is judged the same way — a mixed array
 ///   can hide a literal `*` behind the parse failure, so its grants
-///   cannot be proven short of full access. Editing an account that
+///   cannot be proven short of full access — and so is a preset row
+///   narrowed below its preset: the seeder re-syncs preset grants,
+///   so the Owner preset is full access however empty its stored
+///   row currently reads (`judged_role_grants`). Editing an account that
 ///   already holds the role mints nothing and stays on the
 ///   manage-roles arm above.
 pub fn enforce_role_assignment_policy(
@@ -696,7 +728,7 @@ pub fn enforce_role_assignment_policy(
     let caller_holds_full_access = caller_role.is_some_and(|role| role.has_permission("*"));
     if !caller_holds_full_access
         && let Some(role) = store.get_role(target_role_id)?
-        && stored_role_grants(&role).is_none_or(|grants| grants.iter().any(|grant| grant == "*"))
+        && judged_role_grants(&role).is_none_or(|grants| grants.iter().any(|grant| grant == "*"))
     {
         let already_holds = match target_user_id {
             // An unreadable assignment proves no current grant either:

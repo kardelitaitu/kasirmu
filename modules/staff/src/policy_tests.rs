@@ -3207,3 +3207,67 @@ fn unreadable_grants_caller_role_holds_no_staff_reach() {
         "readable empty grants keep restricted reach"
     );
 }
+
+#[test]
+fn narrowed_preset_role_is_judged_by_its_preset_grants() {
+    // Kills: the subset and full-access arms judging a preset role by
+    // its CURRENT stored grants alone. Preset rows are seeder-owned:
+    // `seed_default_roles` upserts every preset id and overwrites its
+    // grants on startup (and from the UI), so a stored Owner/Admin
+    // row narrowed to `[]` (crafted, sync-applied or restored) is a
+    // delayed grant, not an empty one — the same revival the trashed
+    // and unreadable arms already refuse. Judged on the stored row
+    // alone, a manage-roles holder could mint an Owner account while
+    // the preset read empty and the next seed handed it `*`, and a
+    // grant-limited caller could assign (or PIN-reset a holder of) a
+    // narrowed Admin preset the seeder then refilled.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-hr', 'HR', 'Manage roles only', '[\"staff:manage_roles\",\"staff:create\",\"staff:update\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-hr', 'hr', 'hash', 'HR', 'role-hr', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-admin-holder', 'adminholder', 'hash', 'Admin Holder', 'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         UPDATE roles SET permissions = '[]' WHERE id IN ('role-owner', 'role-admin');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    // Full-access arm: holding `staff:manage_roles` is not holding
+    // `*`, even while the Owner preset row reads empty.
+    let denied = enforce_role_assignment_policy(&store, "user-hr", None, "role-owner", true);
+    assert!(
+        matches!(&denied, Err(StaffPolicyError::PermissionDenied(msg))
+            if msg == "only an Owner may assign a role with full access"),
+        "narrowed Owner preset must stay Owner-only to assign, got {denied:?}"
+    );
+
+    // Subset arm: the narrowed Admin preset is not a subset of the
+    // cashier's grants, so assigning it needs `staff:manage_roles`
+    // the cashier does not hold.
+    let denied = enforce_role_assignment_policy(&store, "user-cashier", None, "role-admin", true);
+    assert!(
+        matches!(denied, Err(StaffPolicyError::PermissionDenied(_))),
+        "narrowed Admin preset must not read as an empty role, got {denied:?}"
+    );
+
+    // Current-role arm: editing (PIN-resetting) an existing holder
+    // of the narrowed Admin preset takes the same manage-roles arm.
+    let denied = enforce_role_assignment_policy(
+        &store,
+        "user-cashier",
+        Some("user-admin-holder"),
+        "role-empty",
+        true,
+    );
+    assert!(
+        matches!(denied, Err(StaffPolicyError::PermissionDenied(_))),
+        "holder of a narrowed Admin preset must not be editable by a cashier, got {denied:?}"
+    );
+
+    // Control: a genuinely empty authored role is still assignable
+    // within the caller's grants — only preset ids carry the
+    // seeder's promise to refill them.
+    enforce_role_assignment_policy(&store, "user-cashier", None, "role-empty", true)
+        .expect("empty authored role stays within a cashier's grants");
+}
