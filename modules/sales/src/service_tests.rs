@@ -163,9 +163,15 @@ fn seed_sale_in_status(conn: &rusqlite::Connection, status: SaleStatus) -> Strin
         tx.commit().unwrap();
     }
     if status != SaleStatus::Pending {
+        // Walk the DAG: Pending -> Active -> Completed/Voided.
         SalesRepository::new(conn)
-            .update_sale_status(&sale.id, status)
+            .update_sale_status(&sale.id, SaleStatus::Active)
             .unwrap();
+        if status != SaleStatus::Active {
+            SalesRepository::new(conn)
+                .update_sale_status(&sale.id, status)
+                .unwrap();
+        }
     }
     sale.id
 }

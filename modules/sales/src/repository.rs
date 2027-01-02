@@ -725,14 +725,16 @@ impl<'a> SalesRepository<'a> {
     /// "SQLite writes only inside a rusqlite transaction"), which the autocommit
     /// `execute` violated.
     ///
-    /// `SaleStatus::can_transition_to` is deliberately NOT enforced here: the
-    /// state machine belongs to `service.rs`, and `repository_tests.rs` drives
-    /// this door to statuses the matrix forbids in order to pin the stored
-    /// spelling of every variant.
+    /// `SaleStatus::can_transition_to` IS enforced here, matching the core
+    /// twin (`Store::update_sale_status_for_tenant`): this door is public, so
+    /// leaving the matrix to `service.rs` let a direct caller void a
+    /// Completed sale with no refund or stock reversal, or resurrect a
+    /// Voided one, through the one write every status change passes.
     ///
     /// # Errors
     /// Returns [`SalesError::NotFound`] when no row carries `id`,
-    /// [`SalesError::Validation`] when the stored status cannot be parsed (the
+    /// [`SalesError::Validation`] when the stored status cannot be parsed or
+    /// the requested transition is outside the state-machine DAG (the
     /// write path applying MSL-1's fail-closed standard, which a blind `UPDATE`
     /// used to skip straight past), [`SalesError::Conflict`] when the row moved
     /// between the read and the write, and [`SalesError::Db`] /
@@ -754,12 +756,22 @@ impl<'a> SalesRepository<'a> {
                     id: id.to_string(),
                 })?
         };
-        SaleStatus::from_stored_str(&observed).ok_or_else(|| {
+        let current = SaleStatus::from_stored_str(&observed).ok_or_else(|| {
             SalesError::validation(
                 "status",
                 format!("unrecognized stored sale status: {observed}"),
             )
         })?;
+        if !SaleStatus::can_transition_to(current, status) {
+            return Err(SalesError::validation(
+                "status",
+                format!(
+                    "cannot transition from {} to {}",
+                    current.as_stored_str(),
+                    status.as_stored_str()
+                ),
+            ));
+        }
 
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         // O-L22: same canonical spelling as the insert path (was a serde_json

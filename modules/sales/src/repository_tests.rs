@@ -196,7 +196,8 @@ fn get_sale_rejects_invalid_currency() {
 #[test]
 fn update_sale_status_changes_status_and_bumps_version() {
     let mut conn = fresh();
-    let sale = sample_sale();
+    let mut sale = sample_sale();
+    sale.status = SaleStatus::Active;
     let tx = conn.transaction().unwrap();
     SalesRepository::new(&tx)
         .create_sale_tx(&tx, &sale)
@@ -366,23 +367,30 @@ fn create_sale_persists_canonical_status_for_every_variant() {
 }
 
 /// `update_sale_status` shares the write path; its stored value must match too.
+/// Every variant is reached by a legal edge (Pending is the seeded start,
+/// since no legal transition lands on it).
 #[test]
 fn update_sale_status_persists_canonical_status_for_every_variant() {
     let mut conn = fresh();
-    for status in all_sale_statuses() {
+    for (seed, status) in [
+        (SaleStatus::Pending, SaleStatus::Pending),
+        (SaleStatus::Pending, SaleStatus::Active),
+        (SaleStatus::Active, SaleStatus::Completed),
+        (SaleStatus::Active, SaleStatus::Voided),
+    ] {
         let mut sale = sample_sale();
-        // Start from a status the state machine would not reach, so the write is
-        // unconditional and every variant gets exercised.
-        sale.status = SaleStatus::Pending;
+        sale.status = seed;
         let tx = conn.transaction().unwrap();
         SalesRepository::new(&tx)
             .create_sale_tx(&tx, &sale)
             .unwrap();
         tx.commit().unwrap();
 
-        SalesRepository::new(&conn)
-            .update_sale_status(&sale.id, status)
-            .unwrap();
+        if status != seed {
+            SalesRepository::new(&conn)
+                .update_sale_status(&sale.id, status)
+                .unwrap();
+        }
 
         let stored: String = conn
             .query_row(
@@ -1146,7 +1154,7 @@ fn update_sale_status_zero_row_write_is_a_conflict_not_success() {
 
     let repo = SalesRepository::new(&conn);
     let err = repo
-        .update_sale_status(&sale.id, SaleStatus::Voided)
+        .update_sale_status(&sale.id, SaleStatus::Active)
         .expect_err("a zero-row status write must not answer success");
     assert!(
         matches!(
@@ -1207,7 +1215,8 @@ fn update_sale_status_bumps_updated_at() {
     // is the row's last-change evidence for sync and audit readers,
     // so a void must move it past the seeded old value.
     let mut conn = fresh();
-    let sale = sample_sale();
+    let mut sale = sample_sale();
+    sale.status = SaleStatus::Active;
     let tx = conn.transaction().unwrap();
     SalesRepository::new(&tx)
         .create_sale_tx(&tx, &sale)
@@ -2342,5 +2351,81 @@ fn create_sale_tx_refuses_non_canonical_payment_method() {
             .unwrap()
             .unwrap();
         assert_eq!(fetched.payment_method.as_deref(), method);
+    }
+}
+
+/// Twin parity with kasirmu-core `update_sale_status_for_tenant`: the
+/// status write door itself enforces `SaleStatus::can_transition_to`.
+/// This repository only CAS-guarded the observed spelling, so a direct
+/// caller could void a Completed sale (erasing revenue with no refund
+/// or stock reversal, the exact bypass `void_sale` refuses), resurrect
+/// a Voided sale to Completed, or complete a Pending sale that never
+/// went Active. Legal edges stay legal; every other edge is a
+/// Validation refusal on `status` leaving status and version intact.
+#[test]
+fn update_sale_status_refuses_transitions_outside_the_dag() {
+    for (from, to) in [
+        (SaleStatus::Pending, SaleStatus::Completed),
+        (SaleStatus::Pending, SaleStatus::Voided),
+        (SaleStatus::Pending, SaleStatus::Pending),
+        (SaleStatus::Active, SaleStatus::Pending),
+        (SaleStatus::Active, SaleStatus::Active),
+        (SaleStatus::Completed, SaleStatus::Voided),
+        (SaleStatus::Completed, SaleStatus::Active),
+        (SaleStatus::Completed, SaleStatus::Pending),
+        (SaleStatus::Voided, SaleStatus::Completed),
+        (SaleStatus::Voided, SaleStatus::Active),
+    ] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.status = from;
+        let tx = conn.transaction().unwrap();
+        SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .unwrap();
+        tx.commit().unwrap();
+
+        let repo = SalesRepository::new(&conn);
+        let err = repo
+            .update_sale_status(&sale.id, to)
+            .expect_err("a transition outside the DAG must be refused");
+        assert!(
+            matches!(
+                err,
+                SalesError::Validation {
+                    field: "status",
+                    ..
+                }
+            ),
+            "{from:?} -> {to:?}: expected Validation on `status`, got {err:?}"
+        );
+        let fetched = repo.get_sale(&sale.id).unwrap().unwrap();
+        assert_eq!(fetched.status, from, "{from:?} -> {to:?} wrote status");
+        assert_eq!(
+            fetched.version, sale.version,
+            "{from:?} -> {to:?} bumped version"
+        );
+    }
+
+    for (from, to) in [
+        (SaleStatus::Pending, SaleStatus::Active),
+        (SaleStatus::Active, SaleStatus::Completed),
+        (SaleStatus::Active, SaleStatus::Voided),
+    ] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.status = from;
+        let tx = conn.transaction().unwrap();
+        SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .unwrap();
+        tx.commit().unwrap();
+
+        let repo = SalesRepository::new(&conn);
+        repo.update_sale_status(&sale.id, to)
+            .unwrap_or_else(|e| panic!("legal {from:?} -> {to:?} must persist: {e:?}"));
+        let fetched = repo.get_sale(&sale.id).unwrap().unwrap();
+        assert_eq!(fetched.status, to);
+        assert_eq!(fetched.version, sale.version + 1);
     }
 }
