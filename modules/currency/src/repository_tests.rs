@@ -2722,11 +2722,11 @@ fn currency_format_getters_canonicalize_legacy_stored_values() {
     // locales), and a stored "DOT" thousands separator ungroups
     // large amounts. Like get_default_currency, the read must
     // canonicalise a real value's spelling without a migration. A
-    // stored value outside the vocabulary entirely stays verbatim,
-    // mirroring get_default_currency: silently substituting the
-    // default would hide the corrupt setting from the operator
-    // instead of surfacing it at the next save, where the setter
-    // now refuses it naming the field.
+    // stored value outside the vocabulary entirely refuses naming
+    // the field, like the bridge thousands-separator DTO:
+    // silently substituting the default -- or handing the bogus
+    // spelling to exact-match readers -- would hide the corrupt
+    // setting from the operator.
     let conn = fresh();
     use platform_core::settings::{Settings as RawSettings, keys};
     RawSettings::set(&conn, keys::CURRENCY_FORMAT, " CODE ").unwrap();
@@ -2739,16 +2739,37 @@ fn currency_format_getters_canonicalize_legacy_stored_values() {
     assert_eq!(repo.get_currency_decimal_separator().unwrap(), "comma");
     assert_eq!(repo.get_currency_thousands_separator().unwrap(), "dot");
 
+    RawSettings::set(&conn, keys::CURRENCY_FORMAT, "banana").unwrap();
+    let err = repo.get_currency_format().unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CurrencyError::Validation {
+                field: "currency_format",
+                ..
+            }
+        ),
+        "bogus stored format must refuse naming currency_format, got {err:?}"
+    );
     RawSettings::set(&conn, keys::CURRENCY_DECIMAL_SEPARATOR, "banana").unwrap();
-    assert_eq!(
-        repo.get_currency_decimal_separator().unwrap(),
-        "banana",
-        "out-of-vocabulary stored value must stay visible, not default"
+    let err = repo.get_currency_decimal_separator().unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CurrencyError::Validation {
+                field: "currency_decimal_separator",
+                ..
+            }
+        ),
+        "bogus stored decimal separator must refuse naming the field, got {err:?}"
     );
     // "none" is a thousands-separator value, not a decimal one: the
     // per-setting vocabularies must not be shared on the read side
     // either, or a stored decimal " NONE " would canonicalise into
     // a value no decimal reader recognises.
     RawSettings::set(&conn, keys::CURRENCY_DECIMAL_SEPARATOR, " NONE ").unwrap();
-    assert_eq!(repo.get_currency_decimal_separator().unwrap(), " NONE ");
+    assert!(
+        repo.get_currency_decimal_separator().is_err(),
+        "stored decimal \" NONE \" must refuse, not canonicalise"
+    );
 }
