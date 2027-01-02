@@ -22,6 +22,8 @@ FIXED 2026-12-25: re-stamping a payload that already carried a vector overwrote 
 
 use serde_json::Value;
 
+use foundation::identity::classify_identity;
+
 use super::lamport::Counter;
 
 /// Payload field carrying the sender's version vector. Must match
@@ -41,13 +43,19 @@ pub const TERMINAL_FIELD: &str = "_terminal";
 /// so reporting an all-zero vector as stamped would hide a peer
 /// that predates (or garbles) vector support behind a vector the
 /// server reads as empty.
+fn valid_terminal_id(terminal_id: &str) -> bool {
+    classify_identity(terminal_id).is_ok()
+}
+
+/// Whether a payload already carries a usable vector.
 pub fn is_stamped(payload: &str) -> bool {
     let Ok(value) = serde_json::from_str::<Value>(payload) else {
         return false;
     };
     match value.get(VECTOR_FIELD).and_then(|v| v.as_object()) {
         Some(vector) => {
-            vector.values().all(|counter| counter.as_u64().is_some())
+            vector.keys().all(|terminal| valid_terminal_id(terminal))
+                && vector.values().all(|counter| counter.as_u64().is_some())
                 && vector
                     .values()
                     .any(|counter| counter.as_u64().is_some_and(|counter| counter > 0))
@@ -76,10 +84,7 @@ pub fn is_stamped(payload: &str) -> bool {
 /// normalises to empty while [`is_stamped`] called it usable, so
 /// causally identical payloads would take different detector paths.
 pub fn stamp_payload(payload: &str, terminal_id: &str, counter: Counter) -> String {
-    if terminal_id.trim().is_empty()
-        || terminal_id.chars().any(char::is_control)
-        || terminal_id.chars().any(char::is_whitespace)
-    {
+    if !valid_terminal_id(terminal_id) {
         return payload.to_string();
     }
     let Ok(mut value) = serde_json::from_str::<Value>(payload) else {
@@ -93,10 +98,10 @@ pub fn stamp_payload(payload: &str, terminal_id: &str, counter: Counter) -> Stri
     let mut vector = serde_json::Map::new();
     if let Some(existing) = object.get(VECTOR_FIELD).and_then(|v| v.as_object()) {
         for (terminal, existing_counter) in existing {
-            if let Some(existing_counter) = existing_counter.as_u64() {
-                if existing_counter > 0 {
-                    vector.insert(terminal.clone(), Value::from(existing_counter));
-                }
+            if valid_terminal_id(terminal)
+                && existing_counter.as_u64().is_some_and(|counter| counter > 0)
+            {
+                vector.insert(terminal.clone(), existing_counter.clone());
             }
         }
     }
