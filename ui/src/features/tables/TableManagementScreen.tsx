@@ -30,6 +30,7 @@ import { TableLoadError } from './TableLoadError';
 import { TableCapacityBadge } from './TableCapacityBadge';
 import { TableIdentityLabel } from './TableIdentityLabel';
 import { TableStatusLabel } from './TableStatusLabel';
+import { TableResizeHandle } from './TableResizeHandle';
 import { TableReservationBadge } from './TableReservationBadge';
 import { TableJoinedBadge } from './TableJoinedBadge';
 import { TableBillBadge } from './TableBillBadge';
@@ -2144,17 +2145,12 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
                 <TableJoinedBadge joinedTable={joinedTable} testId={`tables-joined-tag-${t.name}`} />
               )}
               {isArrangeSelected && (
-                <span
-                  className="tables-table-resize-handle"
-                  data-testid={`tables-resize-handle-${t.name}`}
+                <TableResizeHandle
+                  tableName={t.name}
                   onPointerDown={(e) => handlePointerDownResize(e, t)}
                   onPointerMove={(e) => handlePointerMoveResize(e, t)}
                   onPointerUp={(e) => void handlePointerUpResize(e, t)}
-                  onPointerCancel={(e) => void handlePointerUpResize(e, t)}
-                  aria-hidden="true"
-                >
-                  ↘
-                </span>
+                />
               )}
             </Button>
             </div>
