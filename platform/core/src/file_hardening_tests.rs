@@ -130,6 +130,25 @@ fn migrate_legacy_db_refuses_symlink_without_creating_destination() {
     assert!(old_db.exists(), "refused symlink must remain untouched");
 }
 
+#[cfg(unix)]
+#[test]
+fn harden_db_family_refuses_symlink_without_chmodding_target() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_g, dir) = scratch("fh-family-symlink");
+    let target = dir.join("outside.db");
+    std::fs::write(&target, b"keep").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let link = dir.join("kasir.db");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let err = harden_db_family(&link).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+}
+
 #[test]
 fn secure_delete_refuses_a_directory_without_touching_it() {
     // The non-regular refusal is what stands between a planted path and
