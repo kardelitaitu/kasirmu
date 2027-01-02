@@ -21391,3 +21391,9 @@ The desktop-link absent-name fallback experiment was discarded after its same-fi
 Added `run_cycle_aborts_housekeeping_when_referenced_images_cannot_be_read` to `apps/mobile-tauri/src/image_download_tests.rs`. The fixture drops `product_images`, puts an over-budget cache file on disk, and verifies a failed reference read leaves the LRU unseeded, applies no partial cache state, and does not evict the file. Focused test passed.
 
 Clean archive pair filtered to `image_download::tests`: 56 tests passed before and 57 after; `apps/mobile-tauri/src/image_download.rs` moved from 467/516 (90.50%) to 468/516 (90.70%), same denominator, +1 covered line. Reports: `/Volumes/External/kasirmu-tmp/image130-before.json` and `/Volumes/External/kasirmu-tmp/image130-after.json`.
+
+## Round 131 — authenticated browser lookup reports a missing SKU (2027-01-02, mobile)
+
+Added `open_product_images_reports_a_missing_sku_after_authentication` to `apps/mobile-tauri/src/commands/browser_tests.rs`. An owner session resolves successfully and passes the products-read gate; a missing SKU then returns the core not-found error before any native opener is needed. Focused test passed.
+
+Clean archive pair filtered to `commands::browser::tests`: 3 tests passed before and 4 after; `apps/mobile-tauri/src/commands/browser.rs` moved from 15/37 (40.54%) to 23/37 (62.16%), same denominator, +8 covered lines. Reports: `/Volumes/External/kasirmu-tmp/browser131-before.json` and `/Volumes/External/kasirmu-tmp/browser131-after.json`.
