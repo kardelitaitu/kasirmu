@@ -19,7 +19,13 @@ import { aggregateTables } from './tableAggregation';
 import { tablesForSection } from './tableVisibility';
 import { activeTables } from './tablePoolSelection';
 import { findTableById } from './tableLookup';
-import { appendTable, removeTableById, replaceTableById } from './tableStateOperations';
+import {
+  appendTable,
+  removeTableById,
+  replaceTableById,
+  updateTableDimensions,
+  updateTablePosition,
+} from './tableStateOperations';
 import { TableEditorModal } from './TableEditorModal';
 import { MoveTableModal } from './MoveTableModal';
 import { MergeTableModal } from './MergeTableModal';
@@ -1176,10 +1182,10 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     );
 
     setTables((prev) =>
-      prev.map((item) => (item.id === t.id ? { ...item, pos_x: snappedX, pos_y: snappedY } : item)),
+      updateTablePosition(prev, t.id, snappedX, snappedY),
     );
     setTablePool((prev) =>
-      prev.map((item) => (item.id === t.id ? { ...item, pos_x: snappedX, pos_y: snappedY } : item)),
+      updateTablePosition(prev, t.id, snappedX, snappedY),
     );
   }, [arrangeMode, draggingTableId]);
 
@@ -1271,10 +1277,10 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     );
 
     setTables((prev) =>
-      prev.map((item) => (item.id === t.id ? { ...item, width: newW, height: newH } : item)),
+      updateTableDimensions(prev, t.id, newW, newH),
     );
     setTablePool((prev) =>
-      prev.map((item) => (item.id === t.id ? { ...item, width: newW, height: newH } : item)),
+      updateTableDimensions(prev, t.id, newW, newH),
     );
   }, [resizingTableId]);
 
