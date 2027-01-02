@@ -128,10 +128,19 @@ async fn daemon_set_interval() {
 }
 
 #[tokio::test]
-async fn daemon_stop_when_not_running_is_noop() {
+async fn daemon_stop_when_not_running_allows_a_later_restart() {
     let daemon = RateSyncDaemon::new();
     daemon.stop().await;
     assert!(!daemon.is_running().await);
+
+    let conn = kasirmu_core::migrations::fresh_db();
+    let db = Arc::new(std::sync::Mutex::new(conn));
+    tokio::time::timeout(Duration::from_secs(1), daemon.start(db))
+        .await
+        .expect("stop on an idle daemon must not block a later start");
+    assert!(daemon.is_running().await);
+    daemon.stop().await;
+    wait_stopped(&daemon).await;
 }
 
 #[tokio::test]

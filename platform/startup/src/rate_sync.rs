@@ -630,10 +630,17 @@ impl RateSyncDaemon {
 
     /// Gracefully stop the background rate sync daemon.
     pub async fn stop(&self) {
-        self.stopping.store(true, Ordering::Release);
         let _start_guard = self.start_gate.lock().await;
         let tx = self.shutdown_tx.lock().await.take();
-        if let Some(tx) = tx {
+        let Some(tx) = tx else {
+            // An idle stop must be a true no-op. Leaving `stopping` set here
+            // makes every later start spin forever waiting for a worker that
+            // does not exist.
+            self.stopping.store(false, Ordering::Release);
+            return;
+        };
+        self.stopping.store(true, Ordering::Release);
+        {
             // Register before signalling so an immediate worker exit cannot be missed.
             let worker_done = self.worker_done.notified();
             let _ = tx.send(true);
