@@ -29,8 +29,9 @@ import { TableArrangeInspector } from './TableArrangeInspector';
 import { TableLoadError } from './TableLoadError';
 import { TableCapacityBadge } from './TableCapacityBadge';
 import { TableReservationBadge } from './TableReservationBadge';
+import { TableJoinedBadge } from './TableJoinedBadge';
 import { useSectionListState } from './useSectionListState';
-import { Localized, useLocalization } from '@fluent/react';
+import { useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useOptionalSettings } from '@/contexts/SettingsContext';
 import { useOptionalToast, type ToastContextValue } from '@/components/Toast';
@@ -2151,11 +2152,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
                 )}
               </span>
               {joinedTable && (
-                <span className="tables-table-joined-tag" data-testid={`tables-joined-tag-${t.name}`}>
-                  <Localized id="tables-table-joined-badge" vars={{ joined: joinedTable }}>
-                    <span>🔗 +T{joinedTable}</span>
-                  </Localized>
-                </span>
+                <TableJoinedBadge joinedTable={joinedTable} testId={`tables-joined-tag-${t.name}`} />
               )}
               {isArrangeSelected && (
                 <span
