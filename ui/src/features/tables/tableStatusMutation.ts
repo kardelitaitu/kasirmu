@@ -1,5 +1,9 @@
 import type { Table } from '@/api/tables';
 
+export function canDeleteTable(hasActiveBill: boolean, status: string): boolean {
+  return !hasActiveBill && status !== 'occupied';
+}
+
 export async function occupyTableWithFallback(
   sessionToken: string,
   tableId: string,
