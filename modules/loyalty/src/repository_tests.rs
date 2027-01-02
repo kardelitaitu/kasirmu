@@ -2073,3 +2073,88 @@ fn duplicate_card_refusal_never_echoes_the_card_number() {
         "error Debug must never echo the bearer card number"
     );
 }
+
+// ── Bug: identity match inherited the column collation ─────────────────
+//
+// Both balance doors compared the presented identity with a bare `=`,
+// so the comparison took whatever collation the column declares. The
+// shipped schema declares none (BINARY), but a rebuilt/restored table
+// declaring `COLLATE NOCASE` on `customer_id`/`card_number` loosened
+// the match: a case-variant spelling resolved the stored row — for a
+// gift card, a spendable balance for a credential variant the issuer
+// never issued, since the card number is the sole bearer credential.
+// `COLLATE RTRIM` likewise let the unpadded spelling resolve a
+// trailing-space stored identity. The crm/terminal/inventory/topology
+// exact-id doors already pin `COLLATE BINARY`; loyalty was the twin
+// left unpinned. Exact spellings must still resolve on the same
+// rebuilt schema, so the refusal is the variant, not the schema.
+#[test]
+fn exact_match_ignores_column_collation_at_both_balance_doors() {
+    for collation in ["NOCASE", "RTRIM"] {
+        let conn = fresh();
+        conn.execute_batch(&format!(
+            "PRAGMA foreign_keys = OFF;
+             DROP TABLE loyalty_accounts;
+             CREATE TABLE loyalty_accounts (
+                 id TEXT, customer_id TEXT COLLATE {collation},
+                 points INTEGER NOT NULL DEFAULT 0,
+                 lifetime_points INTEGER NOT NULL DEFAULT 0,
+                 tier_id TEXT,
+                 updated_at TEXT NOT NULL, created_at TEXT NOT NULL
+             );
+             INSERT INTO loyalty_accounts
+                 (id, customer_id, points, lifetime_points, updated_at, created_at)
+             VALUES
+                 ('acct-coll', 'cust-Coll', 500, 2000, '2025-01-01', '2025-01-01'),
+                 ('acct-pad', 'cust-pad ', 700, 2100, '2025-01-01', '2025-01-01');
+             DROP TABLE gift_cards;
+             CREATE TABLE gift_cards (
+                 id TEXT, card_number TEXT COLLATE {collation},
+                 initial_balance_minor INTEGER NOT NULL DEFAULT 0,
+                 current_balance_minor INTEGER NOT NULL DEFAULT 0,
+                 currency TEXT NOT NULL DEFAULT 'IDR',
+                 status TEXT NOT NULL DEFAULT 'active',
+                 issued_to TEXT NOT NULL DEFAULT '',
+                 issue_date TEXT NOT NULL, expiry_date TEXT,
+                 created_by TEXT, updated_at TEXT NOT NULL
+             );
+             INSERT INTO gift_cards
+                 (id, card_number, initial_balance_minor, current_balance_minor,
+                  currency, status, issued_to, issue_date, updated_at)
+             VALUES
+                 ('gc-coll', 'GC-Coll', 5000, 5000, 'IDR', 'active', '', '2025-01-01', '2025-01-01'),
+                 ('gc-pad', 'GC-PAD ', 7000, 7000, 'IDR', 'active', '', '2025-01-01', '2025-01-01');"
+        ))
+        .unwrap();
+        let repo = LoyaltyRepository::new(&conn);
+
+        // Exact spellings still resolve their own balances.
+        let acct = repo.get_account_by_customer("cust-Coll").unwrap().unwrap();
+        assert_eq!(acct.points, 500, "{collation}: exact customer_id resolves");
+        let card = repo.get_gift_card_by_number("GC-Coll").unwrap().unwrap();
+        assert_eq!(
+            card.current_balance_minor, 5_000,
+            "{collation}: exact card_number resolves"
+        );
+
+        if collation == "NOCASE" {
+            assert!(
+                repo.get_account_by_customer("CUST-COLL").unwrap().is_none(),
+                "case-variant customer_id must resolve nothing even under COLLATE NOCASE"
+            );
+            assert!(
+                repo.get_gift_card_by_number("gc-coll").unwrap().is_none(),
+                "case-variant card_number must resolve no balance even under COLLATE NOCASE"
+            );
+        } else {
+            assert!(
+                repo.get_account_by_customer("cust-pad").unwrap().is_none(),
+                "unpadded spelling must not resolve a trailing-space customer_id under COLLATE RTRIM"
+            );
+            assert!(
+                repo.get_gift_card_by_number("GC-PAD").unwrap().is_none(),
+                "unpadded spelling must not resolve a trailing-space card_number under COLLATE RTRIM"
+            );
+        }
+    }
+}

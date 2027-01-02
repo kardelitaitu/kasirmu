@@ -113,7 +113,11 @@ impl<'a> LoyaltyRepository<'a> {
     /// can disagree on the points — answering with whichever row
     /// scans first would present an arbitrary balance as spendable.
     /// The query reads at most two rows, which is all the ambiguity
-    /// verdict needs.
+    /// verdict needs. The id comparison pins `COLLATE BINARY`, the
+    /// twin of the crm/terminal exact-id doors: a rebuilt/restored
+    /// table declaring `COLLATE NOCASE`/`RTRIM` cannot loosen it into
+    /// resolving a case-variant or unpadded spelling — points
+    /// included — that only the exact spelling may name.
     pub fn get_account_by_customer(
         &self,
         customer_id: &str,
@@ -125,7 +129,7 @@ impl<'a> LoyaltyRepository<'a> {
         }
         let rows = self.ns.own().query_try(
             "SELECT id, customer_id, points, lifetime_points, tier_id, updated_at, created_at
-             FROM loyalty_accounts WHERE customer_id = ?1 LIMIT 2",
+             FROM loyalty_accounts WHERE customer_id = ?1 COLLATE BINARY LIMIT 2",
             rusqlite::params![customer_id],
             |row| -> Result<LoyaltyAccount, LoyaltyError> {
                 Ok(LoyaltyAccount {
@@ -156,7 +160,11 @@ impl<'a> LoyaltyRepository<'a> {
     /// ambiguous identity, for the same reason as the account door
     /// above: `card_number` is UNIQUE and is the bearer credential,
     /// so duplicate rows that disagree on the balance must never
-    /// resolve to whichever scans first.
+    /// resolve to whichever scans first. The number comparison pins
+    /// `COLLATE BINARY` like the account door: under a rebuilt table
+    /// declaring `COLLATE NOCASE`/`RTRIM`, a case-variant or unpadded
+    /// spelling must never resolve a spendable balance for a
+    /// credential variant the issuer never issued.
     pub fn get_gift_card_by_number(
         &self,
         card_number: &str,
@@ -169,7 +177,7 @@ impl<'a> LoyaltyRepository<'a> {
         // namespace: cross-vertical read gift_cards granted (loyalty redeems gift cards but giftcards owns the table; Phase 4 replaces this with a store read API)
         let rows = self.ns.read(GIFTCARDS)?.query_try(
             "SELECT id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, expiry_date, created_by, updated_at
-             FROM gift_cards WHERE card_number = ?1 LIMIT 2",
+             FROM gift_cards WHERE card_number = ?1 COLLATE BINARY LIMIT 2",
             rusqlite::params![card_number],
             |row| -> Result<GiftCard, LoyaltyError> {
                 Ok(GiftCard {
