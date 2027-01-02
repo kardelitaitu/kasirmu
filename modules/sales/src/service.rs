@@ -86,21 +86,29 @@ impl SalesService {
         // persisted a debt nobody owed -- absent from the kasbon
         // screen and uncollectable. Judged on the canonical stamp,
         // so a padded or cased spelling cannot slip past as a
-        // custom rail.
+        // custom rail. A gift-card tender is refused for the twin
+        // reason: it is stored value, and the runtime settlement
+        // door debits the named card inside the sale transaction
+        // (ADR-82), refusing a tender that names no card. This
+        // door takes no card number and writes no payment or
+        // redemption row, so completing one here handed over the
+        // goods while the card kept its full balance to spend
+        // again.
         let payment_method = PaymentKind::stamped_method::<()>(&payment_method, None);
         if payment_method.is_empty()
             || payment_method.chars().any(char::is_control)
             || payment_method == PaymentKind::SPLIT_MARKER
             || matches!(
                 payment_method.as_str(),
-                "open_bill" | "pay_later" | "credit"
+                "open_bill" | "pay_later" | "credit" | "gift_card"
             )
         {
             return Err(SalesError::validation(
                 "payment_method",
                 "payment method must name a single collected tender, not be blank, \
-                 control-bearing, the reserved split marker, or a deferred tender \
-                 this door cannot raise a receivable for",
+                 control-bearing, the reserved split marker, a deferred tender \
+                 this door cannot raise a receivable for, or a gift-card tender \
+                 it cannot debit",
             ));
         }
         sale.payment_method = Some(payment_method);
