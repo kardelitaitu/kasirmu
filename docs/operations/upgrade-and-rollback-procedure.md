@@ -202,7 +202,7 @@ If an upgrade fails, causes boot crashes, or introduces fatal defects in the ret
      candidate's carried store name exactly, including any surrounding
      whitespace — it is never trimmed before comparison; blank means
      none recorded and skips the check.
-     On launch, the boot supervisor verifies the candidate (`PRAGMA integrity_check`); on both shells it then archives the request (`.restore-request.json.done`, or a unique `.done-<pid>-<nanos>` sibling) **before** creating `<db>.pre-restore.db` and swapping the candidate in, refusing without swapping if the request cannot be retired; on the tablet a non-regular candidate or live-database `-wal`/`-journal` sidecar refuses before archiving, leaving the request pending for the next boot.
+     On launch, the boot supervisor verifies the candidate (`PRAGMA integrity_check`); on both shells it then archives the request (`.restore-request.json.done`, or a unique `.done-<pid>-<nanos>` sibling) **before** creating `<db>.pre-restore.db` and swapping the candidate in, refusing without swapping if the request cannot be retired; on both shells a non-regular candidate or live-database `-wal`/`-journal` sidecar refuses before archiving, leaving the request pending for the next boot.
 3. No lock cleanup is needed. `<db>.restore-boot.lock` is claimed through an OS advisory
    lock held on an open handle, so the kernel releases it when the process exits and a lock
    file left by an interrupted boot is inert. Do not delete it to "unblock" a restore: a
