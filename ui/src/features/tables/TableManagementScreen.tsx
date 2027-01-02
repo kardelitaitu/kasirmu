@@ -604,8 +604,10 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   // Two further consequences the raw list hid: `showEmpty` keyed on `tables.length`, so the
   // "no tables in this section" branch was unreachable while any table existed, and a section
   // whose every table was deleted would have shown the wrong empty message.
-  const visibleTables =
-    section === null ? tables : tables.filter((t) => (t.section || 'Main') === section);
+  const visibleTables = useMemo(
+    () => (section === null ? tables : tables.filter((table) => (table.section || 'Main') === section)),
+    [tables, section],
+  );
   const showEmpty = !loading && !error && visibleTables.length === 0;
   const activeTableList = tablePool.length > 0 ? tablePool : tables;
   const { allTotal, allOccupied, sectionCounts } = useMemo(() => {
