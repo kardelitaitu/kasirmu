@@ -5680,3 +5680,49 @@ fn load_dir_refuses_past_total_bytes_cap_and_loads_nothing() {
         "nothing may load behind the total-bytes refusal"
     );
 }
+
+#[test]
+fn load_dir_shares_one_load_budget_across_files() {
+    // The aggregate caps bound entries/files/bytes, but each file
+    // still executed under a fresh load budget: 128 files could
+    // each burn the full instruction cap (and, C-call-heavy, the
+    // full 2 s deadline) for ~128 budgets of startup work behind
+    // one `load_dir` call. One call is one invocation, so the set
+    // shares one budget -- the nested-guard semantics (outermost
+    // counter, tightest deadline) already pin how an inner load
+    // guard behaves inside an outer one; `load_dir` just never
+    // held the outer guard. Each file below is individually
+    // legal; only the aggregate crosses the instruction cap.
+    let dir = load_dir_cap_fixture("shared-budget");
+    let body = "local x = 0 for i = 1, 30000 do x = x + 1 end marker = x";
+    std::fs::write(dir.join("a.lua"), body).unwrap();
+    std::fs::write(dir.join("b.lua"), body).unwrap();
+
+    for name in ["a.lua", "b.lua"] {
+        let alone = runtime();
+        assert!(
+            alone.load_file(dir.join(name)).is_ok(),
+            "{name} alone must stay under the per-load instruction cap"
+        );
+    }
+
+    let lua = runtime();
+    let result = lua.load_dir(&dir);
+    let marker: mlua::Value = lua.lua.globals().get("marker").unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let err = result.expect_err("the set together must cross the shared instruction cap");
+    assert!(
+        err.to_string().contains("instruction limit"),
+        "aggregate refusal must name the instruction limit, got: {err}"
+    );
+    assert!(
+        matches!(marker, mlua::Value::Nil),
+        "nothing may stay live behind the aggregate-budget refusal"
+    );
+
+    // The poison clears with the outermost guard: the runtime
+    // loads again under a fresh budget.
+    lua.load_str("marker = 1").unwrap();
+    let marker: mlua::Value = lua.lua.globals().get("marker").unwrap();
+    assert!(matches!(marker, mlua::Value::Integer(1)));
+}

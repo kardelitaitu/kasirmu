@@ -217,7 +217,9 @@ const HOOK_INTERVAL: u32 = 10;
 const HOOK_BUDGET: Duration = Duration::from_millis(250);
 
 /// Wall-clock budget for one script load (top-level plugin code may do
-/// more setup work than a per-sale hook).
+/// more setup work than a per-sale hook). A `load_dir` call is one
+/// load: the whole set shares this budget (and the instruction cap)
+/// instead of each file starting a fresh one.
 const LOAD_BUDGET: Duration = Duration::from_secs(2);
 
 /// Stable chunk name for plugin code at both load doors. The
@@ -929,7 +931,9 @@ pub const MAX_SCRIPT_FILE_SIZE: u64 = 1024 * 1024;
 /// MiB of host reads and N load budgets of startup work with no
 /// bound at all. Past any cap the load refuses whole rather than
 /// truncating: dropping the excess silently would disarm whatever
-/// hooks the dropped files define behind an `Ok(())`.
+/// hooks the dropped files define behind an `Ok(())`. The budgets
+/// are aggregate too: the call holds one load guard throughout,
+/// so the set shares a single instruction cap and deadline.
 const MAX_LOAD_DIR_ENTRIES: usize = 1024;
 const MAX_LOAD_DIR_FILES: usize = 128;
 const MAX_LOAD_DIR_TOTAL_BYTES: u64 = 64 * 1024 * 1024;

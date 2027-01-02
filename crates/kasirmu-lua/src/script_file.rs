@@ -130,7 +130,11 @@ impl LuaRuntime {
     /// The set is aggregate-bounded (scanned entries, script
     /// files, total script bytes; see `MAX_LOAD_DIR_ENTRIES`):
     /// past a cap the load refuses whole before any file loads,
-    /// never truncating the excess behind an `Ok(())`.
+    /// never truncating the excess behind an `Ok(())`. The whole
+    /// call also shares one load budget (instruction cap and
+    /// wall-clock deadline): one call is one invocation, so the
+    /// per-file guards nest inside it instead of each file
+    /// starting a fresh budget.
     ///
     /// An absent directory is a healthy no-scripts install and
     /// loads nothing; a present-but-broken one (a dangling
@@ -184,6 +188,14 @@ impl LuaRuntime {
         max_files: usize,
         max_total_bytes: u64,
     ) -> Result<(), LuaError> {
+        // One load budget for the whole set, held from the scan
+        // through the last file: without it every file's own
+        // `load_guard` started fresh, so the file cap still
+        // allowed 128 instruction caps and 128 deadlines of
+        // startup work behind one call. Nested guards share the
+        // outermost counter and the tightest deadline, so the
+        // per-file guards below can only tighten this one.
+        let _guard = self.load_guard();
         // Entry errors propagate: silently skipping an unreadable
         // entry is a script that never loads behind an `Ok(())`.
         // The scan counts as it goes and refuses past the entry
