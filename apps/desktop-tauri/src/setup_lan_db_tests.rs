@@ -1898,6 +1898,69 @@ fn table_discovery_withholds_peer_refused_rows_and_publishes_the_rest() {
 }
 
 #[test]
+fn table_discovery_withholds_inconsistent_status_sale_pairs() {
+    // The receive arm refuses a replicated (status, active_sale_id)
+    // pair no producer mints whole: occupied with no sale wedges the
+    // floor plan occupied-yet-unopenable, and a free status carrying
+    // a link wedges it free-yet-owned, because core writes the pair
+    // verbatim judging only the status vocabulary. The discovery
+    // snapshot is the producer twin of that wire: a legacy or
+    // hand-edited local row holding such a pair must be withheld
+    // here, or this terminal publishes the wedge to every peer on
+    // every reconnect -- and a peer that gates the pair whole-batch
+    // would refuse the healthy tables beside it. Consistent pairs
+    // (occupied with its sale, reserved/cleaning/available with no
+    // link) still publish.
+    let (manager, _dir) = lan_store_manager("pair-gate");
+    let conn = manager.open_store("store-a").expect("open store");
+    {
+        let guard = conn.lock().expect("lock");
+        let store = kasirmu_core::db::Store::new(&guard);
+        for (id, name) in [
+            ("t-occupied-no-sale", "OccupiedNoSale"),
+            ("t-available-with-sale", "AvailableWithSale"),
+            ("t-reserved-with-sale", "ReservedWithSale"),
+            ("t-cleaning-with-sale", "CleaningWithSale"),
+            ("t-occupied-with-sale", "OccupiedWithSale"),
+            ("t-reserved-no-sale", "ReservedNoSale"),
+            ("t-available-no-sale", "AvailableNoSale"),
+        ] {
+            store
+                .create_table(&lan_table(id, name))
+                .expect("create a table");
+        }
+        guard
+            .execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 UPDATE tables SET status = 'occupied' WHERE id = 't-occupied-no-sale';
+                 UPDATE tables SET active_sale_id = 'sale-1'
+                     WHERE id = 't-available-with-sale';
+                 UPDATE tables SET status = 'reserved', active_sale_id = 'sale-1'
+                     WHERE id = 't-reserved-with-sale';
+                 UPDATE tables SET status = 'cleaning', active_sale_id = 'sale-1'
+                     WHERE id = 't-cleaning-with-sale';
+                 UPDATE tables SET status = 'occupied', active_sale_id = 'sale-1'
+                     WHERE id = 't-occupied-with-sale';
+                 UPDATE tables SET status = 'reserved' WHERE id = 't-reserved-no-sale';",
+            )
+            .expect("garble pairs the way a legacy database could hold them");
+    }
+
+    let states = super::collect_table_states(&manager);
+    let mut ids: Vec<&str> = states.iter().map(|t| t.id.as_str()).collect();
+    ids.sort_unstable();
+    assert_eq!(
+        ids,
+        vec![
+            "t-available-no-sale",
+            "t-occupied-with-sale",
+            "t-reserved-no-sale"
+        ],
+        "only consistent (status, active_sale_id) pairs publish: {states:?}"
+    );
+}
+
+#[test]
 fn the_loopback_passphrase_refuses_when_the_settings_table_cannot_be_read() {
     // load_or_create_loopback_psk_v2 reads LOOPBACK_PSK_SETTING first; an
     // unreadable settings table must answer None (LAN peers refused), never
