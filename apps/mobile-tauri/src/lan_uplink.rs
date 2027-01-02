@@ -112,9 +112,7 @@ pub(crate) fn kds_line_bumped_uplink(
     terminal_id: Option<String>,
     occurred_at: String,
 ) -> Option<String> {
-    if kasirmu_core::KdsStatus::from_str(&item.item_status).is_none() {
-        return None;
-    }
+    kasirmu_core::KdsStatus::from_str(&item.item_status)?;
     let sale_id = foundation::identity::trimmed_identity_strict_control(sale_id)?;
     let kds_order_id =
         foundation::identity::trimmed_identity_strict_control(Some(item.kds_order_id.clone()))?;
