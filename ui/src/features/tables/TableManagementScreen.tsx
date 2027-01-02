@@ -16,6 +16,7 @@ import { geometryForNewTable, geometryForTableEdit, tablePositionForIndex } from
 import { tableStatusMutation } from './tableStatusMutation';
 import { findTableById } from './tableLookup';
 import { findTableBill, tableBillLabel, tableCustomerName } from './tableBillLookup';
+import { tableSectionName } from './tableSectionName';
 import {
   appendTable,
   removeTableById,
@@ -1499,7 +1500,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       let writeSeq: number | null = null;
       const movedTables: Table[] = [];
       try {
-        const tablesInSection = tables.filter((t) => (t.section || 'Main') === oldName);
+        const tablesInSection = tables.filter((t) => tableSectionName(t) === oldName);
         if (tablesInSection.length > 0) {
           // allSettled, not all: `all` rejects on the first refusal while
           // sibling writes are still landing, so which rows moved would be
@@ -1623,7 +1624,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const confirmDeleteSection = useCallback(
     async (secName: string) => {
       if (!sessionToken || secName === 'Main') return;
-      const tablesInSection = tables.filter((t) => (t.section || 'Main') === secName);
+      const tablesInSection = tables.filter((t) => tableSectionName(t) === secName);
       // Rows that DID move before a refusal are tracked and moved back,
       // whichever write was refused — the same rollback
       // `handleRenameSection` performs. Without it a refused delete
