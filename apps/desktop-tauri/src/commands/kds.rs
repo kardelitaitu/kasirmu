@@ -263,7 +263,12 @@ fn kds_placed_event(
 
 /// Build the line-bump frame, or `None` when a carried identity is
 /// blank/garbled: an unattributable bump publishes nothing, the
-/// same rule as a missing parent order.
+/// same rule as a missing parent order. The bump target is judged
+/// like the mobile line-bump uplink: core line writer mints only
+/// the `KdsStatus` vocabulary and every peer receive door refuses
+/// anything else, so an unknown, blank, padded, or garbled
+/// `item_status` publishes nothing rather than a frame every peer
+/// refuses while the local bump answers Ok.
 fn kds_line_bumped_event(
     item: &kasirmu_core::KdsLineItem,
     sale_id: &str,
@@ -271,6 +276,9 @@ fn kds_line_bumped_event(
     bumped_by: Option<String>,
     occurred_at: String,
 ) -> Option<KdsSyncEvent> {
+    if kasirmu_core::KdsStatus::from_str(&item.item_status).is_none() {
+        return None;
+    }
     Some(KdsSyncEvent::LineItemBumped(KdsLineItemBumped {
         kds_order_id: carried_identity(&item.kds_order_id)?,
         sale_id: carried_identity(sale_id)?,
