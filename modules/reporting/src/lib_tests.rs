@@ -855,3 +855,104 @@ fn reporting_shell_impl_derive_and_fn_census_stays_closed() {
         ]
     );
 }
+
+#[test]
+fn reporting_shell_code_lines_stay_exactly_the_log_only_shell() {
+    // The declaration censuses above pin what the shell declares, but
+    // not what its existing hook bodies do: an inline side effect in
+    // `on_load` (a `std::fs::write`, a socket, a thread spawn -- std
+    // needs no new dependency, fn, impl, or pub item) survived every
+    // earlier pin at 31/31 green (mutation-proven), and the lifecycle
+    // tests still pass because the hook keeps returning `Ok(())`.
+    // That is the retired domain surface returning inside the shell
+    // instead of beside it, past the facade-bypass guard the
+    // dependency census exists to keep. Census every non-comment code
+    // line of lib.rs exactly -- imports, attributes (including the
+    // `deny(unsafe_code)`), and hook bodies -- so any behaviour at
+    // all beyond log-and-Ok is a deliberate edit to this pin. Comment
+    // lines stay free prose; code after a closing `*/` on the same
+    // line is still captured, mirroring the handlers record check.
+    let lib = include_str!("lib.rs");
+    let mut code: Vec<&str> = Vec::new();
+    let mut in_block_comment = false;
+    for raw in lib.lines() {
+        let mut rest = raw.trim();
+        loop {
+            if in_block_comment {
+                match rest.find("*/") {
+                    Some(end) => {
+                        in_block_comment = false;
+                        rest = rest[end + 2..].trim();
+                    }
+                    None => {
+                        rest = "";
+                        break;
+                    }
+                }
+            } else if rest.is_empty() || rest.starts_with("//") {
+                rest = "";
+                break;
+            } else if let Some(after_open) = rest.strip_prefix("/*") {
+                match after_open.find("*/") {
+                    Some(end) => rest = after_open[end + 2..].trim(),
+                    None => {
+                        in_block_comment = true;
+                        rest = "";
+                        break;
+                    }
+                }
+            } else {
+                break;
+            }
+        }
+        if !rest.is_empty() {
+            code.push(rest);
+        }
+    }
+    assert!(!in_block_comment, "lib.rs block comment never closes");
+    assert_eq!(
+        code,
+        [
+            "#![deny(unsafe_code)]",
+            "pub const HAS_DOMAIN_SURFACE: bool = false;",
+            "use std::fmt::Debug;",
+            "use foundation::contracts::{Module, ModuleResult};",
+            "use tracing::info;",
+            "#[derive(Debug)]",
+            "pub struct ReportingModule;",
+            "impl ReportingModule {",
+            "pub fn new() -> Self {",
+            "Self",
+            "}",
+            "}",
+            "impl Default for ReportingModule {",
+            "fn default() -> Self {",
+            "Self::new()",
+            "}",
+            "}",
+            "impl Module for ReportingModule {",
+            "fn id(&self) -> &'static str {",
+            "\"reporting\"",
+            "}",
+            "fn dependencies(&self) -> &'static [&'static str] {",
+            "&[\"inventory\", \"sales\"]",
+            "}",
+            "fn on_load(&mut self) -> ModuleResult {",
+            "info!(\"reporting module: on_load — validating configuration\");",
+            "Ok(())",
+            "}",
+            "fn on_start(&mut self) -> ModuleResult {",
+            "info!(\"reporting module: on_start — ready\");",
+            "Ok(())",
+            "}",
+            "fn on_stop(&mut self) -> ModuleResult {",
+            "info!(\"reporting module: on_stop — shutting down\");",
+            "Ok(())",
+            "}",
+            "}",
+            "#[cfg(test)]",
+            "#[path = \"lib_tests.rs\"]",
+            "mod tests;",
+        ]
+    );
+}
