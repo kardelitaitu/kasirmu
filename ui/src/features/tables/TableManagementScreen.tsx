@@ -6,6 +6,7 @@ import { SectionTabs } from './SectionTabs';
 import { TableStatusLegend } from './TableStatusLegend';
 import { FloorplanState } from './FloorplanState';
 import { TableScreenHeader } from './TableScreenHeader';
+import { SectionManager } from './SectionManager';
 import { useSectionListState } from './useSectionListState';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -2594,143 +2595,22 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       })()}
 
       {showManageSections && (
-        <div
-          className="tables-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="tables-manage-sections-title"
-        >
-          <div className="tables-modal-dialog tables-manage-sections-dialog">
-            <div className="tables-modal-header">
-              <h2 id="tables-manage-sections-title">
-                <Localized id="tables-manage-sections-title">
-                  <span>Manage Sections</span>
-                </Localized>
-              </h2>
-              <button
-                type="button"
-                className="tables-modal-close-btn"
-                onClick={() => setShowManageSections(false)}
-                aria-label={requiredLocalized(l10n, 'close')}
-              >
-                ✕
-              </button>
-            </div>
-            <div className="tables-manage-sections-content">
-              <form onSubmit={handleAddSection} className="tables-add-section-form">
-                <input
-                  type="text"
-                  value={newSectionInput}
-                  onChange={(e) => setNewSectionInput(e.target.value)}
-                  placeholder={l10n.getString('tables-new-section-placeholder')}
-                  className="tables-section-input"
-                  data-testid="tables-new-section-input"
-                />
-                <Button
-                  variant="primary"
-                  type="submit"
-                  size="sm"
-                  disabled={!newSectionInput.trim()}
-                  data-testid="tables-add-section-btn"
-                >
-                  <Localized id="tables-add-section-btn">
-                    <span>Add Section</span>
-                  </Localized>
-                </Button>
-              </form>
-              <div className="tables-manage-sections-list">
-                {sections.map((s) => {
-                  const tableCount = tables.filter((t) => (t.section || 'Main') === s).length;
-                  const isEditing = editingSectionName === s;
-                  return (
-                    <div key={s} className="tables-manage-section-item" data-testid={`tables-manage-section-${s}`}>
-                      {isEditing ? (
-                        <div className="tables-manage-section-edit-row">
-                          <input
-                            type="text"
-                            value={editSectionInput}
-                            onChange={(e) => setEditSectionInput(e.target.value)}
-                            className="tables-section-input"
-                          />
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            disabled={!editSectionInput.trim() || sections.includes(editSectionInput.trim())}
-                            onClick={() => void handleRenameSection(s, editSectionInput)}
-                          >
-                            <Localized id="save">Save</Localized>
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => setEditingSectionName(null)}
-                          >
-                            <Localized id="cancel">Cancel</Localized>
-                          </Button>
-                        </div>
-                      ) : (
-                        <>
-                          <div className="tables-manage-section-info">
-                            <span className="tables-manage-section-name">{s}</span>
-                            <span className="tables-manage-section-count">
-                              {tableCount > 0 ? (
-                                <Localized id="tables-section-table-count" vars={{ count: tableCount }}>
-                                  <span>{tableCount} tables</span>
-                                </Localized>
-                              ) : (
-                                <Localized id="tables-section-no-tables">
-                                  <span>0 tables</span>
-                                </Localized>
-                              )}
-                            </span>
-                          </div>
-                          <div className="tables-manage-section-actions">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => {
-                                setEditingSectionName(s);
-                                setEditSectionInput(s);
-                              }}
-                              data-testid={`tables-rename-section-${s}`}
-                            >
-                              <Localized id="tables-rename-section">
-                                <span>Rename</span>
-                              </Localized>
-                            </Button>
-                            {s !== 'Main' && (
-                              <Button
-                                variant="danger"
-                                size="sm"
-                                onClick={() => void handleDeleteSection(s)}
-                                data-testid={`tables-delete-section-${s}`}
-                              >
-                                <Localized id="tables-delete-section">
-                                  <span>Delete</span>
-                                </Localized>
-                              </Button>
-                            )}
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-            <div className="tables-modal-footer">
-              <Button
-                variant="ghost"
-                type="button"
-                onClick={() => setShowManageSections(false)}
-              >
-                <Localized id="close">
-                  <span>Close</span>
-                </Localized>
-              </Button>
-            </div>
-          </div>
-        </div>
+        <SectionManager
+          sections={sections}
+          tables={tables}
+          newSectionInput={newSectionInput}
+          editingSectionName={editingSectionName}
+          editSectionInput={editSectionInput}
+          l10n={l10n}
+          onClose={() => setShowManageSections(false)}
+          onAdd={handleAddSection}
+          onNewSectionInputChange={setNewSectionInput}
+          onEditSectionInputChange={setEditSectionInput}
+          onStartRename={(name) => { setEditingSectionName(name); setEditSectionInput(name); }}
+          onCancelRename={() => setEditingSectionName(null)}
+          onRename={(name, next) => void handleRenameSection(name, next)}
+          onDelete={(name) => void handleDeleteSection(name)}
+        />
       )}
 
       {tableModal && (
