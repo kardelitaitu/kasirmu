@@ -83,6 +83,16 @@ export function restoreTableDimensionsIfUnchanged(
     : item;
 }
 
+export function restoreTableGeometryInCollections(
+  tables: Table[],
+  tablePool: Table[],
+  before: Table,
+  optimistic: Table,
+): { tables: Table[]; tablePool: Table[] } {
+  const restore = (item: Table): Table => restoreTableGeometryIfUnchanged(item, before, optimistic);
+  return { tables: tables.map(restore), tablePool: tablePool.map(restore) };
+}
+
 export function restoreTableGeometryIfUnchanged(item: Table, before: Table, optimistic: Table): Table {
   return item.id === optimistic.id &&
       item.shape === optimistic.shape &&

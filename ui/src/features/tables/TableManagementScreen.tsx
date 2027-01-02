@@ -27,7 +27,7 @@ import {
   updateTableDimensions,
   updateTablePosition,
   restoreTableDimensionsIfUnchanged,
-  restoreTableGeometryIfUnchanged,
+  restoreTableGeometryInCollections,
   restoreTablePositionIfUnchanged,
 } from './tableStateOperations';
 import { TableEditorModal } from './TableEditorModal';
@@ -1235,11 +1235,11 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   // row still carries THIS edit's values, so a newer edit that landed while
   // the refused write was in flight is not clobbered by the rollback.
   const rollbackArrangeGeometry = useCallback((before: Table, optimistic: Table) => {
-    const restore = (item: Table): Table =>
-      restoreTableGeometryIfUnchanged(item, before, optimistic);
-    setTables((prev) => prev.map(restore));
-    setTablePool((prev) => prev.map(restore));
-    tablesRef.current = tablesRef.current.map(restore);
+    const restoreCollections = (tables: Table[], tablePool: Table[]) =>
+      restoreTableGeometryInCollections(tables, tablePool, before, optimistic);
+    setTables((prev) => restoreCollections(prev, tablePool).tables);
+    setTablePool((prev) => restoreCollections(tables, prev).tablePool);
+    tablesRef.current = restoreCollections(tablesRef.current, tablePool).tables;
   }, []);
 
   const handleUpdateArrangeShape = useCallback(async (newShape: string) => {
