@@ -781,3 +781,77 @@ fn stored_inexact_device_station_refuses_at_resolve_instead_of_broadcast() {
         "the corrected stored device receives its station ticket"
     );
 }
+
+#[test]
+fn stored_inexact_product_kitchen_zone_refuses_at_resolve_instead_of_broadcast() {
+    // Third station source, twin of the stored rule-station and
+    // device-station gates: when no rule wins a line, the product
+    // `kitchen_zone` is the station, matched verbatim against
+    // device `station_ids`. A stored padded zone (" grill ") claims
+    // no device, so the unclaimed-station catch-all broadcasts the
+    // ticket to every display instead of the grill alone; a
+    // whitespace-only zone does the same. Resolution must refuse by
+    // field when the inexact zone actually bears on a line. An
+    // empty zone is the legitimate unzoned spelling the fanout and
+    // queue doors already honour (no station, so only broadcast
+    // devices receive the line — here none), and a winning rule
+    // makes the zone not bear at all.
+    let (conn, order_id, grill, bar) = routed_conn();
+    let set_zone = |zone: &str| {
+        conn.execute(
+            "UPDATE products SET kitchen_zone = ?1 WHERE sku = 'BURGER'",
+            rusqlite::params![zone],
+        )
+        .unwrap();
+    };
+
+    for zone in [" grill ", "   "] {
+        set_zone(zone);
+        let err = resolve_targets(&conn, "pos-main", &order_id).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                KitchenError::Validation {
+                    field: "kitchen_zone",
+                    ..
+                }
+            ),
+            "stored inexact kitchen_zone {zone:?} bearing on a line must refuse by field: {err:?}"
+        );
+    }
+
+    set_zone("");
+    assert!(
+        resolve_targets(&conn, "pos-main", &order_id)
+            .unwrap()
+            .is_empty(),
+        "empty zone is unzoned: no station-bound device is claimed and nothing broadcasts"
+    );
+
+    set_zone(" grill ");
+    save_rules(
+        &conn,
+        "pos-main",
+        &[KdsRoutingRuleInput {
+            priority: 1,
+            matcher: KdsRuleMatcher::Sku,
+            matcher_value: "BURGER".into(),
+            target_station: "bar".into(),
+            is_active: true,
+        }],
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![bar],
+        "a winning rule supplies the station, so the padded zone does not bear"
+    );
+
+    save_rules(&conn, "pos-main", &[]).unwrap();
+    set_zone("grill");
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![grill],
+        "the corrected stored zone routes to its station alone"
+    );
+}

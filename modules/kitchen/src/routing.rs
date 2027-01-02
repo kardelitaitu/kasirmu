@@ -40,7 +40,9 @@ use crate::error::KitchenError;
 /// exist, [`KitchenError::Validation`] when stored active rules
 /// contradict at equal rank for a line of this order, or carry a
 /// padded/control matcher or station spelling that bears on a line
-/// of this order, or when an active device's stored `station_ids`
+/// of this order, when the product `kitchen_zone` a line falls
+/// back to is blank-but-present or padded/control-bearing, or when
+/// an active device's stored `station_ids`
 /// carry a padded/control spelling of a station a line resolves
 /// to without also claiming it exactly (registration refuses that
 /// shape, but a row stored before that gate or written by another
@@ -77,7 +79,13 @@ pub fn resolve_targets(
     let mut sku_to_station: HashMap<String, Option<String>> = HashMap::new();
     for item in &line_items {
         if !sku_to_station.contains_key(&item.sku) {
-            let zone = store.product_kitchen_zone_by_sku(&item.sku)?;
+            // An empty zone is the legitimate unzoned spelling the
+            // fanout and queue doors already honour, not a station
+            // named "": passing it through would leave it unclaimed
+            // and broadcast the ticket to every display.
+            let zone = store
+                .product_kitchen_zone_by_sku(&item.sku)?
+                .filter(|zone| !zone.is_empty());
             sku_to_station.insert(item.sku.clone(), zone);
         }
     }
@@ -177,10 +185,27 @@ pub fn resolve_targets(
             )
         };
         let Some(top) = matching.iter().map(|rule| rank(rule)).min() else {
-            if let Some(zone) = sku_to_station.get(&item.sku).cloned().flatten()
-                && !needed_stations.contains(&zone)
-            {
-                needed_stations.push(zone);
+            // No rule wins, so the product `kitchen_zone` is the
+            // station — the third station source, gated like the
+            // rule station above and the device claims below. A
+            // stored blank-but-present or padded/control zone
+            // matches no device verbatim, so the unclaimed-station
+            // catch-all would broadcast the ticket to every
+            // display instead of the named station. Refuse; a
+            // winning rule makes the zone not bear at all.
+            if let Some(zone) = sku_to_station.get(&item.sku).cloned().flatten() {
+                if foundation::identity::validate_identity_exact("kitchen_zone", &zone).is_err() {
+                    return Err(KitchenError::Validation {
+                        field: "kitchen_zone",
+                        message: format!(
+                            "stored product kitchen_zone {zone:?} for {} is blank, padded or control-bearing and matches no device; correct the product zone to the exact spelling",
+                            item.sku
+                        ),
+                    });
+                }
+                if !needed_stations.contains(&zone) {
+                    needed_stations.push(zone);
+                }
             }
             continue;
         };
