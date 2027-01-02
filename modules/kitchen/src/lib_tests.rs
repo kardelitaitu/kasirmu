@@ -161,29 +161,64 @@ fn missing_dependency_names_exact_dep_and_load_recovers_after_registration() {
 }
 
 #[test]
-fn lifecycle_replay_refuses_double_start_and_restarts_after_stop() {
+fn lifecycle_replay_is_idempotent_and_restarts_after_stop() {
     // Replay discipline for the promotion path: a second start_all
-    // must refuse rather than re-run on_start (which will spawn the
-    // SLA timer), a stray load_all while started must neither fail
-    // nor demote the module, and a stopped module must restart
-    // through a fresh load/start cycle. Registration order is
-    // kitchen-first to pin that dependency order, not registration
-    // order, drives the lifecycle.
+    // must not re-run on_start (which will spawn the SLA timer -- a
+    // double start could leave two timers escalating the same
+    // ticket), a stray load_all while started must neither fail nor
+    // demote the module, and a stopped module must restart through a
+    // fresh load/start cycle. The kernel's start-retry contract (a
+    // retry after a partial start preserves modules that already
+    // started) makes a full replay skip every Started module instead
+    // of refusing it, so assert the no-re-run property directly with
+    // counting dependencies rather than a refusal. Registration
+    // order is kitchen-first to pin that dependency order, not
+    // registration order, drives the lifecycle.
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug)]
+    struct CountingStub {
+        id: &'static str,
+        starts: Arc<AtomicUsize>,
+    }
+
+    impl Module for CountingStub {
+        fn id(&self) -> ModuleId {
+            self.id
+        }
+
+        fn on_start(&mut self) -> ModuleResult {
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    let sales_starts = Arc::new(AtomicUsize::new(0));
+    let terminal_starts = Arc::new(AtomicUsize::new(0));
     let mut kernel = Kernel::new();
     kernel
         .register(Box::new(KitchenModule::new()))
         .expect("register kitchen first");
     kernel
-        .register(Box::new(StubModule("terminal")))
+        .register(Box::new(CountingStub {
+            id: "terminal",
+            starts: Arc::clone(&terminal_starts),
+        }))
         .expect("register terminal stub");
     kernel
-        .register(Box::new(StubModule("sales")))
+        .register(Box::new(CountingStub {
+            id: "sales",
+            starts: Arc::clone(&sales_starts),
+        }))
         .expect("register sales stub");
 
     kernel.load_all().expect("first load_all");
     kernel.load_all().expect("replayed load_all is idempotent");
     kernel.start_all().expect("first start_all");
     assert!(kernel.is_started());
+    assert_eq!(sales_starts.load(Ordering::SeqCst), 1);
+    assert_eq!(terminal_starts.load(Ordering::SeqCst), 1);
 
     kernel
         .load_all()
@@ -194,17 +229,48 @@ fn lifecycle_replay_refuses_double_start_and_restarts_after_stop() {
         Some(&platform_kernel::ModuleStatus::Started)
     );
 
-    match kernel.start_all() {
-        Err(platform_kernel::KernelError::Internal(_)) => {}
-        other => panic!("expected Internal refusal on double start, got {other:?}"),
-    }
+    kernel
+        .start_all()
+        .expect("replayed start_all is idempotent");
+    kernel
+        .start_all()
+        .expect("second replayed start_all is idempotent");
+    assert_eq!(
+        sales_starts.load(Ordering::SeqCst),
+        1,
+        "replayed start_all must not re-run on_start"
+    );
+    assert_eq!(
+        terminal_starts.load(Ordering::SeqCst),
+        1,
+        "replayed start_all must not re-run on_start"
+    );
+    assert!(kernel.is_started());
+    assert_eq!(
+        kernel.all_statuses().get("kitchen"),
+        Some(&platform_kernel::ModuleStatus::Started)
+    );
 
     kernel.stop_all().expect("first stop_all");
     assert!(!kernel.is_started());
     kernel.stop_all().expect("replayed stop_all is tolerated");
 
     kernel.start_all().expect("restart after stop");
+    assert_eq!(
+        sales_starts.load(Ordering::SeqCst),
+        2,
+        "restart after stop must re-run on_start exactly once"
+    );
+    assert_eq!(
+        terminal_starts.load(Ordering::SeqCst),
+        2,
+        "restart after stop must re-run on_start exactly once"
+    );
     assert!(kernel.is_started());
+    assert_eq!(
+        kernel.all_statuses().get("kitchen"),
+        Some(&platform_kernel::ModuleStatus::Started)
+    );
     kernel.stop_all().expect("stop after restart");
 }
 
