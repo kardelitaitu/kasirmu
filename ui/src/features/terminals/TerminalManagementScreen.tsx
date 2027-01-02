@@ -271,6 +271,32 @@ export default function TerminalManagementScreen() {
   const { resetOverrides } = overridesState;
   const { resetBinding } = bindingState;
 
+  // Dialog state belongs to the session that opened it, same as the reads
+  // and writes above (and the shifts screen's dialogs). `writeSuperseded`
+  // refuses to ADOPT a write already in flight across a hot-swap, but a
+  // dialog merely OPEN across the swap kept its form while the table
+  // underneath became the new session's -- so submitting it started a NEW
+  // write under the new token: an edit (with its override toggles and
+  // device binding) against the previous session's terminal id, a register
+  // carrying its typed secret/metadata, or a delete confirmation naming
+  // its terminal. A session change therefore closes both dialogs and
+  // clears their forms (the override/binding lists through their reset
+  // helpers). The busy flags are deliberately left alone: an in-flight
+  // handler's `finally` clears them, and the pending refs keep guarding
+  // re-entry until it does.
+  const dialogSessionRef = useRef(sessionToken);
+  useEffect(() => {
+    if (dialogSessionRef.current === sessionToken) return;
+    dialogSessionRef.current = sessionToken;
+    setShowModal(false);
+    setEditingId(null);
+    setForm(EMPTY_FORM);
+    setFormError(null);
+    resetOverrides();
+    resetBinding();
+    setDeleteTarget(null);
+  }, [sessionToken, resetOverrides, resetBinding]);
+
   // ── Modal handlers ──────────────────────────────────────────────
 
   const openCreate = useCallback(() => {

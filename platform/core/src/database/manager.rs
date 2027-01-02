@@ -164,6 +164,16 @@ impl StoreDatabaseManager {
         }
 
         let is_new = !path.exists();
+        if !is_new {
+            let metadata = std::fs::symlink_metadata(&path).map_err(|e| {
+                PlatformError::Internal(format!("inspecting store db {path:?}: {e}"))
+            })?;
+            if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
+                return Err(PlatformError::Internal(format!(
+                    "refusing store db path that is not a regular file: {path:?}"
+                )));
+            }
+        }
         let mut conn = Connection::open(&path)
             .map_err(|e| PlatformError::Internal(format!("opening store db {path:?}: {e}")))?;
         conn.pragma_update(None, "foreign_keys", "ON")

@@ -649,3 +649,53 @@ fn margin_query_legacy_line_resolves_product_under_padded_sku() {
     );
     assert_eq!(rows[0].margin_minor, 700);
 }
+
+/// The margin was computed in SQL (`line_minor - cost * qty`), where
+/// SQLite turns an overflowing integer product into a REAL: a line
+/// total of `i64::MAX` against cost `2^62` x qty 2 has exact margin
+/// -1, but the SQL form rounds both sides to `2^63` as a REAL and
+/// reading it back fails as a database error. Compute exactly
+/// with a wider intermediate and refuse by field name only when the margin itself leaves i64,
+/// the menu-engineering overflow classification.
+#[test]
+fn margin_query_computes_exact_margin_past_sql_integer_overflow() {
+    let conn = fresh();
+    seed_product(&conn, "BIG-MARGIN", 1000, 300);
+    let sale_id = complete_sale(&conn, &[("BIG-MARGIN", 1, 1000)]);
+    conn.execute(
+        "UPDATE sale_lines SET qty = 2, line_minor = ?1, cost_minor = ?2 \
+         WHERE sale_id = ?3",
+        params![i64::MAX, 1_i64 << 62, sale_id],
+    )
+    .unwrap();
+    let rows = query_sale_lines_with_margin(&conn, &sale_id).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].margin_minor, -1,
+        "exact margin, not the SQL REAL rounding"
+    );
+
+    // A margin that truly leaves i64 refuses as Validation naming
+    // the field, not as a database error from reading a REAL.
+    let conn = fresh();
+    seed_product(&conn, "BIG-MARGIN2", 1000, 300);
+    let sale_id = complete_sale(&conn, &[("BIG-MARGIN2", 1, 1000)]);
+    conn.execute(
+        "UPDATE sale_lines SET qty = 2, line_minor = ?1, cost_minor = ?2 \
+         WHERE sale_id = ?3",
+        params![i64::MIN, i64::MAX, sale_id],
+    )
+    .unwrap();
+    let err = query_sale_lines_with_margin(&conn, &sale_id)
+        .expect_err("a margin past i64 must refuse, not round");
+    assert!(
+        matches!(
+            err,
+            CoreError::Validation {
+                field: "margin_minor",
+                ..
+            }
+        ),
+        "expected margin_minor validation refusal, got {err:?}"
+    );
+}

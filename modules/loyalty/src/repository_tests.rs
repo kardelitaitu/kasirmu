@@ -2416,3 +2416,135 @@ fn blank_row_id_refuses_at_both_balance_doors() {
     assert_eq!(card.id, "gc-\u{2800}");
     assert_eq!(card.current_balance_minor, 7_000);
 }
+
+// ── Invariant: the duplicate-handle count uses the column's equality ──
+//
+// The duplicate-id pin above seeds byte-identical ids on a plain TEXT
+// column, so it cannot tell WHICH equality the twin count uses. That
+// choice is load-bearing and deliberately asymmetric with the lookup:
+// the presented identity pins COLLATE BINARY (exact spelling only),
+// but the handle count must use the id column's own equality, because
+// that is the match every downstream id-keyed write makes — core earn
+// and refund-reversal UPDATE loyalty_accounts ... WHERE id = ? and
+// the gift-card status flips carry no COLLATE, so under a rebuilt
+// table declaring id COLLATE NOCASE (or RTRIM) one write acts on both
+// the 'acct-shared' and the 'ACCT-SHARED' (or trailing-space) row.
+// A consistency refactor that pinned COLLATE BINARY on the twin count
+// too — mirroring the lookup — would count one twin, present the
+// balance as unambiguous, and reopen exactly that double-credit /
+// double-flip, while every existing test stayed green. The count
+// must also be no WIDER than equality: a stored id carrying LIKE
+// wildcards ('acct-%') is one handle, not a pattern matching its
+// neighbours, so it resolves its own balance beside 'acct-xyz'.
+#[test]
+fn duplicate_handle_count_uses_column_equality_at_both_balance_doors() {
+    for (collation, twin_id) in [("NOCASE", "ACCT-SHARED"), ("RTRIM", "acct-shared ")] {
+        let conn = fresh();
+        conn.execute_batch(&format!(
+            "PRAGMA foreign_keys = OFF;
+             DROP TABLE loyalty_accounts;
+             CREATE TABLE loyalty_accounts (
+                 id TEXT COLLATE {collation}, customer_id TEXT,
+                 points INTEGER NOT NULL DEFAULT 0,
+                 lifetime_points INTEGER NOT NULL DEFAULT 0,
+                 tier_id TEXT,
+                 updated_at TEXT NOT NULL, created_at TEXT NOT NULL
+             );
+             INSERT INTO loyalty_accounts
+                 (id, customer_id, points, lifetime_points, updated_at, created_at)
+             VALUES
+                 ('acct-shared', 'cust-eq-a', 500, 2000, '2025-01-01', '2025-01-01'),
+                 ('{twin_id}', 'cust-eq-b', 999999, 999999, '2025-01-01', '2025-01-01'),
+                 ('acct-lone', 'cust-eq-lone', 700, 2100, '2025-01-01', '2025-01-01');
+             DROP TABLE gift_cards;
+             CREATE TABLE gift_cards (
+                 id TEXT COLLATE {collation}, card_number TEXT,
+                 initial_balance_minor INTEGER NOT NULL DEFAULT 0,
+                 current_balance_minor INTEGER NOT NULL DEFAULT 0,
+                 currency TEXT NOT NULL DEFAULT 'IDR',
+                 status TEXT NOT NULL DEFAULT 'active',
+                 issued_to TEXT NOT NULL DEFAULT '',
+                 issue_date TEXT NOT NULL, expiry_date TEXT,
+                 created_by TEXT, updated_at TEXT NOT NULL
+             );
+             INSERT INTO gift_cards
+                 (id, card_number, initial_balance_minor, current_balance_minor,
+                  currency, status, issued_to, issue_date, updated_at)
+             VALUES
+                 ('gc-shared', 'GC-EQ-A', 5000, 5000, 'IDR', 'active', '', '2025-01-01', '2025-01-01'),
+                 ('{card_twin_id}', 'GC-EQ-B', 999999, 999999, 'IDR', 'active', '', '2025-01-01', '2025-01-01'),
+                 ('gc-lone', 'GC-EQ-LONE', 7000, 7000, 'IDR', 'active', '', '2025-01-01', '2025-01-01');",
+            card_twin_id = if collation == "NOCASE" {
+                "GC-SHARED"
+            } else {
+                "gc-shared "
+            },
+        ))
+        .unwrap();
+        let repo = LoyaltyRepository::new(&conn);
+
+        // Both spellings name a handle the id-keyed writes cannot tell
+        // apart under this column, so both doors refuse for either
+        // holder — the refusal is the shared handle, not the spelling
+        // that happened to be looked up.
+        for customer_id in ["cust-eq-a", "cust-eq-b"] {
+            let err = repo.get_account_by_customer(customer_id).unwrap_err();
+            assert!(
+                matches!(err, LoyaltyError::Validation { field, .. } if field == "id"),
+                "{collation}: {customer_id} handle shared under column equality must refuse, got {err:?}"
+            );
+        }
+        for card_number in ["GC-EQ-A", "GC-EQ-B"] {
+            let err = repo.get_gift_card_by_number(card_number).unwrap_err();
+            assert!(
+                matches!(err, LoyaltyError::Validation { field, .. } if field == "id"),
+                "{collation}: {card_number} handle shared under column equality must refuse, got {err:?}"
+            );
+            assert!(
+                !format!("{err}").contains("gc-shared")
+                    && !format!("{err:?}").contains("GC-SHARED")
+                    && !format!("{err}").contains(card_number),
+                "{collation}: duplicate-handle refusal must echo neither credential, got {err:?}"
+            );
+        }
+
+        // A lone handle on the same rebuilt schema still resolves, so
+        // the refusal is the multiplicity under column equality, not
+        // the collation itself.
+        let lone = repo
+            .get_account_by_customer("cust-eq-lone")
+            .unwrap()
+            .unwrap();
+        assert_eq!(lone.id, "acct-lone", "{collation}: lone account resolves");
+        assert_eq!(lone.points, 700);
+        let card = repo.get_gift_card_by_number("GC-EQ-LONE").unwrap().unwrap();
+        assert_eq!(card.id, "gc-lone", "{collation}: lone card resolves");
+        assert_eq!(card.current_balance_minor, 7_000);
+    }
+}
+
+// The twin count must also be no WIDER than equality: wildcard
+// characters inside a stored id are literal handle bytes. 'acct-%'
+// beside 'acct-xyz' is a single handle and resolves only its own
+// balance; a twin count widened to LIKE would match the neighbour
+// and refuse a legitimate row at both doors.
+#[test]
+fn wildcard_stored_handle_resolves_only_its_own_balance() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-wild-id", "Wildcard Id");
+    seed_customer(&conn, "cust-plain-id", "Plain Id");
+    seed_loyalty_account(&conn, "acct-%", "cust-wild-id", 500, 2000);
+    seed_loyalty_account(&conn, "acct-xyz", "cust-plain-id", 700, 2100);
+    seed_gift_card(&conn, "gc-%", "GC-WILD-ID", 5_000, "IDR");
+    seed_gift_card(&conn, "gc-xyz", "GC-PLAIN-ID", 7_000, "IDR");
+    let repo = LoyaltyRepository::new(&conn);
+    let acct = repo
+        .get_account_by_customer("cust-wild-id")
+        .unwrap()
+        .unwrap();
+    assert_eq!(acct.id, "acct-%");
+    assert_eq!(acct.points, 500);
+    let card = repo.get_gift_card_by_number("GC-WILD-ID").unwrap().unwrap();
+    assert_eq!(card.id, "gc-%");
+    assert_eq!(card.current_balance_minor, 5_000);
+}

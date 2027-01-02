@@ -260,6 +260,12 @@ impl<'a> SettingsRepository<'a> {
     /// `audit.chain.head.v1`, `audit.rate_limit.*`) refuses likewise:
     /// no canonical predicate names it, and one write could re-anchor
     /// chain verification or saturate the audit rate limiter.
+    /// Feature-flag rows (`feature.<kebab-name>`) refuse as well:
+    /// the dedicated feature doors gate toggles behind
+    /// `settings:edit`, run disable safety guards, cascade
+    /// dependencies, and drive kernel module lifecycle, and the
+    /// stored registry loads verbatim at startup — this door does
+    /// none of that, so it must not toggle a feature either.
     /// The synthetic
     /// terminal id names this door for the validation
     /// question only; it stamps no delta (see below). The row itself
@@ -388,6 +394,28 @@ impl<'a> SettingsRepository<'a> {
                 format!(
                     "{key} is audit-owned security state — the settings mirror refuses to rewrite it"
                 ),
+            ));
+        }
+        // Feature-flag rows refuse on write too: `feature.<name>`
+        // rows are the persisted feature registry, loaded verbatim
+        // at startup with no dependency validation, and the
+        // dedicated feature doors are where toggles are gated
+        // (`settings:edit`), safety-checked on disable (orphaned
+        // KDS tickets, unreconciled shifts), dependency-cascaded
+        // on enable, and tied to kernel module lifecycle. No
+        // canonical predicate the mirror asks names the family,
+        // and this door has no permission check, so admitting it
+        // would let an untrusted-equivalent caller disable
+        // tax-engine/card-payment/inventory mid-shift or enable
+        // a feature without its dependencies. The prefix literal
+        // is carried here — the registry spells rows
+        // `format!("feature.{}")` with no exported prefix
+        // constant — folded like the revocation record; reads
+        // are unaffected, flags are not credentials.
+        if normalised_candidate(key).starts_with("feature.") {
+            return Err(SettingsError::validation(
+                "key",
+                format!("{key} is a feature-flag row — the settings mirror refuses to toggle it"),
             ));
         }
         // Peer-named hazard keys refuse on write too, asking

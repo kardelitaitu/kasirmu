@@ -6145,3 +6145,74 @@ fn load_dir_shares_one_load_budget_across_files() {
     let marker: mlua::Value = lua.lua.globals().get("marker").unwrap();
     assert!(matches!(marker, mlua::Value::Integer(1)));
 }
+
+/// Stock Lua's file loader (`luaL_loadfile`) skips an optional
+/// UTF-8 BOM and a leading `#!` line before compiling; the
+/// string loader (`luaL_loadbuffer`, what mlua calls) skips
+/// neither. These doors read script files into a `String` and
+/// load from the string, so a merchant script saved by an editor
+/// that writes a BOM (or carrying a shebang) refused with a
+/// syntax error at the first byte even though the same file
+/// loads under stock Lua -- the whole plugin disarmed by its
+/// editor's save format. Both string doors (the file and
+/// directory doors route through them) must skip exactly what
+/// the file loader skips: one BOM, then one leading `#` line,
+/// with line numbers preserved for later errors. A second BOM,
+/// a BOM after code, or a `#` line that is not first stays a
+/// syntax error, as under stock Lua.
+#[test]
+fn load_doors_skip_bom_and_shebang_like_the_lua_file_loader() {
+    // BOM only, shared-globals door.
+    let lua = runtime();
+    lua.load_str("\u{feff}marker = 1")
+        .expect("BOM-prefixed script must load");
+    let marker: mlua::Value = lua.lua.globals().get("marker").unwrap();
+    assert!(matches!(marker, mlua::Value::Integer(1)));
+
+    // BOM plus shebang, per-plugin env door (the production door).
+    let lua = runtime();
+    let env = plugin_env(&lua);
+    lua.load_str_in_env(
+        "\u{feff}#!/usr/bin/env lua\nfunction validate_order() return { 'no' } end",
+        &env,
+    )
+    .expect("BOM+shebang script must load in env");
+    assert_eq!(
+        lua.validate_order_in_env(&env, &[], 0, "USD").unwrap(),
+        vec!["no".to_string()]
+    );
+
+    // Shebang only, and a shebang with no trailing newline is an
+    // empty chunk, not a syntax error.
+    let lua = runtime();
+    lua.load_str("#!/usr/bin/env lua\nmarker = 2").unwrap();
+    lua.load_str("#!/usr/bin/env lua").unwrap();
+    let marker: mlua::Value = lua.lua.globals().get("marker").unwrap();
+    assert!(matches!(marker, mlua::Value::Integer(2)));
+
+    // Line numbers survive the skipped first line: the error is
+    // on the script's third line and must say so.
+    let lua = runtime();
+    let err = lua
+        .load_str("#!/usr/bin/env lua\nlocal x = 1\nerror('boom')")
+        .expect_err("script error must still surface");
+    assert!(
+        err.to_string().contains("plugin:3"),
+        "error must name line 3 after a shebang, got: {err}"
+    );
+
+    // Exactly one BOM and only a first `#` line are skipped.
+    let lua = runtime();
+    assert!(
+        lua.load_str("\u{feff}\u{feff}marker = 1").is_err(),
+        "a second BOM must stay a syntax error"
+    );
+    assert!(
+        lua.load_str("marker = 1\n\u{feff}marker = 2").is_err(),
+        "a BOM after code must stay a syntax error"
+    );
+    assert!(
+        lua.load_str("local x = 1\n#!/usr/bin/env lua").is_err(),
+        "a non-first # line must stay a syntax error"
+    );
+}

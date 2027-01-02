@@ -2907,3 +2907,128 @@ fn unfreeze_reactivates_expired_card_the_top_up_door_refuses_to_reactivate() {
         "terminal status still refuses unfreeze"
     );
 }
+
+#[test]
+fn duplicate_same_card_splits_in_one_settlement_debit_once_but_tender_twice() {
+    // Hazard pin, not a contract: two IDENTICAL gift-card splits for
+    // the same card inside ONE settlement pass every pure door, yet
+    // only the first debits. Core composes the doors as: amount,
+    // card, replay lookup, sale, due -- and settles every gift-card
+    // split BEFORE the tender loop writes any `payments` row, so
+    // the due door sees `already_tendered = 0` for both splits and
+    // the aggregate split-sum bound is satisfied (5_000 + 5_000
+    // covers a 10_000 sale exactly, no non-cash excess). The second
+    // split then meets the first split's stored ledger delta at
+    // the replay lookup: same (card, sale) key, exact same amount,
+    // so it is honoured as an idempotent retry and returns the
+    // first transaction WITHOUT a second debit -- but it is not a
+    // retry, it is a second tender leg of the same settlement, and
+    // the tender loop still writes its `payments` row. The sale
+    // closes fully tendered while stored value left the card only
+    // once: 5_000 of the bill is paid with money that never moved.
+    // A cashier (or any IPC caller able to shape splits) who
+    // duplicates a gift-card leg under-tenders by the split amount.
+    // The replay door cannot tell a same-settlement duplicate from
+    // a genuine retry -- that distinction lives in the settlement
+    // caller, so the durable fix belongs there: dedupe gift-card
+    // splits by resolved card before settling (or refuse a second
+    // split naming a card already settled in this transaction).
+    // When it lands, the second-split Ok assertions below flip
+    // deliberately.
+    let split = 5_000;
+    let sale = settlement_row(2 * split);
+    let mut card = gift_card(2 * split, "active", None);
+
+    // First split: every door passes, the debit lands, and the
+    // stored ledger delta is -split. The due door reports the
+    // full sale total due because no tender row exists yet.
+    models::validate_redeem_amount(split).expect("first split amount is positive");
+    models::validate_card_for_redemption(&card, split, Some("IDR"))
+        .expect("first split passes the card door");
+    assert!(
+        models::validate_sale_for_redemption(&sale, "sale-1", "IDR", None).is_ok(),
+        "first split passes the sale door"
+    );
+    assert_eq!(
+        models::validate_redemption_due(split, &sale, "sale-1", 0, 0, 0, 0).unwrap(),
+        2 * split,
+        "due door sees nothing tendered before the tender loop runs"
+    );
+    card.current_balance_minor -= split;
+    let stored_delta = -split;
+    let mut debited = split;
+    let mut tender_recorded = split;
+
+    // Second split, same card, same amount, same settlement: the
+    // amount and card doors pass again (the remaining balance
+    // covers the split exactly), and the replay door honours it
+    // against the first split's delta -- so core returns the
+    // original transaction and debits nothing, while the tender
+    // loop records the second leg in full.
+    models::validate_redeem_amount(split).expect("second split amount is positive");
+    models::validate_card_for_redemption(&card, split, Some("IDR"))
+        .expect("hazard: second identical split passes the card door");
+    models::validate_replay_amount(stored_delta, split, "sale-1", "IDR")
+        .expect("hazard: second identical split is honoured as a replay");
+    tender_recorded += split;
+
+    assert_eq!(tender_recorded, 2 * split, "sale closes fully tendered");
+    assert_eq!(debited, split, "but stored value left the card only once");
+    assert_eq!(
+        card.current_balance_minor, split,
+        "half the recorded gift tender is still on the card"
+    );
+    assert_eq!(
+        tender_recorded - debited,
+        split,
+        "the duplicate leg is phantom tender"
+    );
+
+    // Controls: the hole is specifically the identical duplicate.
+    // An unequal second leg on the same card refuses at the replay
+    // door, so it cannot slip through as a second tender either.
+    assert_eq!(
+        refusal_field(models::validate_replay_amount(
+            stored_delta,
+            split - 1_000,
+            "sale-1",
+            "IDR"
+        )),
+        "amount_minor",
+        "unequal second leg on the same card refuses"
+    );
+
+    // The exploit also needs the balance to cover the split twice
+    // over: one minor unit less at issue and the card door refuses
+    // the second leg on the remaining balance, before replay.
+    let mut poorer = gift_card(2 * split - 1, "active", None);
+    models::validate_card_for_redemption(&poorer, split, Some("IDR"))
+        .expect("first leg passes on the poorer card");
+    poorer.current_balance_minor -= split;
+    assert_eq!(
+        refusal_field(models::validate_card_for_redemption(
+            &poorer,
+            split,
+            Some("IDR")
+        )),
+        "current_balance_minor",
+        "second leg refuses when the balance cannot cover it twice"
+    );
+
+    // A second leg on a DIFFERENT card is a fresh debit, not a
+    // replay: no stored delta exists for that card, every door
+    // passes, and tender recorded equals value debited.
+    let other_card = gift_card(split, "active", None);
+    models::validate_card_for_redemption(&other_card, split, Some("IDR"))
+        .expect("different card passes the card door");
+    assert_eq!(
+        models::validate_redemption_due(split, &sale, "sale-1", 0, 0, 0, 0).unwrap(),
+        2 * split,
+        "due door still sees no tender rows during settlement"
+    );
+    debited += split;
+    assert_eq!(
+        debited, tender_recorded,
+        "two cards conserve: every recorded tender was debited"
+    );
+}

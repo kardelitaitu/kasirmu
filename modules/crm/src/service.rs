@@ -23,7 +23,16 @@ impl CrmService {
 
     /// Create and persist a new customer.
     pub fn create_customer(conn: &mut Connection, customer: &Customer) -> Result<(), CrmError> {
-        let tx = conn.transaction()?;
+        // IMMEDIATE: the repository's erased/duplicate check reads
+        // before the insert writes, and a deferred read-to-write
+        // upgrade fails busy-snapshot under a concurrent writer
+        // instead of serialising — a spurious transient database
+        // error for a create that conflicts with nothing, and a
+        // retry-burning transient classification where the
+        // serialised verdict is the permanent erased/duplicate
+        // refusal. The settings mirror funnel begins immediate for
+        // exactly this reason.
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         {
             let repo = CrmRepository::new(&tx);
             repo.create_customer_tx(&tx, customer)?;

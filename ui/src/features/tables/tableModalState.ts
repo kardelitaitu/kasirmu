@@ -24,6 +24,17 @@ type ReservationModalStateInput = Pick<TableReservationModalState, 'table' | 'gu
   notes?: string | undefined;
 };
 
+export function createReservationModalState(table: Table): TableReservationModalState {
+  return {
+    table,
+    guestName: '',
+    phone: '',
+    partySize: table.capacity || 4,
+    time: '',
+    notes: '',
+  };
+}
+
 export function normalizeReservationModalState(next: ReservationModalStateInput): TableReservationModalState {
   return {
     ...next,

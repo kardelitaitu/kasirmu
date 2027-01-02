@@ -118,3 +118,104 @@ fn create_customer_duplicate_refuses_and_connection_stays_usable() {
             .is_some()
     );
 }
+
+/// The service create reads before it writes (the erased/duplicate
+/// check), so its transaction must hold the write lock before that
+/// scan: a deferred transaction holds only a shared read lock while
+/// scanning, and the read-to-write upgrade then fails busy-snapshot
+/// under a concurrent writer instead of serialising — a spurious
+/// transient database error for a create that conflicts with nothing,
+/// and a retry-burning transient classification where the serialised
+/// verdict is the permanent erased/duplicate refusal. The settings
+/// mirror funnel begins immediate for exactly this reason; the twin
+/// door must not be looser. A rival connection probes
+/// `BEGIN IMMEDIATE` from the progress handler while the scan runs
+/// over enough rows to fire it many times; it can only take the
+/// reserved lock while the create transaction is still deferred.
+#[test]
+fn create_customer_holds_the_write_lock_before_its_existing_row_scan() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let dir = std::env::temp_dir().join(format!("kasirmu-crm-create-lock-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("crm.sqlite");
+    let _ = std::fs::remove_file(&path);
+
+    let mut conn = Connection::open(&path).unwrap();
+    // No primary key on id: the rebuilt-table shape the repository's
+    // own duplicate check already guards, and the shape whose
+    // existing-row scan actually walks the table.
+    conn.execute_batch(
+        "CREATE TABLE customers (
+            id TEXT,
+            name TEXT NOT NULL,
+            email TEXT,
+            phone TEXT,
+            loyalty_points INTEGER NOT NULL DEFAULT 0,
+            total_spent_minor INTEGER NOT NULL DEFAULT 0,
+            currency TEXT NOT NULL DEFAULT 'USD',
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT '',
+            erased_at TEXT
+        )",
+    )
+    .unwrap();
+    {
+        let tx = conn.unchecked_transaction().unwrap();
+        let mut stmt = tx
+            .prepare(
+                "INSERT INTO customers (id, name, currency, created_at, updated_at)
+                 VALUES (?1, 'Probe', 'IDR', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+            )
+            .unwrap();
+        for i in 0..1500 {
+            stmt.execute([format!("probe-{i}")]).unwrap();
+        }
+        drop(stmt);
+        tx.commit().unwrap();
+    }
+
+    let rival = Connection::open(&path).unwrap();
+    rival.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let rival_took_write_lock = Arc::new(AtomicBool::new(false));
+    let probes = Arc::new(AtomicUsize::new(0));
+    let flag = Arc::clone(&rival_took_write_lock);
+    let counter = Arc::clone(&probes);
+    conn.progress_handler(
+        100,
+        Some(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+            if rival.execute_batch("BEGIN IMMEDIATE").is_ok() {
+                flag.store(true, Ordering::Relaxed);
+                let _ = rival.execute_batch("ROLLBACK");
+            }
+            false
+        }),
+    )
+    .unwrap();
+
+    let mut customer = make_service_customer("svc-locked");
+    customer.loyalty_points = 42;
+    CrmService::create_customer(&mut conn, &customer).unwrap();
+    conn.progress_handler::<fn() -> bool>(0, None).unwrap();
+
+    assert!(
+        probes.load(Ordering::Relaxed) > 0,
+        "the probe must actually fire during the create, or this pin is vacuous"
+    );
+    assert!(
+        !rival_took_write_lock.load(Ordering::Relaxed),
+        "a rival writer took the reserved lock during the service create: \
+         the transaction is deferred while its existing-row scan reads, so \
+         the read-to-write upgrade can fail busy-snapshot instead of \
+         serialising like the settings mirror funnel"
+    );
+    let loaded = CrmService::get_customer(&conn, "svc-locked")
+        .unwrap()
+        .unwrap();
+    assert_eq!(loaded.loyalty_points, 42);
+    drop(conn);
+    let _ = std::fs::remove_dir_all(&dir);
+}

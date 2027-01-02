@@ -10,9 +10,9 @@ import {
 } from './sectionListOperations';
 import { availableMoveDestinations, mergeDestinations } from './tableTransferCandidates';
 import { tableStatusMutation } from './tableStatusMutation';
-import { aggregateTables } from './tableAggregation';
 import { activeTables } from './tablePoolSelection';
 import { findTableById } from './tableLookup';
+import { findTableBill, tableBillLabel } from './tableBillLookup';
 import {
   appendTable,
   removeTableById,
@@ -20,9 +20,8 @@ import {
   updateTableDimensions,
   updateTablePosition,
 } from './tableStateOperations';
-import { getReservationDetails } from './tableReservationDetails';
 import { parseHeldCartRecord } from './parseHeldCartRecord';
-import { getTableStatusLabel } from './resolveTableStatusLabel';
+import type { ReservationDetails } from './tableReservationDetails';
 import { getJoinedTableLabel } from './tableJoinedLabel';
 import { useSectionListState } from './useSectionListState';
 import { useSelectedReservationDetails } from './useSelectedReservationDetails';
@@ -35,6 +34,10 @@ import {
   sizeForTableShape,
 } from './tableGeometry';
 import { useTableFeatureSettings } from './useTableFeatureSettings';
+import { useTableBillLookup } from './useTableBillLookup';
+import { useTableStatusLabel } from './useTableStatusLabel';
+import { useTableSectionCounts } from './useTableSectionCounts';
+import { useTableRefresh } from './useTableRefresh';
 import type { TableModalState, TableReservationModalState } from './tableModalState';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useOptionalSettings } from '@/contexts/SettingsContext';
@@ -60,7 +63,7 @@ import {
   type Table,
 } from '@/api/tables';
 import { useTabLeases, type TabLease } from '@/features/sales/hooks/useTabLeases';
-import { matchesTableBill, bareTableNumber, heldCartLabel } from '@/features/sales/utils/tableLabel';
+import { bareTableNumber, heldCartLabel } from '@/features/sales/utils/tableLabel';
 import { buildPreCheckoutBillReceipt } from '@/features/sales/payment/completedSale';
 import { mergePriceConflict, MERGE_PRICE_CONFLICT_IDS, readHeldCartPriceSettings } from './heldCartMergePricing';
 import { cartChargeAmounts, discountedTotal } from '@/features/sales/cartTotals';
@@ -69,7 +72,6 @@ import './TableManagementScreen.css';
 export type { TableModalState, TableReservationModalState } from './tableModalState';
 
 export type { ReservationDetails } from './tableReservationDetails';
-import type { ReservationDetails } from './tableReservationDetails';
 
 /** Vector Grid icon for empty floor plan state */
 // skipcq: JS-0067 -- ES module scope, not the global scope
@@ -2509,7 +2511,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const printingBillRef = useRef(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [refreshKey, setRefreshKey] = useState(0);
+  const { refreshKey, retry } = useTableRefresh();
   // TBL-03: the table currently persisting a mutation; guards duplicate clicks.
   const [pendingId, setPendingId] = useState<string | null>(null);
   // Ref mirror of pendingId so the guard is immune to stale closures: two
@@ -2526,22 +2528,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const detailRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
 
-  // Match table with active open bill/tab
-  const getTableBill = useCallback(
-    (tableName: string): HeldCartRow | undefined => {
-      return openBills.find((b) => matchesTableBill(b, tableName));
-    },
-    [openBills],
-  );
-
-  // Match table with active reservation details
-  const getTableReservation = useCallback(
-    (tableName: string): ReservationDetails | null => {
-      const bill = getTableBill(tableName);
-      return getReservationDetails(bill);
-    },
-    [getTableBill],
-  );
+  const { getTableBill, getTableReservation } = useTableBillLookup(openBills);
 
   const selectedReservation = useSelectedReservationDetails(
     selected,
@@ -2557,10 +2544,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   );
 
   // TBL-07: localized label for a raw status value, with unknown fallback.
-  const statusLabel = useCallback(
-    (status: string) => getTableStatusLabel(l10n, status),
-    [l10n],
-  );
+  const statusLabel = useTableStatusLabel(l10n);
 
   // Section loading is owned by useSectionListState.
 
@@ -2589,8 +2573,6 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
   // Re-subscribing keeps tabs:changed bound to the current store and section.
   useTableRealtimeSync(loadTables, setTables, setTablePool, setSelected);
-
-  const retry = useCallback(() => setRefreshKey((k) => k + 1), []);
 
   // TBL-06: opening the dialog remembers the trigger so focus can be restored
   // on close. The shared useFocusTrap provides initial focus, Tab trapping,
@@ -2794,14 +2776,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const visibleTables = useMemo(() => visibleTablesOf(tables, section), [tables, section]);
   const showEmpty = !loading && !error && visibleTables.length === 0;
   const activeTableList = activeTables(tablePool, tables);
-  const { allTotal, allOccupied, sectionCounts } = useMemo(
-    () => aggregateTables(activeTableList),
-    [activeTableList],
-  );
-  const getSectionCounts = useCallback(
-    (secName: string) => sectionCounts.get(secName) ?? { total: 0, occupied: 0 },
-    [sectionCounts],
-  );
+  const { allTotal, allOccupied, getSectionCounts } = useTableSectionCounts(activeTableList);
 
   const handlePrintBillForTable = useCallback(async (t: Table) => {
     const activeBill = getTableBill(t.name);
@@ -3147,7 +3122,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       if (pendingRef.current) return;
       pendingRef.current = table.id;
       setPendingId(table.id);
-      const reservationBill = openBills.find((b) => matchesTableBill(b, table.name));
+      const reservationBill = findTableBill(openBills, table.name);
       try {
         if (reservationBill) {
           const resPromise = getHeldCartScoped(sessionToken, reservationBill.id);
@@ -3556,7 +3531,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       try {
         const customerName = `Walk-in [${partySize}p]`;
         await holdCartScoped(sessionToken, {
-          label: heldCartLabel(table.name, customerName) ?? `Table ${table.name}`,
+          label: tableBillLabel(table.name, customerName),
           cart_data: JSON.stringify({ lines: [], customerName, tableNumber: table.name, partySize }),
           item_count: 0,
           total_minor: 0,

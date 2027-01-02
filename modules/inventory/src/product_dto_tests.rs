@@ -1569,3 +1569,65 @@ fn map_dto_refuses_invisible_only_name_and_blank_or_control_category_name() {
     assert_eq!(dto.name, "Lat\u{200b}te");
     assert_eq!(dto.category.as_deref(), Some("Dri\u{200b}nks"));
 }
+
+/// Control-bearing display fields laundered through the DTO mapper:
+/// `brand`, `rack_location`, and `unit` are single-line display
+/// text (grid brand cell, rack code, unit of measure) forwarded to
+/// the wire verbatim, twin of the name/category-name guards above.
+/// No producer door mints a control character in them -- the UI
+/// inputs are single-line -- but a restored/imported row, a
+/// sync-pulled payload written verbatim, or a caller-constructed
+/// `ProductWithDetails` can carry an ESC or newline that forges
+/// grid rows and reaches display surfaces verbatim. Refuse by
+/// field name on both mapping paths without echoing the value.
+/// `notes` is free text where newlines are legitimate and stays
+/// forwarded verbatim; absent and ordinary values stay legitimate.
+#[test]
+fn map_dto_refuses_control_bearing_brand_rack_location_and_unit() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+
+    for (field, bad) in [
+        ("brand", "Acme\u{1b}p"),
+        ("brand", "Acme\nForged"),
+        ("rack_location", "A-01\u{1b}p"),
+        ("rack_location", "A-01\nForged"),
+        ("unit", "pcs\u{7}"),
+        ("unit", "kg\nForged"),
+    ] {
+        let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+        match field {
+            "brand" => pwd.product.brand = Some(bad.to_string()),
+            "rack_location" => pwd.product.rack_location = Some(bad.to_string()),
+            _ => pwd.product.unit = Some(bad.to_string()),
+        }
+        let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+            .expect_err("a control-bearing display field must refuse, not reach the wire");
+        assert!(
+            matches!(&err, CoreError::Validation { field: f, .. } if *f == field),
+            "{field}={bad:?}: refusal must name {field}, got: {err:?}"
+        );
+        let err = map_products_to_dtos(&store, vec![pwd])
+            .expect_err("the batch mapper must refuse a control-bearing display field too");
+        assert!(
+            matches!(&err, CoreError::Validation { field: f, .. } if *f == field),
+            "batch {field}={bad:?}: refusal must name {field}, got: {err:?}"
+        );
+    }
+
+    // Ordinary display text maps verbatim, and multiline notes --
+    // free text, not a single-line display field -- stay legitimate.
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.brand = Some("Café".to_string());
+    pwd.product.rack_location = Some("A-01-03".to_string());
+    pwd.product.unit = Some("kg".to_string());
+    pwd.product.notes = Some("line one\nline two".to_string());
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("ordinary display fields and multiline notes must still map");
+    assert_eq!(dto.brand.as_deref(), Some("Café"));
+    assert_eq!(dto.rack_location.as_deref(), Some("A-01-03"));
+    assert_eq!(dto.unit.as_deref(), Some("kg"));
+    assert_eq!(dto.notes.as_deref(), Some("line one\nline two"));
+}
