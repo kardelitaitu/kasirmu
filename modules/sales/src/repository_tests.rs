@@ -2354,6 +2354,124 @@ fn create_sale_tx_refuses_non_canonical_payment_method() {
     }
 }
 
+/// Status-aware tender coherence at the repository write doors: a
+/// deferred tender (`open_bill` / `pay_later` / `credit`) is a promise
+/// to pay and a gift-card tender is stored value, so a Completed sale
+/// stamped with either is only honest beside the kasbon receivable /
+/// card redemption the runtime settlement door writes in the sale
+/// transaction. This repository owns `sales`/`sale_lines` only -- it
+/// can neither write nor verify those companion rows -- and the
+/// service door above it (`process_checkout`) already refuses both
+/// tenders for exactly that reason. A hand-built Completed sale
+/// persisted here therefore recorded goods handed over against a
+/// debt nobody owed (absent from the kasbon screen, uncollectable)
+/// or a card that kept its full balance to spend again. The same
+/// stamps stay legitimate while the sale is not Completed (an open
+/// bill in progress, a cancelled one), and completing an Active
+/// deferred/gift-card sale through the status door is the same
+/// bypass one step later, so both doors refuse on
+/// `payment_method` before any row moves.
+#[test]
+fn repository_doors_refuse_completed_deferred_or_gift_card_tender() {
+    for method in ["open_bill", "pay_later", "credit", "gift_card"] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.status = SaleStatus::Completed;
+        sale.payment_method = Some(method.to_string());
+        let tx = conn.transaction().unwrap();
+        let err = SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .expect_err("a Completed deferred/gift-card sale must be refused");
+        tx.commit().unwrap();
+        assert!(
+            matches!(
+                &err,
+                SalesError::Validation {
+                    field: "payment_method",
+                    ..
+                }
+            ),
+            "{method}: expected Validation on `payment_method`, got {err:?}"
+        );
+        assert_eq!(count_rows(&conn, "sales"), 0, "{method}: header written");
+        assert_eq!(
+            count_rows(&conn, "sale_lines"),
+            0,
+            "{method}: lines written"
+        );
+    }
+
+    // Controls: the same stamps on a sale that has not completed,
+    // and collected/split/legacy tenders on a Completed sale.
+    for (status, method) in [
+        (SaleStatus::Pending, Some("pay_later")),
+        (SaleStatus::Active, Some("open_bill")),
+        (SaleStatus::Active, Some("gift_card")),
+        (SaleStatus::Voided, Some("credit")),
+        (SaleStatus::Completed, Some("cash")),
+        (SaleStatus::Completed, Some("split")),
+        (SaleStatus::Completed, None),
+    ] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.status = status;
+        sale.payment_method = method.map(str::to_string);
+        let tx = conn.transaction().unwrap();
+        SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .unwrap_or_else(|e| panic!("{status:?}/{method:?} must persist: {e:?}"));
+        tx.commit().unwrap();
+        assert_eq!(count_rows(&conn, "sales"), 1, "{status:?}/{method:?}");
+    }
+
+    // The status door is the same bypass one step later: an Active
+    // deferred/gift-card sale must not complete here, and the
+    // refusal leaves status and version intact. Voiding the open
+    // bill and completing a collected tender stay legal.
+    for method in ["pay_later", "gift_card"] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.status = SaleStatus::Active;
+        sale.payment_method = Some(method.to_string());
+        let tx = conn.transaction().unwrap();
+        SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .unwrap();
+        tx.commit().unwrap();
+
+        let repo = SalesRepository::new(&conn);
+        let err = repo
+            .update_sale_status(&sale.id, SaleStatus::Completed)
+            .expect_err("completing a deferred/gift-card sale must be refused");
+        assert!(
+            matches!(
+                &err,
+                SalesError::Validation {
+                    field: "payment_method",
+                    ..
+                }
+            ),
+            "{method}: expected Validation on `payment_method`, got {err:?}"
+        );
+        let fetched = repo.get_sale(&sale.id).unwrap().unwrap();
+        assert_eq!(fetched.status, SaleStatus::Active, "{method}");
+        assert_eq!(fetched.version, sale.version, "{method}: version moved");
+    }
+
+    let mut conn = fresh();
+    let mut sale = sample_sale();
+    sale.status = SaleStatus::Active;
+    sale.payment_method = Some("pay_later".to_string());
+    let tx = conn.transaction().unwrap();
+    SalesRepository::new(&tx)
+        .create_sale_tx(&tx, &sale)
+        .unwrap();
+    tx.commit().unwrap();
+    SalesRepository::new(&conn)
+        .update_sale_status(&sale.id, SaleStatus::Voided)
+        .expect("voiding an open bill stays legal");
+}
+
 /// Twin parity with kasirmu-core `update_sale_status_for_tenant`: the
 /// status write door itself enforces `SaleStatus::can_transition_to`.
 /// This repository only CAS-guarded the observed spelling, so a direct

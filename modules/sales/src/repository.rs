@@ -256,6 +256,43 @@ impl<'a> SalesRepository<'a> {
         Ok(lines)
     }
 
+    /// Refuse completing a sale on an uncollected tender.
+    ///
+    /// A deferred tender (`open_bill` / `pay_later` / `credit`) is a
+    /// promise to pay and `gift_card` is stored value: either is only
+    /// honest on a Completed sale beside the kasbon receivable / card
+    /// redemption the runtime settlement door writes in the sale
+    /// transaction. This repository owns `sales`/`sale_lines` only,
+    /// so it can neither write nor verify that companion row, and a
+    /// Completed sale stamped with either tender here records goods
+    /// handed over against a debt nobody owes or a card that kept
+    /// its full balance. Judged on the canonical stamp the write
+    /// doors already require, and only at Completed: the same
+    /// stamps on a Pending/Active open bill or a Voided sale name no
+    /// handed-over goods. Shared by the create and status doors so
+    /// completing an Active open bill is not the same bypass one
+    /// step later.
+    fn refuse_completed_uncollected_tender(
+        status: SaleStatus,
+        payment_method: Option<&str>,
+    ) -> Result<(), SalesError> {
+        if status == SaleStatus::Completed
+            && matches!(
+                payment_method,
+                Some("open_bill" | "pay_later" | "credit" | "gift_card")
+            )
+        {
+            return Err(SalesError::validation(
+                "payment_method",
+                "a completed sale cannot be stamped with a deferred or \
+                 gift-card tender this door cannot raise a receivable \
+                 for or debit; settle it through the runtime \
+                 settlement door",
+            ));
+        }
+        Ok(())
+    }
+
     /// Refuse a sale whose parts disagree with each other, before any row
     /// is written.
     ///
@@ -337,7 +374,17 @@ impl<'a> SalesRepository<'a> {
     /// sale under other tender and its cash never enters the
     /// drawer expectation. `None` stays the legacy no-method
     /// shape; canonical custom rails and the `split` marker
-    /// (whose legs live in `payments`) stay legitimate.
+    /// (whose legs live in `payments`) stay legitimate. A
+    /// Completed sale stamped with a deferred tender
+    /// (`open_bill` / `pay_later` / `credit`) or `gift_card` is
+    /// refused outright: those tenders are only honest beside
+    /// the kasbon receivable / card redemption the runtime
+    /// settlement door writes in the sale transaction, and this
+    /// repository owns `sales`/`sale_lines` only, so it can
+    /// neither write nor verify the companion row -- the same
+    /// refusal `process_checkout` makes one layer up. The same
+    /// stamps on a sale that has not completed (an open bill in
+    /// progress, a cancelled one) stay legitimate.
     fn validate_sale_coherence(sale: &Sale) -> Result<(), SalesError> {
         kasirmu_core::validate_sale_charges(sale).map_err(|e| match e {
             kasirmu_core::CoreError::Validation { field, message } => {
@@ -358,6 +405,7 @@ impl<'a> SalesRepository<'a> {
                 ),
             ));
         }
+        Self::refuse_completed_uncollected_tender(sale.status, sale.payment_method.as_deref())?;
         if sale.line_count != i64::try_from(sale.lines.len()).unwrap_or(-1) {
             return Err(SalesError::validation(
                 "line_count",
@@ -790,7 +838,9 @@ impl<'a> SalesRepository<'a> {
     /// Returns [`SalesError::NotFound`] when no row carries `id`,
     /// [`SalesError::Validation`] on `id` when duplicate rows do,
     /// [`SalesError::Validation`] when the stored status cannot be parsed or
-    /// the requested transition is outside the state-machine DAG (the
+    /// the requested transition is outside the state-machine DAG, or
+    /// completing the sale would stamp it with a deferred/gift-card
+    /// tender no companion receivable/redemption backs (the
     /// write path applying MSL-1's fail-closed standard, which a blind `UPDATE`
     /// used to skip straight past), [`SalesError::Conflict`] when the row moved
     /// between the read and the write, and [`SalesError::Db`] /
@@ -799,11 +849,11 @@ impl<'a> SalesRepository<'a> {
         // The observed status is both the CAS predicate and the fail-closed read:
         // a status the reader cannot parse is refused rather than silently
         // overwritten.
-        let observed = {
-            let mut rows: Vec<String> = self.ns.own().query(
-                "SELECT status FROM sales WHERE id = ?1 COLLATE BINARY LIMIT 2",
+        let (observed, stored_method) = {
+            let mut rows: Vec<(String, Option<String>)> = self.ns.own().query(
+                "SELECT status, payment_method FROM sales WHERE id = ?1 COLLATE BINARY LIMIT 2",
                 params![id],
-                |row| row.get::<_, String>(0),
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
             )?;
             if rows.len() > 1 {
                 return Err(SalesError::validation(
@@ -832,6 +882,7 @@ impl<'a> SalesRepository<'a> {
                 ),
             ));
         }
+        Self::refuse_completed_uncollected_tender(status, stored_method.as_deref())?;
 
         let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         // O-L22: same canonical spelling as the insert path (was a serde_json
