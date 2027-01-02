@@ -50,11 +50,8 @@ pub fn account_ledger(
     )?;
     let rows = statement.query_map(params![tenant_id, account_id, currency.trim()], |row| {
         let direction: String = row.get(5)?;
-        let direction = match direction.as_str() {
-            "debit" => EntryDirection::Debit,
-            "credit" => EntryDirection::Credit,
-            _ => return Err(rusqlite::Error::InvalidQuery),
-        };
+        let direction =
+            EntryDirection::from_stored(&direction).ok_or(rusqlite::Error::InvalidQuery)?;
         Ok(AccountLedgerRow {
             journal_id: row.get(0)?,
             posted_at: row.get(1)?,
@@ -137,11 +134,8 @@ pub fn account_statement(
         ],
         |row| {
             let direction: String = row.get(5)?;
-            let direction = match direction.as_str() {
-                "debit" => EntryDirection::Debit,
-                "credit" => EntryDirection::Credit,
-                _ => return Err(rusqlite::Error::InvalidQuery),
-            };
+            let direction =
+                EntryDirection::from_stored(&direction).ok_or(rusqlite::Error::InvalidQuery)?;
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,

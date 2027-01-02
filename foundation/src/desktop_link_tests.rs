@@ -348,7 +348,7 @@ fn callback_response_states_the_outcome_it_has() {
     assert!(!body.contains("script"), "{body}");
     let (status, body) = callback_response(None, BrowserHandoff::CloseWindow);
     assert_eq!(status, "404 Not Found");
-    assert!(body.is_empty());
+    assert_eq!(body, "");
 }
 
 #[test]

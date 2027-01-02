@@ -43,8 +43,8 @@ fn new_customer_defaults_to_zero_loyalty_and_spending() {
         "new customers start with 0 spending"
     );
     assert_eq!(c.currency, "USD", "default currency should be USD");
-    assert!(!c.id.is_empty());
-    assert!(!c.created_at.is_empty());
+    assert_ne!(c.id, "");
+    assert_ne!(c.created_at, "");
 }
 
 #[test]

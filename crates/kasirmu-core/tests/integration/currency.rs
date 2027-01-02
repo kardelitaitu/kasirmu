@@ -145,7 +145,7 @@ fn exchange_rates_same_pair_different_dates() {
 fn exchange_rates_list_empty_db() {
     let conn = setup();
     let rates = repo(&conn).list_exchange_rates().unwrap();
-    assert!(rates.is_empty());
+    assert_eq!(rates, [] as [modules_currency::ExchangeRateRow; 0]);
 }
 
 // ── Exchange rate FK constraints ─────────────────────────────────────
@@ -529,7 +529,7 @@ fn exchange_rate_all_fields_roundtrip() {
     assert_eq!(loaded.rate_millionths, 149_500_000);
     assert_eq!(loaded.source, "ecb");
     assert_eq!(loaded.effective_date, "2026-06-28");
-    assert!(!loaded.created_at.is_empty());
+    assert_ne!(loaded.created_at, "");
 }
 
 // ── Exchange rate display_rate formatting ────────────────────────────
@@ -571,10 +571,10 @@ fn display_rate_trailing_zeros_trimmed() {
 #[test]
 fn display_rate_integer_only() {
     let conn = setup();
-    seed_currency(&conn, "BTC", "1000", "Bitcoin", 8, "\u{20bf}");
+    seed_currency(&conn, "KWD", "414", "Kuwaiti Dinar", 3, "KD");
     seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
     let row = repo(&conn)
-        .create_exchange_rate("BTC", "USD", 50_000_000, "market", "2026-06-20")
+        .create_exchange_rate("KWD", "USD", 50_000_000, "market", "2026-06-20")
         .unwrap();
     assert_eq!(row.display_rate(), "50");
 }

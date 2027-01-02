@@ -49,6 +49,362 @@ const SMTP_CONFIG_KEY = 'smtp_config';
  */
 type SmtpSavePayload = Omit<SmtpConfigDto, 'password'> & { password?: string };
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function ReportScheduleCard({
+  schedule,
+  scheduleLoading,
+  scheduleSaving,
+  updateSchedField,
+  saveSchedule,
+}: {
+  schedule: ReportScheduleConfig;
+  scheduleLoading: boolean;
+  scheduleSaving: boolean;
+  updateSchedField: <K extends keyof ReportScheduleConfig>(key: K, value: ReportScheduleConfig[K]) => void;
+  saveSchedule: () => void;
+}) {
+  const { l10n } = useLocalization();
+  return (
+    <>
+  {/* ── Report Schedule Configuration ──────────────────────────────────── */}
+  <div style={{ height: '1.5rem' }} />
+  <Card
+    shadow="sm"
+    header={
+      <h2 className="settings-section-title">
+        <Localized id="settings-section-schedule">
+          <span>Report Schedule</span>
+        </Localized>
+      </h2>
+    }
+  >
+    {scheduleLoading ? (
+      <div className="settings-loading-inline" style={{ padding: '1rem', textAlign: 'center', color: '#9ca3af' }}>
+        <Localized id="settings-schedule-loading">
+          <span>Loading schedule…</span>
+        </Localized>
+      </div>
+    ) : (
+      <div className="settings-form">
+        <p className="settings-hint" style={{ marginBottom: '1rem' }}>
+          <Localized id="settings-schedule-description">
+            <span>Configure how often scheduled report emails are sent.</span>
+          </Localized>
+        </p>
+
+        {/* Enabled toggle */}
+        <div className="settings-field settings-field--horizontal">
+          <span className="settings-label" id="settings-schedule-enabled-label">
+            <Localized id="settings-schedule-enabled">
+              <span>Enable Scheduled Reports</span>
+            </Localized>
+          </span>
+          <span className="settings-field-input-wrap">
+            <label className="settings-toggle" htmlFor="settings-schedule-enabled">
+              <span className="sr-only">{requiredLocalized(l10n, 'toggle')}</span>
+              <span className="settings-toggle-switch">
+                <input
+                  id="settings-schedule-enabled"
+                  type="checkbox"
+                  role="switch"
+                  checked={schedule.enabled}
+                  aria-checked={schedule.enabled}
+                  aria-labelledby="settings-schedule-enabled-label"
+                  onChange={(e) => updateSchedField('enabled', e.target.checked)}
+                />
+                <span className="settings-toggle-slider" />
+              </span>
+            </label>
+          </span>
+        </div>
+
+        {/* Cadence / Frequency */}
+        <div className="settings-field settings-field--horizontal">
+          <label htmlFor="settings-schedule-cadence" className="settings-label">
+            {l10n.getString('settings-schedule-cadence')}
+          </label>
+          <span className="settings-field-input-wrap">
+            <select
+              id="settings-schedule-cadence"
+              className="settings-select"
+              value={schedule.cadence}
+              onChange={(e) => updateSchedField('cadence', e.target.value)}
+              aria-label={l10n.getString('settings-schedule-cadence')}
+              style={{ width: '100%', maxWidth: '320px' }}
+            >
+              <option value="daily">{requiredLocalized(l10n, 'settings-schedule-cadence-daily')}</option>
+              <option value="weekly">{requiredLocalized(l10n, 'settings-schedule-cadence-weekly')}</option>
+              <option value="monthly">{requiredLocalized(l10n, 'settings-schedule-cadence-monthly')}</option>
+            </select>
+          </span>
+        </div>
+
+        {/* Send time */}
+        <div className="settings-field settings-field--horizontal">
+          <label htmlFor="settings-schedule-time" className="settings-label">
+            {l10n.getString('settings-schedule-time')}
+          </label>
+          <span className="settings-field-input-wrap">
+            <input
+              id="settings-schedule-time"
+              className="settings-input"
+              type="time"
+              value={schedule.send_at_time}                    onChange={(e) => updateSchedField('send_at_time', e.target.value)}
+              aria-label={l10n.getString('settings-schedule-time')}
+              style={{ maxWidth: '160px' }}
+            />
+          </span>
+        </div>
+
+        {/* Timezone */}
+        <div className="settings-field settings-field--horizontal">
+          <label htmlFor="settings-schedule-tz" className="settings-label">
+            {l10n.getString('settings-schedule-timezone')}
+          </label>
+          <span className="settings-field-input-wrap">
+            <input
+              id="settings-schedule-tz"
+              className="settings-input"
+              type="text"
+              value={schedule.timezone}                    onChange={(e) => updateSchedField('timezone', e.target.value)}
+              placeholder={l10n.getString('settings-schedule-timezone-placeholder')}
+              aria-label={l10n.getString('settings-schedule-timezone')}
+              style={{ maxWidth: '220px' }}
+            />
+          </span>
+        </div>
+
+        {/* Lookback days */}
+        <div className="settings-field settings-field--horizontal">
+          <label htmlFor="settings-schedule-lookback" className="settings-label">
+            {l10n.getString('settings-schedule-lookback')}
+          </label>
+          <span className="settings-field-input-wrap">
+            <input
+              id="settings-schedule-lookback"
+              className="settings-input"
+              type="number"
+              min={1}
+              max={365}
+              value={schedule.lookback_days}
+              onChange={(e) => {
+                // Lookback days are whole numbers — ignore fractional input
+                // instead of silently truncating it via parseInt.
+                const v = Number(e.target.value);
+                if (e.target.value === '' || Number.isInteger(v)) {
+                  updateSchedField('lookback_days', e.target.value === '' ? 1 : v);
+                }
+              }}
+              aria-label={l10n.getString('settings-schedule-lookback')}
+              style={{ maxWidth: '120px' }}
+            />
+          </span>
+        </div>
+
+        {/* Report types */}
+        <div className="settings-field settings-field--horizontal" style={{ alignItems: 'flex-start' }}>
+          <span className="settings-label">
+            <Localized id="settings-schedule-report-types">
+              <span>Report Types</span>
+            </Localized>
+          </span>
+          <span className="settings-field-input-wrap">
+            <div className="settings-checkbox-group" style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+              {([
+                ['daily_revenue', 'settings-schedule-report-type-daily-revenue'],
+                ['weekly_revenue', 'settings-schedule-report-type-weekly-revenue'],
+                ['monthly_revenue', 'settings-schedule-report-type-monthly-revenue'],
+                ['top_products', 'settings-schedule-report-type-top-products'],
+                ['hourly_heatmap', 'settings-schedule-report-type-hourly-heatmap'],
+                ['category_breakdown', 'settings-schedule-report-type-category-breakdown'],
+                ['low_stock_alerts', 'settings-schedule-report-type-low-stock-alerts'],
+              ] as const).map(([key, i18nKey]) => {
+                const localized = requiredLocalized(l10n, i18nKey);
+                return (
+                  <label key={key} className="settings-checkbox-row" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={schedule.report_types.includes(key)}
+                      onChange={(e) => {
+                        const next = e.target.checked
+                          ? [...schedule.report_types, key]
+                          : schedule.report_types.filter((r) => r !== key);
+                        updateSchedField('report_types', next);
+                      }}
+                      aria-label={localized}
+                    />
+                    <span>{localized}</span>
+                  </label>
+                );
+              })}
+            </div>
+          </span>
+        </div>
+
+        {/* Recipients */}
+        <div className="settings-field settings-field--horizontal" style={{ alignItems: 'flex-start' }}>
+          <span className="settings-label">
+            {l10n.getString('settings-schedule-recipients')}
+          </span>
+          <span className="settings-field-input-wrap">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', width: '100%' }}>
+              {schedule.recipients.map((email, i) => (
+                <div key={i} style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                  <input
+                    className="settings-input"
+                    type="email"
+                    value={email}
+                    onChange={(e) => {
+                      const next = [...schedule.recipients];
+                      next[i] = e.target.value;
+                      updateSchedField('recipients', next);
+                    }}
+                    aria-label={l10n.getString('settings-schedule-recipient-aria', { number: String(i + 1) })}
+                    style={{ flex: 1 }}
+                  />
+                  <button
+                    type="button"
+                    className="settings-remove-btn"
+                    onClick={() => {
+                      const next = schedule.recipients.filter((_, j) => j !== i);
+                      updateSchedField('recipients', next);
+                    }}
+                    aria-label={l10n.getString('settings-schedule-recipient-remove-aria', { number: String(i + 1) })}
+                    style={{
+                      background: 'none',
+                      border: '1px solid #d1d5db',
+                      borderRadius: '6px',
+                      padding: '4px 8px',
+                      cursor: 'pointer',
+                      color: '#ef4444',
+                      fontSize: '0.875rem',
+                    }}
+                  >
+                    ✕
+                  </button>
+                </div>
+              ))}
+              <Button
+                variant="secondary"
+                onClick={() => updateSchedField('recipients', [...schedule.recipients, ''])}
+                aria-label={l10n.getString('settings-schedule-recipient-add-aria')}
+                style={{ alignSelf: 'flex-start' }}
+              >
+                <Localized id="settings-schedule-add-recipient">
+                  <span>+ Add Recipient</span>
+                </Localized>
+              </Button>
+            </div>
+          </span>
+        </div>
+
+        {/* Save schedule button */}
+        <div className="settings-field settings-field--horizontal" style={{ borderTop: '1px solid #e5e7eb', paddingTop: '1rem', marginTop: '0.5rem' }}>
+          <span />
+          <span className="settings-field-input-wrap">
+            <Button
+              variant="primary"
+              onClick={saveSchedule}
+              loading={scheduleSaving}
+              aria-label={l10n.getString('settings-schedule-save-btn')}
+            >
+              {scheduleSaving ? (
+                <span className="btn-spinner" aria-hidden="true" />
+              ) : (
+                <Localized id="settings-schedule-save-btn">
+                  <span>Save Schedule</span>
+                </Localized>
+              )}
+            </Button>
+          </span>
+        </div>
+      </div>
+    )}
+  </Card>
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SmtpPasswordField({
+  config,
+  hasStoredPassword,
+  passwordTouched,
+  setPasswordTouched,
+  showPassword,
+  setShowPassword,
+  updateField,
+}: {
+  config: SmtpConfigDto;
+  hasStoredPassword: boolean;
+  passwordTouched: boolean;
+  setPasswordTouched: (value: boolean) => void;
+  showPassword: boolean;
+  setShowPassword: (update: (value: boolean) => boolean) => void;
+  updateField: <K extends keyof SmtpConfigDto>(key: K, value: SmtpConfigDto[K]) => void;
+}) {
+  const { l10n } = useLocalization();
+  return (
+    <>
+    {/* SMTP Password */}
+    <div className="settings-field settings-field--horizontal">
+      <label htmlFor="settings-email-password" className="settings-label">
+        {l10n.getString('settings-email-password')}
+      </label>
+      <span className="settings-field-input-wrap">
+        <div className="settings-input-wrap">
+          {/* Masked, not empty: when a password is on file the field says so
+              with bullets and stays blank until the operator types, which is
+              the signal that the save must omit the key. Same shape as
+              SyncSection's hasApiKey placeholder (:224-229). */}
+          <Localized
+            id={hasStoredPassword && !passwordTouched ? 'settings-api-key-masked' : 'settings-email-password-placeholder'}
+            attrs={{ placeholder: true }}
+          >
+            <input
+              className="settings-input"
+              type={showPassword ? 'text' : 'password'}
+              id="settings-email-password"
+              // The placeholder is Localized's job: the `id` above plus
+              // `attrs={{ placeholder: true }}` already apply it, and reading the
+              // same id through getString() here made this file the message's
+              // ONLY attribute-less consumer — invisible whenever the masked
+              // branch wins, so a rename would leave bullets where a real
+              // prompt belonged. It also raced the localized value.
+              placeholder={hasStoredPassword && !passwordTouched ? '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022' : undefined}
+              value={config.password ?? ''}
+              onChange={(e) => { setPasswordTouched(true); updateField('password', e.target.value || null); }}
+              autoComplete="off"
+              data-gramm="false"
+            />
+          </Localized>
+          <button
+            type="button"
+            className="settings-input-toggle"
+            onClick={() => setShowPassword((v) => !v)}
+            aria-label={l10n.getString(showPassword ? 'settings-email-password-hide' : 'settings-email-password-show')}
+            tabIndex={-1}
+          >
+            {showPassword ? (
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="16" height="16" aria-hidden="true">
+                <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+                <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+                <line x1="1" y1="1" x2="23" y2="23" />
+              </svg>
+            ) : (
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="16" height="16" aria-hidden="true">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                <circle cx="12" cy="12" r="3" />
+              </svg>
+            )}
+          </button>
+        </div>
+      </span>
+    </div>
+    </>
+  );
+}
+
 export default function EmailReportSettings() {
   const { l10n } = useLocalization();
   const { addToast } = useToast();
@@ -416,61 +772,15 @@ export default function EmailReportSettings() {
           </span>
         </div>
 
-        {/* SMTP Password */}
-        <div className="settings-field settings-field--horizontal">
-          <label htmlFor="settings-email-password" className="settings-label">
-            {l10n.getString('settings-email-password')}
-          </label>
-          <span className="settings-field-input-wrap">
-            <div className="settings-input-wrap">
-              {/* Masked, not empty: when a password is on file the field says so
-                  with bullets and stays blank until the operator types, which is
-                  the signal that the save must omit the key. Same shape as
-                  SyncSection's hasApiKey placeholder (:224-229). */}
-              <Localized
-                id={hasStoredPassword && !passwordTouched ? 'settings-api-key-masked' : 'settings-email-password-placeholder'}
-                attrs={{ placeholder: true }}
-              >
-                <input
-                  className="settings-input"
-                  type={showPassword ? 'text' : 'password'}
-                  id="settings-email-password"
-                  // The placeholder is Localized's job: the `id` above plus
-                  // `attrs={{ placeholder: true }}` already apply it, and reading the
-                  // same id through getString() here made this file the message's
-                  // ONLY attribute-less consumer — invisible whenever the masked
-                  // branch wins, so a rename would leave bullets where a real
-                  // prompt belonged. It also raced the localized value.
-                  placeholder={hasStoredPassword && !passwordTouched ? '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022' : undefined}
-                  value={config.password ?? ''}
-                  onChange={(e) => { setPasswordTouched(true); updateField('password', e.target.value || null); }}
-                  autoComplete="off"
-                  data-gramm="false"
-                />
-              </Localized>
-              <button
-                type="button"
-                className="settings-input-toggle"
-                onClick={() => setShowPassword((v) => !v)}
-                aria-label={l10n.getString(showPassword ? 'settings-email-password-hide' : 'settings-email-password-show')}
-                tabIndex={-1}
-              >
-                {showPassword ? (
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="16" height="16" aria-hidden="true">
-                    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
-                    <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
-                    <line x1="1" y1="1" x2="23" y2="23" />
-                  </svg>
-                ) : (
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="16" height="16" aria-hidden="true">
-                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                    <circle cx="12" cy="12" r="3" />
-                  </svg>
-                )}
-              </button>
-            </div>
-          </span>
-        </div>
+        <SmtpPasswordField
+          config={config}
+          hasStoredPassword={hasStoredPassword}
+          passwordTouched={passwordTouched}
+          setPasswordTouched={setPasswordTouched}
+          showPassword={showPassword}
+          setShowPassword={setShowPassword}
+          updateField={updateField}
+        />
 
         {/* From address */}
         <div className="settings-field settings-field--horizontal">
@@ -566,261 +876,13 @@ export default function EmailReportSettings() {
       </div>
     </Card>
 
-    {/* ── Report Schedule Configuration ──────────────────────────────────── */}
-    <div style={{ height: '1.5rem' }} />
-    <Card
-      shadow="sm"
-      header={
-        <h2 className="settings-section-title">
-          <Localized id="settings-section-schedule">
-            <span>Report Schedule</span>
-          </Localized>
-        </h2>
-      }
-    >
-      {scheduleLoading ? (
-        <div className="settings-loading-inline" style={{ padding: '1rem', textAlign: 'center', color: '#9ca3af' }}>
-          <Localized id="settings-schedule-loading">
-            <span>Loading schedule…</span>
-          </Localized>
-        </div>
-      ) : (
-        <div className="settings-form">
-          <p className="settings-hint" style={{ marginBottom: '1rem' }}>
-            <Localized id="settings-schedule-description">
-              <span>Configure how often scheduled report emails are sent.</span>
-            </Localized>
-          </p>
-
-          {/* Enabled toggle */}
-          <div className="settings-field settings-field--horizontal">
-            <span className="settings-label" id="settings-schedule-enabled-label">
-              <Localized id="settings-schedule-enabled">
-                <span>Enable Scheduled Reports</span>
-              </Localized>
-            </span>
-            <span className="settings-field-input-wrap">
-              <label className="settings-toggle" htmlFor="settings-schedule-enabled">
-                <span className="sr-only">{requiredLocalized(l10n, 'toggle')}</span>
-                <span className="settings-toggle-switch">
-                  <input
-                    id="settings-schedule-enabled"
-                    type="checkbox"
-                    role="switch"
-                    checked={schedule.enabled}
-                    aria-checked={schedule.enabled}
-                    aria-labelledby="settings-schedule-enabled-label"
-                    onChange={(e) => updateSchedField('enabled', e.target.checked)}
-                  />
-                  <span className="settings-toggle-slider" />
-                </span>
-              </label>
-            </span>
-          </div>
-
-          {/* Cadence / Frequency */}
-          <div className="settings-field settings-field--horizontal">
-            <label htmlFor="settings-schedule-cadence" className="settings-label">
-              {l10n.getString('settings-schedule-cadence')}
-            </label>
-            <span className="settings-field-input-wrap">
-              <select
-                id="settings-schedule-cadence"
-                className="settings-select"
-                value={schedule.cadence}
-                onChange={(e) => updateSchedField('cadence', e.target.value)}
-                aria-label={l10n.getString('settings-schedule-cadence')}
-                style={{ width: '100%', maxWidth: '320px' }}
-              >
-                <option value="daily">{requiredLocalized(l10n, 'settings-schedule-cadence-daily')}</option>
-                <option value="weekly">{requiredLocalized(l10n, 'settings-schedule-cadence-weekly')}</option>
-                <option value="monthly">{requiredLocalized(l10n, 'settings-schedule-cadence-monthly')}</option>
-              </select>
-            </span>
-          </div>
-
-          {/* Send time */}
-          <div className="settings-field settings-field--horizontal">
-            <label htmlFor="settings-schedule-time" className="settings-label">
-              {l10n.getString('settings-schedule-time')}
-            </label>
-            <span className="settings-field-input-wrap">
-              <input
-                id="settings-schedule-time"
-                className="settings-input"
-                type="time"
-                value={schedule.send_at_time}                    onChange={(e) => updateSchedField('send_at_time', e.target.value)}
-                aria-label={l10n.getString('settings-schedule-time')}
-                style={{ maxWidth: '160px' }}
-              />
-            </span>
-          </div>
-
-          {/* Timezone */}
-          <div className="settings-field settings-field--horizontal">
-            <label htmlFor="settings-schedule-tz" className="settings-label">
-              {l10n.getString('settings-schedule-timezone')}
-            </label>
-            <span className="settings-field-input-wrap">
-              <input
-                id="settings-schedule-tz"
-                className="settings-input"
-                type="text"
-                value={schedule.timezone}                    onChange={(e) => updateSchedField('timezone', e.target.value)}
-                placeholder={l10n.getString('settings-schedule-timezone-placeholder')}
-                aria-label={l10n.getString('settings-schedule-timezone')}
-                style={{ maxWidth: '220px' }}
-              />
-            </span>
-          </div>
-
-          {/* Lookback days */}
-          <div className="settings-field settings-field--horizontal">
-            <label htmlFor="settings-schedule-lookback" className="settings-label">
-              {l10n.getString('settings-schedule-lookback')}
-            </label>
-            <span className="settings-field-input-wrap">
-              <input
-                id="settings-schedule-lookback"
-                className="settings-input"
-                type="number"
-                min={1}
-                max={365}
-                value={schedule.lookback_days}
-                onChange={(e) => {
-                  // Lookback days are whole numbers — ignore fractional input
-                  // instead of silently truncating it via parseInt.
-                  const v = Number(e.target.value);
-                  if (e.target.value === '' || Number.isInteger(v)) {
-                    updateSchedField('lookback_days', e.target.value === '' ? 1 : v);
-                  }
-                }}
-                aria-label={l10n.getString('settings-schedule-lookback')}
-                style={{ maxWidth: '120px' }}
-              />
-            </span>
-          </div>
-
-          {/* Report types */}
-          <div className="settings-field settings-field--horizontal" style={{ alignItems: 'flex-start' }}>
-            <span className="settings-label">
-              <Localized id="settings-schedule-report-types">
-                <span>Report Types</span>
-              </Localized>
-            </span>
-            <span className="settings-field-input-wrap">
-              <div className="settings-checkbox-group" style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                {([
-                  ['daily_revenue', 'settings-schedule-report-type-daily-revenue'],
-                  ['weekly_revenue', 'settings-schedule-report-type-weekly-revenue'],
-                  ['monthly_revenue', 'settings-schedule-report-type-monthly-revenue'],
-                  ['top_products', 'settings-schedule-report-type-top-products'],
-                  ['hourly_heatmap', 'settings-schedule-report-type-hourly-heatmap'],
-                  ['category_breakdown', 'settings-schedule-report-type-category-breakdown'],
-                  ['low_stock_alerts', 'settings-schedule-report-type-low-stock-alerts'],
-                ] as const).map(([key, i18nKey]) => {
-                  const localized = requiredLocalized(l10n, i18nKey);
-                  return (
-                    <label key={key} className="settings-checkbox-row" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}>
-                      <input
-                        type="checkbox"
-                        checked={schedule.report_types.includes(key)}
-                        onChange={(e) => {
-                          const next = e.target.checked
-                            ? [...schedule.report_types, key]
-                            : schedule.report_types.filter((r) => r !== key);
-                          updateSchedField('report_types', next);
-                        }}
-                        aria-label={localized}
-                      />
-                      <span>{localized}</span>
-                    </label>
-                  );
-                })}
-              </div>
-            </span>
-          </div>
-
-          {/* Recipients */}
-          <div className="settings-field settings-field--horizontal" style={{ alignItems: 'flex-start' }}>
-            <span className="settings-label">
-              {l10n.getString('settings-schedule-recipients')}
-            </span>
-            <span className="settings-field-input-wrap">
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', width: '100%' }}>
-                {schedule.recipients.map((email, i) => (
-                  <div key={i} style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                    <input
-                      className="settings-input"
-                      type="email"
-                      value={email}
-                      onChange={(e) => {
-                        const next = [...schedule.recipients];
-                        next[i] = e.target.value;
-                        updateSchedField('recipients', next);
-                      }}
-                      aria-label={l10n.getString('settings-schedule-recipient-aria', { number: String(i + 1) })}
-                      style={{ flex: 1 }}
-                    />
-                    <button
-                      type="button"
-                      className="settings-remove-btn"
-                      onClick={() => {
-                        const next = schedule.recipients.filter((_, j) => j !== i);
-                        updateSchedField('recipients', next);
-                      }}
-                      aria-label={l10n.getString('settings-schedule-recipient-remove-aria', { number: String(i + 1) })}
-                      style={{
-                        background: 'none',
-                        border: '1px solid #d1d5db',
-                        borderRadius: '6px',
-                        padding: '4px 8px',
-                        cursor: 'pointer',
-                        color: '#ef4444',
-                        fontSize: '0.875rem',
-                      }}
-                    >
-                      ✕
-                    </button>
-                  </div>
-                ))}
-                <Button
-                  variant="secondary"
-                  onClick={() => updateSchedField('recipients', [...schedule.recipients, ''])}
-                  aria-label={l10n.getString('settings-schedule-recipient-add-aria')}
-                  style={{ alignSelf: 'flex-start' }}
-                >
-                  <Localized id="settings-schedule-add-recipient">
-                    <span>+ Add Recipient</span>
-                  </Localized>
-                </Button>
-              </div>
-            </span>
-          </div>
-
-          {/* Save schedule button */}
-          <div className="settings-field settings-field--horizontal" style={{ borderTop: '1px solid #e5e7eb', paddingTop: '1rem', marginTop: '0.5rem' }}>
-            <span />
-            <span className="settings-field-input-wrap">
-              <Button
-                variant="primary"
-                onClick={saveSchedule}
-                loading={scheduleSaving}
-                aria-label={l10n.getString('settings-schedule-save-btn')}
-              >
-                {scheduleSaving ? (
-                  <span className="btn-spinner" aria-hidden="true" />
-                ) : (
-                  <Localized id="settings-schedule-save-btn">
-                    <span>Save Schedule</span>
-                  </Localized>
-                )}
-              </Button>
-            </span>
-          </div>
-        </div>
-      )}
-    </Card>
+    <ReportScheduleCard
+      schedule={schedule}
+      scheduleLoading={scheduleLoading}
+      scheduleSaving={scheduleSaving}
+      updateSchedField={updateSchedField}
+      saveSchedule={saveSchedule}
+    />
     </>
   );
 }

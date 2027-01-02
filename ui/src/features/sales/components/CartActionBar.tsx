@@ -66,32 +66,79 @@ export interface CartActionBarProps {
 }
 
 
-export function CartActionBar({
-  activeShift,
-  shiftUnavailable,
-  handlePay,
-  addToast,
-  setShowOpenBillInput,
-  setCartId,
-  deductionLocationIdRef,
-  setDeductionLocationName,
-  setDeductionOverridden,
-  resetCart,
-  tableNumber,
-  orderType = 'dine_in',
-  customerName,
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function canPrintBill(props: CartActionBarProps): boolean {
+  const { printBillEnabled, hasLines, orderType, tableNumber, activeOpenBillId, handlePrintBill } = props;
+  return Boolean(
+    printBillEnabled !== false && hasLines && ((orderType === 'dine_in' && Boolean(tableNumber?.trim())) || Boolean(activeOpenBillId)) && handlePrintBill,
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function canSendToKitchen(props: CartActionBarProps): boolean {
+  const { hasLines, tableNumber, activeOpenBillId, hasUndispatchedItems, handleSendToKitchen } = props;
+  return Boolean(
+    hasLines && (Boolean(tableNumber?.trim()) || Boolean(activeOpenBillId)) && hasUndispatchedItems && handleSendToKitchen,
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function canSplitBill(props: CartActionBarProps): boolean {
+  const { splitBillEnabled, hasLines, handleOpenSplitBill } = props;
+  return Boolean(splitBillEnabled !== false && hasLines && handleOpenSplitBill);
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function SaveTabButton({
   activeOpenBillId,
-  handleOpenBill,
-  saveTabEnabled,
-  hasLines,
-  printBillEnabled,
-  handlePrintBill,
-  splitBillEnabled,
-  handleOpenSplitBill,
-  hasUndispatchedItems,
-  sendingToKitchen,
-  handleSendToKitchen,
-}: CartActionBarProps) {
+  handleSaveTabClick,
+}: {
+  activeOpenBillId: string | null | undefined;
+  handleSaveTabClick: () => void;
+}) {
+  const { l10n } = useLocalization();
+  return (
+    <button
+      type="button"
+      className="pos-cart-open-bill-btn"
+      onClick={handleSaveTabClick}
+      aria-label={activeOpenBillId ? (requiredLocalized(l10n, 'pos-cart-update-tab-aria')) : l10n.getString('pos-cart-open-bill-aria')}
+      data-testid="pos-cart-save-tab-btn"
+    >
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="16" height="16" aria-hidden="true">
+        <rect x="3" y="6" width="18" height="12" rx="2" />
+        <line x1="3" y1="10" x2="21" y2="10" />
+      </svg>
+      {activeOpenBillId
+        ? (requiredLocalized(l10n, 'pos-cart-update-tab'))
+        : (requiredLocalized(l10n, 'pos-cart-save-tab'))}
+    </button>
+  );
+}
+
+export function CartActionBar(props: CartActionBarProps) {
+  const {
+    activeShift,
+    shiftUnavailable,
+    handlePay,
+    addToast,
+    setShowOpenBillInput,
+    setCartId,
+    deductionLocationIdRef,
+    setDeductionLocationName,
+    setDeductionOverridden,
+    resetCart,
+    tableNumber,
+    orderType = 'dine_in',
+    customerName,
+    activeOpenBillId,
+    handleOpenBill,
+    saveTabEnabled,
+    handlePrintBill,
+    handleOpenSplitBill,
+    sendingToKitchen,
+    handleSendToKitchen,
+  } = props;
   const { l10n } = useLocalization();
 
   // PosScreen refuses a sale only when there is no shift AND the shift service
@@ -125,11 +172,10 @@ export function CartActionBar({
     }
   }, [activeShift, addToast, l10n, tableNumber, customerName, activeOpenBillId, handleOpenBill, setShowOpenBillInput]);
 
-  const hasDiningActions = Boolean(
-    (printBillEnabled !== false && hasLines && ((orderType === 'dine_in' && Boolean(tableNumber?.trim())) || Boolean(activeOpenBillId)) && handlePrintBill) ||
-    (hasLines && (Boolean(tableNumber?.trim()) || Boolean(activeOpenBillId)) && hasUndispatchedItems && handleSendToKitchen) ||
-    (splitBillEnabled !== false && hasLines && handleOpenSplitBill)
-  );
+  const showPrintBill = canPrintBill({ ...props, orderType });
+  const showSendToKitchen = canSendToKitchen(props);
+  const showSplitBill = canSplitBill(props);
+  const hasDiningActions = showPrintBill || showSendToKitchen || showSplitBill;
 
   return (
     <div className={`pos-cart-actions-row${hasDiningActions ? ' pos-cart-actions-row--dining' : ''}`}>
@@ -173,21 +219,7 @@ export function CartActionBar({
           retail passes nothing and `restaurant.save_tab` unset must not remove an
           action the cashier has always had. Only a stored `"false"` hides it. */}
       {saveTabEnabled !== false && (
-      <button
-        type="button"
-        className="pos-cart-open-bill-btn"
-        onClick={handleSaveTabClick}
-        aria-label={activeOpenBillId ? (requiredLocalized(l10n, 'pos-cart-update-tab-aria')) : l10n.getString('pos-cart-open-bill-aria')}
-        data-testid="pos-cart-save-tab-btn"
-      >
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="16" height="16" aria-hidden="true">
-          <rect x="3" y="6" width="18" height="12" rx="2" />
-          <line x1="3" y1="10" x2="21" y2="10" />
-        </svg>
-        {activeOpenBillId
-          ? (requiredLocalized(l10n, 'pos-cart-update-tab'))
-          : (requiredLocalized(l10n, 'pos-cart-save-tab'))}
-      </button>
+        <SaveTabButton activeOpenBillId={activeOpenBillId} handleSaveTabClick={handleSaveTabClick} />
       )}
 
       {/* Print Bill / Check preview button */}
@@ -195,7 +227,7 @@ export function CartActionBar({
           An interim check is a table's check; a takeaway gets a receipt. Without
           this the button appeared for a takeaway whose Table field held a stray
           number, and printing it produced a check naming that table. */}
-      {printBillEnabled !== false && hasLines && ((orderType === 'dine_in' && Boolean(tableNumber?.trim())) || Boolean(activeOpenBillId)) && handlePrintBill && (
+      {showPrintBill && handlePrintBill && (
         <button
           type="button"
           className="pos-cart-print-bill-btn"
@@ -213,7 +245,7 @@ export function CartActionBar({
       )}
 
       {/* Send to Kitchen button */}
-      {hasLines && (Boolean(tableNumber?.trim()) || Boolean(activeOpenBillId)) && hasUndispatchedItems && handleSendToKitchen && (
+      {showSendToKitchen && handleSendToKitchen && (
         <button
           type="button"
           className="pos-cart-send-kitchen-btn"
@@ -234,7 +266,7 @@ export function CartActionBar({
       )}
 
       {/* Split Bill by Item button */}
-      {splitBillEnabled !== false && hasLines && handleOpenSplitBill && (
+      {showSplitBill && handleOpenSplitBill && (
         <button
           type="button"
           className="pos-cart-split-bill-btn"

@@ -22,6 +22,11 @@ import { useCallback, useReducer, useRef, type SetStateAction } from 'react';
  *    the other), and
  *  - `prune` drops a hovered id the moment its node/wire leaves the canvas,
  *    so a stale hover can never dim the whole diagram.
+ *
+ * Like the selection prune, `prune` names the DANGLING ids rather than the
+ * valid set: the dispatching effect's closure is a render snapshot whose
+ * passive flush can land after a newer hover, and a valid-set prune from
+ * that snapshot would clear a hover it never saw.
  */
 export type TopologyHoverState = {
   /** Hovered node id (focus-mode dimming), or null. */
@@ -34,7 +39,7 @@ export type TopologyHoverAction =
   | { type: 'hover-node'; id: string | null }
   | { type: 'hover-wire'; id: string | null }
   | { type: 'clear-hover' }
-  | { type: 'prune'; validNodeIds: Set<string>; validWireIds: Set<string> };
+  | { type: 'prune'; danglingNodeId: string | null; danglingWireId: string | null };
 
 export const initialTopologyHoverState: TopologyHoverState = {
   nodeId: null,
@@ -61,12 +66,12 @@ export function topologyHoverReducer(
     case 'clear-hover':
       return { nodeId: null, wireId: null };
     case 'prune': {
-      const nodeId = state.nodeId !== null && action.validNodeIds.has(state.nodeId)
-        ? state.nodeId
-        : null;
-      const wireId = state.wireId !== null && action.validWireIds.has(state.wireId)
-        ? state.wireId
-        : null;
+      const nodeId = state.nodeId !== null && state.nodeId === action.danglingNodeId
+        ? null
+        : state.nodeId;
+      const wireId = state.wireId !== null && state.wireId === action.danglingWireId
+        ? null
+        : state.wireId;
       if (nodeId === state.nodeId && wireId === state.wireId) return state;
       return { nodeId, wireId };
     }
@@ -97,9 +102,12 @@ export function useTopologyEditorHover() {
   const clearHover = useCallback(() => {
     dispatch({ type: 'clear-hover' });
   }, []);
-  const pruneHover = useCallback((validNodeIds: Set<string>, validWireIds: Set<string>) => {
-    dispatch({ type: 'prune', validNodeIds, validWireIds });
-  }, []);
+  const pruneHover = useCallback(
+    (danglingNodeId: string | null, danglingWireId: string | null) => {
+      dispatch({ type: 'prune', danglingNodeId, danglingWireId });
+    },
+    [],
+  );
 
   return {
     nodeId: state.nodeId,

@@ -42,8 +42,8 @@ succeeds, `"degraded"` otherwise:
 polling `/health` (see §5). The field that tells you which backend the server is on
 (`sqlite` during the cutover window, `postgres` after) is **`db`** — *not* `db_kind`,
 which this page named until 2026-10-11 and which no response carries. The struct
-field is `db` (`apps/cloud-server/src/main.rs:676`, the `uptime_seconds` sibling); the two are easy to conflate
-because the *local variable* that feeds it is called `db_kind` (`:835`), and the
+field is `db` (`apps/cloud-server/src/main.rs:699`, the `uptime_seconds` sibling); the two are easy to conflate
+because the *local variable* that feeds it is called `db_kind` (`:858`), and the
 variable name is not the wire name. `rls_posture` and `db_connected` ride in the
 same response and are the fields to read for isolation and reachability.
 
@@ -339,11 +339,7 @@ Tenant isolation ships in two halves; both must be true before multi-tenant
 data is exposed:
 
 1. **Schema side (already shipped):** the generated PG migration enables RLS
-   + a `tenant_isolation` policy on **32** tenant tables (the curated
-   `ARRAY[...]` in `crates/kasirmu-core/migrations/20260813_init.pg.sql`,
-   generated from `RLS_TABLES` in `scripts/db/generate-pg-migration.py`;
-   this line said 15 until 2026-10-11 and 29 until 2026-12-28), and the sync data
-   layer opens every transaction with `SET LOCAL oz.tenant_id`.
+   + a `tenant_isolation` policy on **32** tenant tables (the curated `ARRAY[...]` in `crates/kasirmu-core/migrations/20260813_init.pg.sql`, generated from `RLS_TABLES` in `scripts/db/generate-pg-migration.py`; this line said 15 until 2026-10-11 and 29 until 2026-12-28), and the sync data layer opens every transaction with `SET LOCAL oz.tenant_id`.
 2. **Cutover (must be run):** as the DB owner, run
    `psql "$DATABASE_URL" -f scripts/db/rls-cutover.sql` — it creates the
    restricted `oz_app` role, grants DML (including the non-RLS webhook
@@ -806,9 +802,11 @@ guard that keeps this table honest.
 > >     mismatch should not hold a production deploy hostage.
 > >
 > > **So the two jobs' absence from `needs` is settled, and the residual risk is named
-> > rather than hidden:** `main` is protected by the "only from merge" ruleset, whose 21 required
+> > rather than hidden:** `main` is protected by the "only from merge" ruleset, whose 20 required
 > > contexts include both `CI Docs Drift` and `Release Readiness` (verified
-> > 2026-12-25), so a red either blocks merge. Neither fails the deploy path.
+> > 2026-12-25; count 21 → 20 by owner ruling on 2026-12-28 — the
+> > cli-build matrix is advisory with no aggregator after repeated macOS
+> > runner-queue abandonments), so a red either blocks merge. Neither fails the deploy path.
 > > That is a protection question, not a missing edge — and the push path is already
 > > armed (`:6-7`), so this paragraph describes a live state, not a hypothetical.
 > >
@@ -1238,11 +1236,11 @@ the sync daemon (`platform/sync/src/daemon.rs:628`, `Settings::set_sync_api_key`
 (`apps/desktop-tauri/src/sync_bootstrap.rs:93`); `set_sync_terminal_secret` from the <!-- dead-ref: ok: verified 2026-10-19; cites Settings::set_sync_api_key at :93 exactly; set_sync_terminal_secret is the NEXT item of the sentence -->
 pairing path at `apps/desktop-tauri/src/sync_bootstrap.rs:574`; `set_pg_sync_password` from <!-- dead-ref: ok: verified 2026-12-31; cites the set_sync_terminal_secret call at :574; the anchor word on that line belongs to the previous clause -->
 `crates/kasirmu-bridge/src/sync.rs:266`. The terminal id and secret persist in one transaction: a failed write leaves the previous pairing untouched and stops bootstrap with the install still unconfigured (`CredentialResolution::LeaveUnconfigured`, `apps/desktop-tauri/src/sync_bootstrap.rs:347,580`) — it must not fall back to label minting, which would persist the URL, a label-minted key and `sync_enabled`, after which no later launch would ever re-pair; the next launch retries pairing instead. The same stop applies when registration was accepted but its credentials came back unusable — a 2xx carrying blank or whitespace/control-bearing credentials, or a body that does not parse (`registration_was_accepted_but_unusable`, `apps/desktop-tauri/src/sync_bootstrap.rs:329`): the registration already rotated the device secret server-side, so label-minting over it would mark the install configured and no later launch would re-pair. Label-mint fallback is reserved for a server that rejects registration, a transport failure, an unreadable device identity, and a terminal-row resolve error. A stored pairing the server itself refuses is repaired in place: when minting with reused stored credentials is refused with 401/403 (`mint_was_refused`, `apps/desktop-tauri/src/sync_bootstrap.rs:314`), bootstrap re-registers once under the same terminal identity, rotating the secret, and mints again; a transient mint failure (e.g. 500) never rotates a stored pairing, and a pairing registered earlier in the same bootstrap run is never re-registered, even when a later probe attempt reads it back as the stored pairing — a refusal of a secret issued seconds earlier is not a stale stored secret, so registration happens at most once per run, fresh or repair. A stored pairing is reused only when it names this device's own terminal row exactly; a pairing copied from another terminal, or stored under the device-id/hostname spelling, no longer counts as resolving — bootstrap logs the mismatch and re-pairs under the current row instead of minting claims for the wrong terminal. Reuse also requires a presentable secret: a stored secret bearing any whitespace or control character (padded or interior — only an all-blank secret reads as absent) is not reused either (`apps/desktop-tauri/src/sync_bootstrap.rs:452`); bootstrap re-pairs under the current row and persists the freshly registered secret instead of presenting a value the server refuses on every launch. When no row resolves and bootstrap mirrors the device into the global terminals table, the pairing names the row that actually covers the device after the mirror — re-resolved, so a row landed by a boot-race auto-register between resolve and mirror is adopted rather than pairing under the mirror's fresh id, which no row answers for and which the next launch would discard, rotating the secret on every boot (`mirror_terminal_row`, `apps/desktop-tauri/src/sync_bootstrap.rs:299-306`); if the mirrored row still does not resolve, bootstrap falls back to the legacy random pairing id (or label minting) instead of pairing under an unresolvable id. The legacy id itself is reused only when presentable: a stored legacy id bearing whitespace or a control character is replaced like an absent one — a fresh UUID is minted and persisted before registration (`legacy_pairing_id`, `apps/desktop-tauri/src/sync_bootstrap.rs:600-603`) — while an unreadable stored id is left untouched and bootstrap falls back to admin-key/open (label) minting rather than minting over it. A terminal-row resolve **error** is not "no row": bootstrap logs it, leaves any stored pairing untouched, and falls back to label minting rather than re-pairing over it. Likewise an accepted (2xx) registration that echoes back a different terminal id than the one requested, or that carries no device secret, is refused whole, never persisted, and never label-minted over (`CredentialResolution::LeaveUnconfigured`, `apps/desktop-tauri/src/sync_bootstrap.rs:557,565`) — the server already created/rotated a secret, so bootstrap leaves the install unconfigured and a later launch re-pairs (an absent echo still pairs under the requested id). Those three keys have a walkable ladder.
-`set_rate_sync_api_key` (`platform/core/src/settings/typed.rs:945`) and
-`set_lan_server_psk` (`platform/core/src/settings/typed.rs:1178`) have **no production
+`set_rate_sync_api_key` (`platform/core/src/settings/typed.rs:961`) and
+`set_lan_server_psk` (`platform/core/src/settings/typed.rs:1194`) have **no production
 caller at all** — the only hits are their own definitions, the never-invoked
 `set_rate_sync_api_key` facade wrapper at `crates/kasirmu-core/src/settings.rs:985`, tests and comments, and
-`crates/kasirmu-core/tests/integration/credential_storage_form.rs:272` already records one of them in
+`crates/kasirmu-core/tests/integration/credential_storage_form.rs:303` already records one of them in
 those terms. So the only production write of `rate_sync.api_key` and `lan_server.psk`
 is `platform/core/src/settings/typed.rs:948` <!-- dead-ref: ok: verified 2027-01-02; :948 IS the Self::set write inside set_rate_sync_api_key; the anchor literal rate_sync.api_key lives in keys.rs --> and
 `platform/core/src/settings/typed.rs:1189`, inside setters nobody invokes, while both
@@ -1259,7 +1257,7 @@ after anything in this section — it is the only evidence either way.
 
 `smtp_config` is in step 1's list and is **not** written by any of those setters, so
 here is the chain instead of a sentence of prose to trust:
-`setSettingScoped` (`ui/src/features/settings/EmailReportSettings.tsx:207`) → `run_set_setting` in `crates/kasirmu-bridge/src/settings/core.rs:156` (tablet `run_set_setting` at `apps/mobile-tauri/src/commands/settings.rs:102`) → `merged_smtp_password_json` (`crates/kasirmu-core/src/export.rs:327`, delegating to `merged_smtp_password_json` in `crates/kasirmu-export/src/email_report.rs:393`) → `encrypt_smtp_at_rest` called at `crates/kasirmu-export/src/email_report.rs:275`. Note what that chain does and does not seal: it replaces the `password` **field of a JSON blob**, and only when a password was supplied (the guard at `crates/kasirmu-export/src/email_report.rs:272`) — a value the keep-on-blank merge merely carried over is never re-encrypted, which is the second limit above stated exactly. The merge also drops a stored optional field whose JSON type is not a non-empty string (`carriable_value`, `crates/kasirmu-export/src/email_report.rs:323`): carrying an ill-typed value forward would persist a blob that no longer deserializes, while a valid secret in the same blob is still preserved. And name the shape honestly, because the family names invite the wrong reading: the credential-sealed-inside-its-own-settings-value pattern this section recommends is live through the **portable** family (`encrypt_smtp_at_rest`, `crates/kasirmu-crypto/src/lib.rs:1211`), while the machine-bound sibling it resembles, `encrypt_smtp_password` (`crates/kasirmu-crypto/src/lib.rs:1177`), has no caller left in the
+`setSettingScoped` (`ui/src/features/settings/EmailReportSettings.tsx:563`) → `run_set_setting` in `crates/kasirmu-bridge/src/settings/core.rs:156` (tablet `run_set_setting` at `apps/mobile-tauri/src/commands/settings.rs:102`) → `merged_smtp_password_json` (`crates/kasirmu-core/src/export.rs:327`, delegating to `merged_smtp_password_json` in `crates/kasirmu-export/src/email_report.rs:393`) → `encrypt_smtp_at_rest` called at `crates/kasirmu-export/src/email_report.rs:275`. Note what that chain does and does not seal: it replaces the `password` **field of a JSON blob**, and only when a password was supplied (the guard at `crates/kasirmu-export/src/email_report.rs:272`) — a value the keep-on-blank merge merely carried over is never re-encrypted, which is the second limit above stated exactly. The merge also drops a stored optional field whose JSON type is not a non-empty string (`carriable_value`, `crates/kasirmu-export/src/email_report.rs:323`): carrying an ill-typed value forward would persist a blob that no longer deserializes, while a valid secret in the same blob is still preserved. And name the shape honestly, because the family names invite the wrong reading: the credential-sealed-inside-its-own-settings-value pattern this section recommends is live through the **portable** family (`encrypt_smtp_at_rest`, `crates/kasirmu-crypto/src/lib.rs:1211`), while the machine-bound sibling it resembles, `encrypt_smtp_password` (`crates/kasirmu-crypto/src/lib.rs:1177`), has no caller left in the
 tree at all. A reader who looks for that function as the exemplar lane will not find
 one; what they can follow is the seam above, and that seam is a recommendation about
 an envelope shape, not a conversion any of the four surfaces above performs.
@@ -1458,9 +1456,9 @@ what actually shipped.
 ## 10. Desktop SQLite — pre-upgrade pre-flight (C11b)
 
 The desktop and tablet stores are one SQLite file each, and **every app start runs the
-migration runner before anything else** — `migrations::run` is called from `AppState::new`
-before a UI exists (desktop `apps/desktop-tauri/src/state.rs:710`, tablet
-`apps/mobile-tauri/src/state.rs:502`). "Upgrading" this product therefore means "opening the
+migration runner before anything else** — `migrations::run` runs inside the
+database-open helpers `AppState::new` calls (`open_prepared_db` on desktop, `open_store_db` on tablet), before a UI exists (desktop
+`apps/desktop-tauri/src/state.rs:710`, tablet `apps/mobile-tauri/src/state.rs:502`). "Upgrading" this product therefore means "opening the
 database with a newer build", and the runner is the only component that touches live data
 before the app can refuse anything.
 
@@ -1799,7 +1797,7 @@ A `Refused` reason names the failing check. Only a candidate that no longer vali
 
 ### 11.4 The verdict enum — never a bare bool
 
-`CandidateVerdict` (`crates/kasirmu-core/src/db/recovery.rs:124-134`) has exactly four values,
+`CandidateVerdict` (`platform/core/src/database/recovery.rs:137-146`, re-exported by `kasirmu_core::db::recovery`) has exactly four values,
 each carrying a human-readable `reason`. The wire names are spelled out rather than derived
 from `Debug`, so a refactor cannot silently change what the file and the IPC surface say
 (`crates/kasirmu-bridge/src/data/restore.rs:101-108`).
@@ -1812,13 +1810,13 @@ from `Debug`, so a refactor cannot silently change what the file and the IPC sur
 | `Corrupt` | Could not be opened, or failed `PRAGMA integrity_check`. | **no** | Refuses. |
 
 `OlderButAcceptable` is what keeps a **pre-migration snapshot restorable**
-(`crates/kasirmu-core/src/db/recovery.rs:31-34`) — which is the reason §10 and this section
+(`platform/core/src/database/recovery.rs:28-40`) — which is the reason §10 and this section
 compose: the file §10 protects is a legal restore candidate under §11.
 
 ### 11.5 The pre-restore snapshot and the lock
 
-- **`<db>.pre-restore.db`** — `PRE_RESTORE_SUFFIX`, `crates/kasirmu-core/src/db/recovery.rs:56`,
-  path derived at `:680-682`. Taken after the candidate is staged, **before** the swap, and
+- **`<db>.pre-restore.db`** — `PRE_RESTORE_SUFFIX`, `platform/core/src/database/recovery.rs:65`,
+  path derived by `pre_restore_snapshot_path` at `platform/core/src/database/recovery.rs:946-948`. Taken after the candidate is staged, **before** the swap, and
   only when a live database existed, so it is the rollback source *and* the copy that survives a **successful**
   restore — it holds the database that was replaced. It is one file, replaced in place on each
   restore, not a rotation.
@@ -1856,11 +1854,11 @@ cases, and they are not the same:
 - **Another process holds the database itself** (the app is still running, a `sqlite3` shell has
   it open, a backup tool is mid-copy). `restore_from` stages the candidate through its
   WAL, snapshots the live database, deletes the `-wal`/`-shm` sidecars and renames over it
-  (`restore_from` at `crates/kasirmu-core/src/db/recovery.rs:803-948`). Those are plain filesystem operations with
+  (`restore_from` at `platform/core/src/database/recovery.rs:1070-1225`; the `kasirmu_core::db::recovery` shim supplies this build's candidate policy). Those are plain filesystem operations with
   **no retry and no wait**: a failure before the rename removes the staged candidate and
   leaves the live database unswapped, while a rename/re-verify failure — an open handle, a
   read-only directory, a permissions problem — rolls the swap back from
-  `<db>.pre-restore.db` and returns an error (`:914-948`, rollback helper `:960-993`),
+  `<db>.pre-restore.db` and returns an error (the `swapped` match at `platform/core/src/database/recovery.rs:1191-1224`, rollback helper `rollback_restore` at `platform/core/src/database/recovery.rs:1238-1273`),
   which the boot path reports as `Outcome::Refused`. **The restore does not wait for the other
   process to finish and does not run later.** It fails, the live database is left as it was, and
   the request stays on disk for the next boot on the tablet; on desktop it is moved back to the pending path, or, if that path is occupied or the move fails, remains archived at the path the refusal names.
@@ -1868,7 +1866,7 @@ cases, and they are not the same:
 ### 11.7 When a restore is refused
 
 A refusal changes **not one byte** of the live database or its sidecars — the module's stated
-invariant (the `//!` module header at `crates/kasirmu-core/src/db/recovery.rs:20-21` <!-- dead-ref: ok: the invariant is prose in a module doc; no symbol lives there -->), pinned on both shells
+invariant (the `//!` module header at `platform/core/src/database/recovery.rs:22-23` <!-- dead-ref: ok: the invariant is prose in a module doc; no symbol lives there -->), pinned on both shells
 (`consumes_a_request_and_restores_the_candidate` at `apps/desktop-tauri/src/recovery_tests.rs:108-146`,
 `apps/mobile-tauri/src/recovery_tests.rs:89-134`).
 

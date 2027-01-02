@@ -232,13 +232,13 @@ fn save_overwrites_existing() {
 
     let p1 = TerminalProfile {
         printer_connection: "usb".into(),
-        ..Default::default()
+        ..TerminalProfile::default()
     };
     p1.save(&path).unwrap();
 
     let p2 = TerminalProfile {
         printer_connection: "network".into(),
-        ..Default::default()
+        ..TerminalProfile::default()
     };
     p2.save(&path).unwrap();
 
@@ -263,7 +263,7 @@ fn three_phase_commit_no_leftover_tmp_or_bak() {
     // save leaves no stale backup beside the live profile.
     let updated = TerminalProfile {
         printer_connection: "usb".into(),
-        ..Default::default()
+        ..TerminalProfile::default()
     };
     updated.save(&path).unwrap();
     assert!(!path.with_extension("tmp").exists());
@@ -322,14 +322,14 @@ fn multiple_terminals_have_separate_profiles() {
 
     let p_a = TerminalProfile {
         printer_connection: "usb".into(),
-        ..Default::default()
+        ..TerminalProfile::default()
     };
     p_a.save(&TerminalProfile::profile_path(dir.path(), "term-a"))
         .unwrap();
 
     let p_b = TerminalProfile {
         printer_connection: "network".into(),
-        ..Default::default()
+        ..TerminalProfile::default()
     };
     p_b.save(&TerminalProfile::profile_path(dir.path(), "term-b"))
         .unwrap();
@@ -548,7 +548,7 @@ fn pc4_sound_volume_above_100_is_not_clamped() {
 
     let profile = TerminalProfile {
         sound_volume: 1000,
-        ..Default::default()
+        ..TerminalProfile::default()
     };
     profile.save(&path).unwrap();
     assert_eq!(

@@ -53,13 +53,13 @@ fn transfer_with_lines_debug() {
         source_terminal_id: None,
         destination_terminal_id: None,
         status: "draft".into(),
-        notes: String::new(),
+        notes: String::default(),
         created_by: "admin".into(),
         sent_at: None,
         received_at: None,
         received_by: None,
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     };
     let twl = TransferWithLines {
         transfer,
@@ -158,8 +158,8 @@ fn shim_ok<T: std::fmt::Debug>(door: &str, result: Result<T, AppError>) -> T {
 
 fn shim_line(sku: &str, product_name: &str, qty: i64) -> StockTransferLine {
     StockTransferLine {
-        id: String::new(),
-        transfer_id: String::new(),
+        id: String::default(),
+        transfer_id: String::default(),
         sku: sku.into(),
         product_name: product_name.into(),
         qty,

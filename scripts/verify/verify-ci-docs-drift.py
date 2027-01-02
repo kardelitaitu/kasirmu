@@ -150,9 +150,21 @@ def drift_paths(root: Path) -> dict[str, Path]:
     }
 
 
-_PATH_NAMES = list(drift_paths(ROOT).keys())
-for _name, _path in drift_paths(ROOT).items():
-    globals()[_name] = _path
+# Explicit assignments, not a globals() injection loop: every path name is a
+# real module-level definition a reader (and a static checker) can see. The
+# rebinding contract is unchanged -- main() re-applies drift_paths(base)
+# through globals() when root= is passed, and every reader resolves these
+# names from module globals at call time.
+_PATHS = drift_paths(ROOT)
+DOCS = _PATHS["DOCS"]
+RELEASE_CHECKLIST = _PATHS["RELEASE_CHECKLIST"]
+WORKFLOWS_DIR = _PATHS["WORKFLOWS_DIR"]
+RETIREMENT_DIR = _PATHS["RETIREMENT_DIR"]
+GATES_MANIFEST = _PATHS["GATES_MANIFEST"]
+CHECK_SH = _PATHS["CHECK_SH"]
+PRE_COMMIT_HOOK = _PATHS["PRE_COMMIT_HOOK"]
+CHECK_UI = _PATHS["CHECK_UI"]
+_PATH_NAMES = list(_PATHS.keys())
 
 # Docs headings this checker parses. "Job Matrix" was literally
 # "Job Matrix (ci.yml)", which stopped being true once ci.yml was retired: the
@@ -1571,7 +1583,7 @@ def main(argv: list[str] | None = None, root: str | Path | None = None) -> int:
                 matrix_job_workflow[job] = wm.group(1)
     if not matrix_jobs:
         print(
-            "error: %s section contains no job rows" % MATRIX_SECTION,
+            f"error: {MATRIX_SECTION} section contains no job rows",
             file=sys.stderr,
         )
         return 2

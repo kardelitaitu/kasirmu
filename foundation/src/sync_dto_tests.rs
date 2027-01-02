@@ -15,8 +15,8 @@ fn pg_args() -> UpdatePgSyncSettingsArgs {
 #[test]
 fn sync_settings_dto_filters_empty_rows_and_reduces_key_to_presence() {
     let dto = sync_settings_dto(
-        Some(String::new()),
-        Some(String::new()),
+        Some(String::default()),
+        Some(String::default()),
         false,
         "https://main.example.com".into(),
         "main".into(),
@@ -98,7 +98,7 @@ fn plan_sync_settings_write_trims_url_and_preserves_absent_key() {
 fn pg_sync_settings_dto_filters_empty_rows() {
     let dto = pg_sync_settings_dto(
         true,
-        Some(String::new()),
+        Some(String::default()),
         Some("5432".into()),
         None,
         Some("sync_user".into()),
@@ -172,7 +172,7 @@ fn validate_pg_target_names_missing_fields() {
         (
             Some("db.example.com".into()),
             Some("kasirmu".into()),
-            Some(String::new()),
+            Some(String::default()),
         ),
     ] {
         let mut args = pg_args();
@@ -209,7 +209,7 @@ fn validate_pg_target_refuses_whitespace_and_bad_ports() {
     }
     for port in [
         None,
-        Some(String::new()),
+        Some(String::default()),
         Some("  ".into()),
         Some(" 5432 ".into()),
     ] {
@@ -269,7 +269,7 @@ fn resolve_sync_probe_url_prefers_candidate_then_saved_then_fallback() {
     assert_eq!(
         resolve_sync_probe_url(
             None,
-            Some(String::new()),
+            Some(String::default()),
             Some("https://fallback.example.com")
         )
         .as_deref(),
@@ -414,7 +414,10 @@ fn conflict_query_urls_and_decode() {
         severity: None,
     };
     assert_eq!(sync_conflict_query(&args), vec![("status", "open")]);
-    assert!(sync_conflict_query(&ListSyncConflictsArgs::default()).is_empty());
+    assert_eq!(
+        sync_conflict_query(&ListSyncConflictsArgs::default()),
+        [] as [(&str, &str); 0]
+    );
     assert_eq!(
         sync_conflicts_url("https://host"),
         "https://host/api/sync/conflicts"

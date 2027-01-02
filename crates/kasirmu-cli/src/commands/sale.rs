@@ -105,7 +105,7 @@ pub(crate) fn render_sale_list(sales: &[Sale], format: &str) -> Result<String> {
     if sales.is_empty() {
         return Ok("No sales found.".to_string());
     }
-    let mut out = String::new();
+    let mut out = String::default();
     out.push_str(&format!(
         "{:<40} {:>14} {:>6}  {:>10}  Date\n",
         "ID", "Total", "Items", "Status"
@@ -198,7 +198,7 @@ pub(crate) fn render_sale_get(sale: &Sale, format: &str) -> Result<String> {
     if format == "json" {
         return serde_json::to_string_pretty(sale).context("serializing sale to JSON");
     }
-    let mut out = String::new();
+    let mut out = String::default();
     let total_str = format_money_with_code(sale.total.minor_units, sale.currency);
     out.push_str(&format!("ID:           {}\n", sale.id));
     out.push_str(&format!(

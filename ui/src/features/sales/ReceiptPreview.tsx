@@ -28,6 +28,253 @@ export interface ReceiptPreviewProps {
   issuingTaxInvoice?: boolean | undefined;
 }
 
+
+type ReceiptL10n = ReturnType<typeof useLocalization>['l10n'];
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function formatLine(name: string, qty: number, price: MoneyDto, total: MoneyDto) {
+  const nameStr = name.length > 22 ? `${name.slice(0, 20)}…` : name;
+  const qtyStr = String(qty);
+  const priceStr = formatMoney(dtoToMoney(price));
+  const totalStr = formatMoney(dtoToMoney(total));
+  return `${nameStr.padEnd(22)} ${qtyStr.padStart(3)}  ${priceStr.padStart(6)} ${totalStr.padStart(6)}`;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function ReceiptBanners({ receipt }: { receipt: PrintSalesReceiptArgs }) {
+  return (
+    <>
+    {/* ── Tax Invoice Banner ── */}
+    {(receipt.isInvoice || receipt.documentKind === 'invoice') && (
+      <div className="receipt-preview-invoice-banner" style={{
+        textAlign: 'center',
+        fontWeight: 700,
+        fontSize: '1rem',
+        letterSpacing: '1px',
+        padding: '0.25rem 0',
+        borderBottom: '2px solid var(--border-color, #000)',
+        marginBottom: '0.5rem',
+        textTransform: 'uppercase',
+      }}>
+        {receipt.taxRegime === 'PB1' || receipt.taxIdLabel === 'NPWP' ? 'FAKTUR PAJAK / TAX INVOICE' : 'TAX INVOICE'}
+      </div>
+    )}
+
+    {/* ── Reprint stamp (ADR-74 D2) ── */}
+    {receipt.reprintStamp && (
+      <div style={{
+        textAlign: 'center',
+        fontWeight: 700,
+        fontSize: '1rem',
+        letterSpacing: '1px',
+        padding: '0.25rem 0',
+        borderBottom: '2px solid var(--border-color, #000)',
+        marginBottom: '0.5rem',
+        textTransform: 'uppercase',
+      }}>
+        {receipt.reprintStamp}
+      </div>
+    )}
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function ReceiptHeader({ receipt, l10n }: { receipt: PrintSalesReceiptArgs; l10n: ReceiptL10n }) {
+  return (
+    <>
+    {/* ── Store Header ── */}
+    <header className="receipt-preview-header">
+      <div className="receipt-preview-store-name">
+        {receipt.storeName || l10n.getString('receipt-preview-store-name', null, 'kasir.mu Store')}
+      </div>
+      {receipt.taxId && (
+        <div className="receipt-preview-tax-id">
+          {receipt.taxIdLabel || 'Tax ID'}: {receipt.taxId}
+        </div>
+      )}
+      <div className="receipt-preview-receipt-info">
+        <span className="receipt-preview-date">{receipt.date}</span>
+        <span className="receipt-preview-receipt-number">{receipt.receiptNumber}</span>
+      </div>
+      {receipt.tableNumber && (
+        <Localized id="receipt-preview-table-number" vars={{ table: receipt.tableNumber }}>
+          <div className="receipt-preview-table-info" style={{ marginTop: '0.25rem', fontWeight: 600, fontSize: '0.85rem' }} data-testid="receipt-preview-table">
+            {'Table: '}{receipt.tableNumber}
+          </div>
+        </Localized>
+      )}
+      {receipt.statutoryNumber && receipt.statutoryNumber !== receipt.receiptNumber && (
+        <Localized id="receipt-preview-invoice-number" vars={{ number: receipt.statutoryNumber }}>
+          <div className="receipt-preview-statutory-number" style={{ fontWeight: 600, fontSize: '0.85rem' }}>
+            {'Invoice No: '}{receipt.statutoryNumber}
+          </div>
+        </Localized>
+      )}
+      {(receipt.customerName || receipt.customerTaxId) && (
+        <div className="receipt-preview-customer-info" style={{ marginTop: '0.25rem', fontSize: '0.8rem', textAlign: 'left' }}>
+          {receipt.customerName && <div>Billed To: {receipt.customerName}</div>}
+          {receipt.customerTaxId && <div>Tax ID: {receipt.customerTaxId}</div>}
+        </div>
+      )}
+    </header>
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function ReceiptTotals({ receipt, l10n }: { receipt: PrintSalesReceiptArgs; l10n: ReceiptL10n }) {
+  return (
+    <>
+    {/* ── Totals ── */}
+    <div className="receipt-preview-totals">
+      <div className="receipt-preview-total-line">
+        <span className="receipt-preview-total-label">
+          {l10n.getString('receipt-preview-subtotal', null, 'SUBTOTAL:')}
+        </span>
+        <span className="receipt-preview-total-value">
+          {formatMoney(dtoToMoney(receipt.subtotal))}
+        </span>
+      </div>
+      {receipt.discount && (receipt.discount.minorUnits ?? receipt.discount.minor_units) > 0 && (
+        <div className="receipt-preview-total-line">
+          <span className="receipt-preview-total-label">
+            {l10n.getString('receipt-preview-discount', null, 'DISCOUNT:')}
+          </span>
+          <span className="receipt-preview-total-value">
+            {/* Negative on the page because that is how it acts on the total:
+                100 000 - 10 000 = 90 000 has to be readable without arithmetic. */}
+            {`-${formatMoney(dtoToMoney(receipt.discount))}`}
+          </span>
+        </div>
+      )}
+      {receipt.tax && (
+        <div className="receipt-preview-total-line">
+          <span className="receipt-preview-total-label">
+            {receipt.taxRegime
+              ? `${receipt.taxRegime}:`
+              : l10n.getString('receipt-preview-tax', null, 'TAX:')}
+          </span>
+          <span className="receipt-preview-total-value">
+            {formatMoney(dtoToMoney(receipt.tax))}
+          </span>
+        </div>
+      )}
+      {receipt.tip && (receipt.tip.minorUnits ?? receipt.tip.minor_units) > 0 && (
+        <div className="receipt-preview-total-line">
+          <span className="receipt-preview-total-label">
+            {l10n.getString('receipt-preview-tip', null, 'TIP:')}
+          </span>
+          <span className="receipt-preview-total-value">
+            {formatMoney(dtoToMoney(receipt.tip))}
+          </span>
+        </div>
+      )}
+      {receipt.serviceCharge && (receipt.serviceCharge.minorUnits ?? receipt.serviceCharge.minor_units) > 0 && (
+        <div className="receipt-preview-total-line">
+          <span className="receipt-preview-total-label">
+            {l10n.getString('receipt-preview-service-charge', null, 'SERVICE CHARGE:')}
+          </span>
+          <span className="receipt-preview-total-value">
+            {formatMoney(dtoToMoney(receipt.serviceCharge))}
+          </span>
+        </div>
+      )}
+      <div className="receipt-preview-separator" aria-hidden="true" />
+      <div className="receipt-preview-grand-total">
+        <span className="receipt-preview-grand-label">
+          {l10n.getString('receipt-preview-total', null, 'TOTAL:')}
+        </span>
+        <span className="receipt-preview-grand-value">
+          {formatMoney(dtoToMoney(receipt.total))}
+        </span>
+      </div>
+    </div>
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function ReceiptBarcodeQr({ receipt, l10n, showBarcode, qrUrl }: {
+  receipt: PrintSalesReceiptArgs;
+  l10n: ReceiptL10n;
+  showBarcode: boolean;
+  qrUrl: string | null;
+}) {
+  return (
+    <>
+    {/* ── Barcode ── */}
+    {showBarcode && (
+      <div className="receipt-preview-barcode">
+        <div className="receipt-preview-barcode-visual" aria-hidden="true">
+          {generateBarcodeBars(receipt.receiptNumber)}
+        </div>
+        <div className="receipt-preview-barcode-text">{receipt.receiptNumber}</div>
+      </div>
+    )}
+
+    {/* ── QR Code (placeholder) ── */}
+    {qrUrl && (
+      <div className="receipt-preview-qr">
+        <div className="receipt-preview-qr-label">
+          {l10n.getString('receipt-preview-qr-label', null, 'Scan to pay')}
+        </div>
+        <div className="receipt-preview-qr-visual" aria-label={qrUrl} title={qrUrl}>
+          <svg viewBox="0 0 33 33" className="receipt-preview-qr-svg" role="img" aria-label={l10n.getString('receipt-preview-qr-aria', null, 'Payment QR code')}>
+            {generateQrModules(33).map((row, y) =>
+              row.map((filled, x) =>
+                filled ? (
+                  <rect
+                    key={`${x}-${y}`}
+                    x={x}
+                    y={y}
+                    width={1}
+                    height={1}
+                    fill="var(--color-ink, #000000)"
+                  />
+                ) : null,
+              ),
+            )}
+          </svg>
+        </div>
+        <div className="receipt-preview-qr-url">{qrUrl}</div>
+      </div>
+    )}
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function ReceiptActions({ receipt, l10n, loading, onPrint, onSkip, onIssueTaxInvoice, issuingTaxInvoice }: {
+  receipt: PrintSalesReceiptArgs;
+  l10n: ReceiptL10n;
+  loading: boolean;
+  onPrint: () => void;
+  onSkip: () => void;
+  onIssueTaxInvoice: ReceiptPreviewProps['onIssueTaxInvoice'];
+  issuingTaxInvoice: boolean;
+}) {
+  return (
+    <>
+    {/* ── Action Buttons ── (a div: the section already owns the layout,
+        and a footer here would be a landmark at the dialog's edge) */}
+    <div className="receipt-preview-actions">
+      <Button variant="ghost" onClick={onSkip} disabled={loading || issuingTaxInvoice}>
+        {l10n.getString('receipt-preview-skip', null, 'Skip')}
+      </Button>
+      {onIssueTaxInvoice && !receipt.isInvoice && (
+        <Button variant="secondary" onClick={onIssueTaxInvoice} loading={issuingTaxInvoice} disabled={loading}>
+          {l10n.getString('receipt-preview-issue-invoice', null, 'Issue Tax Invoice')}
+        </Button>
+      )}
+      <Button variant="primary" onClick={onPrint} loading={loading} disabled={issuingTaxInvoice}>
+        {l10n.getString('receipt-preview-print', null, 'Print Receipt')}
+      </Button>
+    </div>
+    </>
+  );
+}
+
 /**
  * Styled receipt preview shown after a successful sale, before the physical
  * receipt is printed. Users can review the receipt, then choose Print or Skip.
@@ -44,14 +291,6 @@ export default function ReceiptPreview({
 }: ReceiptPreviewProps) {
   const { l10n } = useLocalization();
 
-  const formatLine = (name: string, qty: number, price: MoneyDto, total: MoneyDto) => {
-    const nameStr = name.length > 22 ? `${name.slice(0, 20)}…` : name;
-    const qtyStr = String(qty);
-    const priceStr = formatMoney(dtoToMoney(price));
-    const totalStr = formatMoney(dtoToMoney(total));
-    return `${nameStr.padEnd(22)} ${qtyStr.padStart(3)}  ${priceStr.padStart(6)} ${totalStr.padStart(6)}`;
-  };
-
   // Build the QR code URL if a template is provided
   const qrUrl = paymentLinkTemplate
     ? paymentLinkTemplate
@@ -62,73 +301,9 @@ export default function ReceiptPreview({
   return (
     <section className="receipt-preview" aria-label={l10n.getString('receipt-preview-aria', null, 'Receipt Preview')}>
       <article className="receipt-preview-paper">
-        {/* ── Tax Invoice Banner ── */}
-        {(receipt.isInvoice || receipt.documentKind === 'invoice') && (
-          <div className="receipt-preview-invoice-banner" style={{
-            textAlign: 'center',
-            fontWeight: 700,
-            fontSize: '1rem',
-            letterSpacing: '1px',
-            padding: '0.25rem 0',
-            borderBottom: '2px solid var(--border-color, #000)',
-            marginBottom: '0.5rem',
-            textTransform: 'uppercase',
-          }}>
-            {receipt.taxRegime === 'PB1' || receipt.taxIdLabel === 'NPWP' ? 'FAKTUR PAJAK / TAX INVOICE' : 'TAX INVOICE'}
-          </div>
-        )}
+        <ReceiptBanners receipt={receipt} />
 
-        {/* ── Reprint stamp (ADR-74 D2) ── */}
-        {receipt.reprintStamp && (
-          <div style={{
-            textAlign: 'center',
-            fontWeight: 700,
-            fontSize: '1rem',
-            letterSpacing: '1px',
-            padding: '0.25rem 0',
-            borderBottom: '2px solid var(--border-color, #000)',
-            marginBottom: '0.5rem',
-            textTransform: 'uppercase',
-          }}>
-            {receipt.reprintStamp}
-          </div>
-        )}
-
-        {/* ── Store Header ── */}
-        <header className="receipt-preview-header">
-          <div className="receipt-preview-store-name">
-            {receipt.storeName || l10n.getString('receipt-preview-store-name', null, 'kasir.mu Store')}
-          </div>
-          {receipt.taxId && (
-            <div className="receipt-preview-tax-id">
-              {receipt.taxIdLabel || 'Tax ID'}: {receipt.taxId}
-            </div>
-          )}
-          <div className="receipt-preview-receipt-info">
-            <span className="receipt-preview-date">{receipt.date}</span>
-            <span className="receipt-preview-receipt-number">{receipt.receiptNumber}</span>
-          </div>
-          {receipt.tableNumber && (
-            <Localized id="receipt-preview-table-number" vars={{ table: receipt.tableNumber }}>
-              <div className="receipt-preview-table-info" style={{ marginTop: '0.25rem', fontWeight: 600, fontSize: '0.85rem' }} data-testid="receipt-preview-table">
-                {'Table: '}{receipt.tableNumber}
-              </div>
-            </Localized>
-          )}
-          {receipt.statutoryNumber && receipt.statutoryNumber !== receipt.receiptNumber && (
-            <Localized id="receipt-preview-invoice-number" vars={{ number: receipt.statutoryNumber }}>
-              <div className="receipt-preview-statutory-number" style={{ fontWeight: 600, fontSize: '0.85rem' }}>
-                {'Invoice No: '}{receipt.statutoryNumber}
-              </div>
-            </Localized>
-          )}
-          {(receipt.customerName || receipt.customerTaxId) && (
-            <div className="receipt-preview-customer-info" style={{ marginTop: '0.25rem', fontSize: '0.8rem', textAlign: 'left' }}>
-              {receipt.customerName && <div>Billed To: {receipt.customerName}</div>}
-              {receipt.customerTaxId && <div>Tax ID: {receipt.customerTaxId}</div>}
-            </div>
-          )}
-        </header>
+        <ReceiptHeader receipt={receipt} l10n={l10n} />
 
         <div className="receipt-preview-separator" aria-hidden="true" />
 
@@ -167,70 +342,7 @@ export default function ReceiptPreview({
 
         <div className="receipt-preview-separator" aria-hidden="true" />
 
-        {/* ── Totals ── */}
-        <div className="receipt-preview-totals">
-          <div className="receipt-preview-total-line">
-            <span className="receipt-preview-total-label">
-              {l10n.getString('receipt-preview-subtotal', null, 'SUBTOTAL:')}
-            </span>
-            <span className="receipt-preview-total-value">
-              {formatMoney(dtoToMoney(receipt.subtotal))}
-            </span>
-          </div>
-          {receipt.discount && (receipt.discount.minorUnits ?? receipt.discount.minor_units) > 0 && (
-            <div className="receipt-preview-total-line">
-              <span className="receipt-preview-total-label">
-                {l10n.getString('receipt-preview-discount', null, 'DISCOUNT:')}
-              </span>
-              <span className="receipt-preview-total-value">
-                {/* Negative on the page because that is how it acts on the total:
-                    100 000 - 10 000 = 90 000 has to be readable without arithmetic. */}
-                {`-${formatMoney(dtoToMoney(receipt.discount))}`}
-              </span>
-            </div>
-          )}
-          {receipt.tax && (
-            <div className="receipt-preview-total-line">
-              <span className="receipt-preview-total-label">
-                {receipt.taxRegime
-                  ? `${receipt.taxRegime}:`
-                  : l10n.getString('receipt-preview-tax', null, 'TAX:')}
-              </span>
-              <span className="receipt-preview-total-value">
-                {formatMoney(dtoToMoney(receipt.tax))}
-              </span>
-            </div>
-          )}
-          {receipt.tip && (receipt.tip.minorUnits ?? receipt.tip.minor_units) > 0 && (
-            <div className="receipt-preview-total-line">
-              <span className="receipt-preview-total-label">
-                {l10n.getString('receipt-preview-tip', null, 'TIP:')}
-              </span>
-              <span className="receipt-preview-total-value">
-                {formatMoney(dtoToMoney(receipt.tip))}
-              </span>
-            </div>
-          )}
-          {receipt.serviceCharge && (receipt.serviceCharge.minorUnits ?? receipt.serviceCharge.minor_units) > 0 && (
-            <div className="receipt-preview-total-line">
-              <span className="receipt-preview-total-label">
-                {l10n.getString('receipt-preview-service-charge', null, 'SERVICE CHARGE:')}
-              </span>
-              <span className="receipt-preview-total-value">
-                {formatMoney(dtoToMoney(receipt.serviceCharge))}
-              </span>
-            </div>
-          )}
-          <div className="receipt-preview-separator" aria-hidden="true" />
-          <div className="receipt-preview-grand-total">
-            <span className="receipt-preview-grand-label">
-              {l10n.getString('receipt-preview-total', null, 'TOTAL:')}
-            </span>
-            <span className="receipt-preview-grand-value">
-              {formatMoney(dtoToMoney(receipt.total))}
-            </span>
-          </div>
-        </div>
+        <ReceiptTotals receipt={receipt} l10n={l10n} />
 
         {/* ── Payments ── */}
         <div className="receipt-preview-payments">
@@ -261,43 +373,7 @@ export default function ReceiptPreview({
           )}
         </div>
 
-        {/* ── Barcode ── */}
-        {showBarcode && (
-          <div className="receipt-preview-barcode">
-            <div className="receipt-preview-barcode-visual" aria-hidden="true">
-              {generateBarcodeBars(receipt.receiptNumber)}
-            </div>
-            <div className="receipt-preview-barcode-text">{receipt.receiptNumber}</div>
-          </div>
-        )}
-
-        {/* ── QR Code (placeholder) ── */}
-        {qrUrl && (
-          <div className="receipt-preview-qr">
-            <div className="receipt-preview-qr-label">
-              {l10n.getString('receipt-preview-qr-label', null, 'Scan to pay')}
-            </div>
-            <div className="receipt-preview-qr-visual" aria-label={qrUrl} title={qrUrl}>
-              <svg viewBox="0 0 33 33" className="receipt-preview-qr-svg" role="img" aria-label={l10n.getString('receipt-preview-qr-aria', null, 'Payment QR code')}>
-                {generateQrModules(33).map((row, y) =>
-                  row.map((filled, x) =>
-                    filled ? (
-                      <rect
-                        key={`${x}-${y}`}
-                        x={x}
-                        y={y}
-                        width={1}
-                        height={1}
-                        fill="var(--color-ink, #000000)"
-                      />
-                    ) : null,
-                  ),
-                )}
-              </svg>
-            </div>
-            <div className="receipt-preview-qr-url">{qrUrl}</div>
-          </div>
-        )}
+        <ReceiptBarcodeQr receipt={receipt} l10n={l10n} showBarcode={showBarcode} qrUrl={qrUrl} />
 
         {/* ── Footer ── */}
         <footer className="receipt-preview-footer">
@@ -305,21 +381,15 @@ export default function ReceiptPreview({
         </footer>
       </article>
 
-      {/* ── Action Buttons ── (a div: the section already owns the layout,
-          and a footer here would be a landmark at the dialog's edge) */}
-      <div className="receipt-preview-actions">
-        <Button variant="ghost" onClick={onSkip} disabled={loading || issuingTaxInvoice}>
-          {l10n.getString('receipt-preview-skip', null, 'Skip')}
-        </Button>
-        {onIssueTaxInvoice && !receipt.isInvoice && (
-          <Button variant="secondary" onClick={onIssueTaxInvoice} loading={issuingTaxInvoice} disabled={loading}>
-            {l10n.getString('receipt-preview-issue-invoice', null, 'Issue Tax Invoice')}
-          </Button>
-        )}
-        <Button variant="primary" onClick={onPrint} loading={loading} disabled={issuingTaxInvoice}>
-          {l10n.getString('receipt-preview-print', null, 'Print Receipt')}
-        </Button>
-      </div>
+      <ReceiptActions
+        receipt={receipt}
+        l10n={l10n}
+        loading={loading}
+        onPrint={onPrint}
+        onSkip={onSkip}
+        onIssueTaxInvoice={onIssueTaxInvoice}
+        issuingTaxInvoice={issuingTaxInvoice}
+      />
     </section>
   );
 }

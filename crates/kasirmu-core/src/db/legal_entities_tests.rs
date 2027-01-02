@@ -12,11 +12,11 @@ fn create_rejects_empty_tenant_or_name() {
     let store = store(&store_db);
     let entity = LegalEntity {
         id: "entity-invalid".into(),
-        tenant_id: String::new(),
+        tenant_id: String::default(),
         name: "Entity".into(),
         legal_name: "Entity".into(),
-        registration_number: String::new(),
-        tax_id: String::new(),
+        registration_number: String::default(),
+        tax_id: String::default(),
         status: "active".into(),
         created_at: "2026-09-06T10:00:00Z".into(),
         updated_at: "2026-09-06T10:00:00Z".into(),
@@ -38,8 +38,8 @@ fn an_entity(id: &str) -> LegalEntity {
         tenant_id: "default".into(),
         name: "Entity".into(),
         legal_name: "Entity".into(),
-        registration_number: String::new(),
-        tax_id: String::new(),
+        registration_number: String::default(),
+        tax_id: String::default(),
         status: "active".into(),
         created_at: "2026-09-06T10:00:00Z".into(),
         updated_at: "2026-09-06T10:00:00Z".into(),
@@ -83,8 +83,8 @@ fn update_rejects_blank_or_padded_id() {
     let update = UpdateLegalEntity {
         name: "Renamed".into(),
         legal_name: "Renamed LLC".into(),
-        registration_number: String::new(),
-        tax_id: String::new(),
+        registration_number: String::default(),
+        tax_id: String::default(),
         status: "active".into(),
     };
     for bad in ["", "  ", " entity-1", "entity-1 "] {

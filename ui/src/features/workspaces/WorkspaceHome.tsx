@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useEffect, useState, useContext } from 'react';
+import { useCallback, useMemo, useRef, useEffect, useState, useContext, type ComponentProps } from 'react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { useFullscreen } from '@/hooks/useFullscreen';
@@ -347,6 +347,504 @@ function LayerFloatingButtons({
 // ── Component ─────────────────────────────────────────────────────
 
 /** Workspace home screen — two areas: active workspaces (top) + role-gated tools (bottom). */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function handleWorkspaceDigitKey(
+  e: KeyboardEvent,
+  sortedWorkspaces: ReturnType<typeof useWorkspace>['availableWorkspaces'],
+  canAccess: (key: string) => boolean,
+  activateWorkspace: (key: string) => boolean,
+): boolean {
+  if (e.key >= '1' && e.key <= '9' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    const activeTag = document.activeElement?.tagName;
+    if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return true;
+    const idx = parseInt(e.key, 10) - 1;
+    const key = sortedWorkspaces[idx]?.type_key;
+    if (key && canAccess(key)) {
+      e.preventDefault();
+      activateWorkspace(key);
+    }
+    return true;
+  }
+  return false;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function workspaceGridKeyTarget(
+  key: string,
+  currentIndex: number,
+  cols: number,
+  cardCount: number,
+): { handled: boolean; target: number | null } {
+  switch (key) {
+    case 'ArrowRight': return { handled: true, target: currentIndex < cardCount - 1 ? currentIndex + 1 : null };
+    case 'ArrowLeft': return { handled: true, target: currentIndex > 0 ? currentIndex - 1 : null };
+    case 'ArrowDown': return { handled: true, target: currentIndex + cols < cardCount ? currentIndex + cols : null };
+    case 'ArrowUp': return { handled: true, target: currentIndex - cols >= 0 ? currentIndex - cols : null };
+    case 'Home': return { handled: true, target: 0 };
+    case 'End': return { handled: true, target: cardCount - 1 };
+    default: return { handled: false, target: null };
+  }
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function installWorkspaceGridKeyboard(
+  grid: HTMLDivElement | null,
+  sortedWorkspaces: ReturnType<typeof useWorkspace>['availableWorkspaces'],
+  canAccess: (key: string) => boolean,
+  activateWorkspace: (key: string) => boolean,
+): (() => void) | undefined {
+  if (!grid) return;
+
+  const cards = grid.querySelectorAll<HTMLButtonElement>('.workspace-card:not(.workspace-card--disabled)');
+  if (cards.length === 0) return;
+
+  function focusCard(index: number) {
+    const target = cards[index];
+    if (target && !target.disabled) {
+      target.focus();
+    }
+  }
+
+  function getColumns(): number {
+    const all = grid!.querySelectorAll<HTMLElement>('.workspace-card');
+    if (all.length === 0) return 1;
+    const firstTop = all[0]!.offsetTop;
+    let cols = 0;
+    for (const el of all) {
+      if (el.offsetTop !== firstTop) break;
+      cols += 1;
+    }
+    return Math.max(cols, 1);
+  }
+
+  const handleKeyDown = (e: KeyboardEvent) => {
+    if (handleWorkspaceDigitKey(e, sortedWorkspaces, canAccess, activateWorkspace)) return;
+
+    const active = document.activeElement;
+    if (!active || !grid.contains(active)) return;
+
+    let currentIndex = -1;
+    for (let i = 0; i < cards.length; i++) {
+      if (cards[i] === active) { currentIndex = i; break; }
+    }
+    if (currentIndex < 0) return;
+
+    const cols = getColumns();
+    const { handled, target } = workspaceGridKeyTarget(e.key, currentIndex, cols, cards.length);
+    if (handled) {
+      e.preventDefault();
+      if (target !== null) focusCard(target);
+    }
+  };
+
+  document.addEventListener('keydown', handleKeyDown);
+  return () => document.removeEventListener('keydown', handleKeyDown);
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function WorkspaceLicenceNotice({
+  subscriptionState,
+  locale,
+}: {
+  subscriptionState: ReturnType<typeof useSubscription>['state'];
+  locale: string;
+}) {
+  const { l10n } = useLocalization();
+  return (
+    <>
+        {/* ── Non-blocking licence notice ─────────────────────────────
+            The boot gate admits a provisioned install even when its licence
+            is not usable (TabletAppShell.tsx:200 — `setupCompleted ||
+            installExisting`, pinned as the compatibility contract in
+            appShellBootGate.test.tsx rule 2). The design's answer to that
+            state is NOT a block: `appShellBootGate.test.tsx` rule 4 requires
+            it to be "surfaced by the non-blocking badge". The desktop does
+            so (AppShell.tsx:911-930); this screen locked all 17 tool cards
+            below without explaining why, so an operator saw the consequence
+            and never the cause.
+
+            Read from `subscriptionState` rather than the licence DTO on
+            purpose: the capabilities read is profile-independent (always
+            fails closed), so this notice appears on both debug and release
+            builds — where `get_license_status` would report `active` in
+            debug and hide the very state the operator is looking at.
+
+            The condition is the COMPLEMENT of `toolLock`'s `validityOpen`
+            (above), not a check for `unavailable` alone. Five lifecycle
+            states fail that gate — `unavailable`, `expired`, `canceled`,
+            `paused` and `revoked` — and only `revoked` is handled upstream
+            (TabletAppShell.tsx:362 renders RevokedScreen). An expired or
+            canceled subscription reaches this screen and locks all 17
+            cards, so keying on `unavailable` would leave the notice silent
+            in exactly the cases it exists for. Spelled against the same
+            three open states so an edit to one is noticed in the other. */}
+        {subscriptionState !== 'active' &&
+          subscriptionState !== 'grace' &&
+          subscriptionState !== 'loading' &&
+          subscriptionState !== 'revoked' && (
+          <div className="workspace-licence-notice" role="status" data-testid="workspace-licence-notice">
+            <Localized id="workspace-home-licence-unavailable">
+              <span>
+                This terminal has no active licence. Tools below stay locked until it is activated.
+              </span>
+            </Localized>
+            {/* The notice states a cause but used to stop there, so the only
+                way forward was to guess that activation happens on the web. It
+                is a button rather than a link: this screen runs inside the
+                WebView, where an <a href> would navigate the APP away from its
+                own shell, and `openExternalUrl` is the sanctioned route out.
+                Rendered for every state the notice covers, because each one is
+                resolved the same way — from the merchant's account. */}
+            <button
+              type="button"
+              className="workspace-licence-notice-action"
+              data-testid="workspace-licence-activate"
+              onClick={() => openDashboardActivation(locale)}
+              aria-label={requiredLocalized(l10n, 'workspace-home-licence-activate-aria')}
+            >
+              <Localized id="workspace-home-licence-activate">
+                <span>Activate in the web dashboard</span>
+              </Localized>
+            </button>
+          </div>
+        )}
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function WorkspaceHomeBody({
+  error,
+  retry,
+  sortedWorkspaces,
+  canAddWorkspace,
+  isStaffRole,
+  toolGroups,
+  handleShortcutNav,
+  setActiveWorkspace,
+  gridRef,
+  canAccess,
+  lastWorkspace,
+  handleCardClick,
+  pinnedKeys,
+  togglePin,
+}: {
+  error: string | null;
+  retry: () => void;
+  sortedWorkspaces: ReturnType<typeof useWorkspace>['availableWorkspaces'];
+  canAddWorkspace: boolean;
+  isStaffRole: boolean;
+  toolGroups: ComponentProps<typeof ToolsCategoryGrid>['groups'];
+  handleShortcutNav: (route: string) => void;
+  setActiveWorkspace: (key: string) => void;
+  gridRef: React.RefObject<HTMLDivElement | null>;
+  canAccess: (key: string) => boolean;
+  lastWorkspace: string | null;
+  handleCardClick: (key: string, e: React.MouseEvent<HTMLButtonElement>) => void;
+  pinnedKeys: Set<string>;
+  togglePin: (key: string) => void;
+}) {
+  const { l10n } = useLocalization();
+  return (
+    <>
+        {error && sortedWorkspaces.length === 0 ? (
+          <div className="workspace-error">
+            <div className="workspace-error-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="12" cy="12" r="10" />
+                <line x1="12" y1="8" x2="12" y2="12" />
+                <line x1="12" y1="16" x2="12.01" y2="16" />
+              </svg>
+            </div>
+            <p className="workspace-error-title">
+              <Localized id="workspace-home-error-title"><span>Connection Error</span></Localized>
+            </p>
+            <p className="workspace-error-desc">
+              <Localized id="workspace-home-error-desc"><span>Could not load your workspaces. Check your connection and try again.</span></Localized>
+            </p>
+            <button type="button" className="workspace-error-retry" onClick={retry}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <polyline points="1 4 1 10 7 10" />
+                <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
+              </svg>
+              <Localized id="workspace-home-retry"><span>Try Again</span></Localized>
+            </button>
+          </div>
+        ) : sortedWorkspaces.length === 0 ? (
+          canAddWorkspace ? (
+            <div className="workspace-home-content">
+              <div className="workspace-section">
+                <div className="workspace-section-header">
+                  <h2 className="workspace-section-title">
+                    <Localized id="workspace-home-workspaces-section"><span>Workspaces</span></Localized>
+                  </h2>
+                </div>
+                <div className="workspace-grid" ref={gridRef} role="group" aria-label={l10n.getString('workspaces-aria')}>
+                  <button
+                    type="button"
+                    className="workspace-card workspace-card--quick ws-color-store-pos"
+                    data-testid="workspace-card-quick-retail"
+                    onClick={() => setActiveWorkspace('store-pos')}
+                    aria-label={l10n.getString('workspace-home-retail-pos')}
+                  >
+                    <div className="workspace-card-row">
+                      <div className="workspace-card-icon">
+                        <div className="workspace-card-icon-inner">{getIcon('store-pos')}</div>
+                      </div>
+                      <div className="workspace-card-body">
+                        <div className="workspace-card-title">
+                          <h2 className="workspace-card-name">
+                            {l10n.getString('workspace-home-retail-pos')}
+                          </h2>
+                        </div>
+                        <div className="workspace-card-text">
+                          <p className="workspace-card-desc">
+                            {l10n.getString('workspace-home-retail-pos-desc')}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="workspace-card workspace-card--quick ws-color-restaurant-pos"
+                    data-testid="workspace-card-quick-restaurant"
+                    onClick={() => setActiveWorkspace('restaurant-pos')}
+                    aria-label={l10n.getString('workspace-home-restaurant-pos')}
+                  >
+                    <div className="workspace-card-row">
+                      <div className="workspace-card-icon">
+                        <div className="workspace-card-icon-inner">{getIcon('restaurant-pos')}</div>
+                      </div>
+                      <div className="workspace-card-body">
+                        <div className="workspace-card-title">
+                          <h2 className="workspace-card-name">
+                            {l10n.getString('workspace-home-restaurant-pos')}
+                          </h2>
+                        </div>
+                        <div className="workspace-card-text">
+                          <p className="workspace-card-desc">
+                            {l10n.getString('workspace-home-restaurant-pos-desc')}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="workspace-card workspace-card--add"
+                    data-testid="workspace-card-add"
+                    onClick={() => handleShortcutNav('topology')}
+                    aria-label={l10n.getString('workspace-home-add-workspace-aria')}
+                  >
+                    <div className="workspace-card-row">
+                      <div className="workspace-card-icon">
+                        <div className="workspace-card-icon-inner">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="24" height="24" aria-hidden="true">
+                            <line x1="12" y1="5" x2="12" y2="19" />
+                            <line x1="5" y1="12" x2="19" y2="12" />
+                          </svg>
+                        </div>
+                      </div>
+                      <div className="workspace-card-body">
+                        <div className="workspace-card-title">
+                          <h2 className="workspace-card-name">
+                            <Localized id="workspace-home-add-workspace"><span>Add Workspace</span></Localized>
+                          </h2>
+                        </div>
+                        <div className="workspace-card-text">
+                          <p className="workspace-card-desc">
+                            <Localized id="workspace-home-add-workspace-desc"><span>Configure workspaces in the topology editor</span></Localized>
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  </button>
+                </div>
+              </div>
+              {toolGroups.length > 0 && (
+                <ToolsCategoryGrid
+                  groups={toolGroups}
+                  onNavigate={handleShortcutNav}
+                  getAriaLabel={(key) => l10n.getString(key)}
+                />
+              )}
+            </div>
+          ) : isStaffRole ? (
+            // A staff user with no assigned workspace has nothing to do
+            // on this screen — they cannot open the admin tools (staff
+            // never sees the Tools section) or add workspaces, so a
+            // centered notice is the only content they need.
+            <div className="workspace-empty" data-testid="workspace-empty-staff">
+              <div className="workspace-empty-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                  <circle cx="12" cy="12" r="10" />
+                  <line x1="12" y1="8" x2="12" y2="12" />
+                  <line x1="12" y1="16" x2="12.01" y2="16" />
+                </svg>
+              </div>
+              <p className="workspace-empty-title">
+                <Localized id="workspace-home-staff-empty"><span>No workspaces available</span></Localized>
+              </p>
+              <p className="workspace-empty-desc">
+                <Localized id="workspace-home-staff-empty-desc"><span>Contact Administrator</span></Localized>
+              </p>
+            </div>
+          ) : (
+          <div className="workspace-empty">
+            <div className="workspace-empty-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
+                <line x1="8" y1="21" x2="16" y2="21" />
+                <line x1="12" y1="17" x2="12" y2="21" />
+                <line x1="7" y1="9" x2="17" y2="9" />
+              </svg>
+            </div>
+            <p className="workspace-empty-title">
+              <Localized id="workspace-home-empty"><span>No workspaces available</span></Localized>
+            </p>
+            <p className="workspace-empty-desc">
+              <Localized id="workspace-home-empty-desc"><span>You don&apos;t have access to any workspaces yet. Contact an administrator.</span></Localized>
+            </p>
+          </div>
+          )
+        ) : (
+          <div className="workspace-home-content">
+            {/* ── Section 1: Active Workspaces ───────────────────── */}
+            <div className="workspace-section">
+              <div className="workspace-section-header">
+                <h2 className="workspace-section-title">
+                  <Localized id="workspace-home-workspaces-section"><span>Workspaces</span></Localized>
+                </h2>
+              </div>
+              <div className="workspace-grid" ref={gridRef} role="group" aria-label={l10n.getString('workspaces-aria')}>
+                {sortedWorkspaces.map((ws, idx) => {
+                  const disabled = !canAccess(ws.type_key);
+                  const colorClass = WS_COLORS[ws.type_key] ?? '';
+                  const isActive = ws.type_key === lastWorkspace && !disabled;
+                  if (disabled) {
+                    return (
+                      <div
+                        key={ws.type_key}
+                        className={`workspace-card ${colorClass} workspace-card--disabled`}
+                        data-testid="workspace-card"
+                        aria-label={l10n.getString('workspace-card-no-access-aria', { name: ws.name })}
+                      >
+                        <div className="workspace-card-key-hint">{idx + 1}</div>
+                        <div className="workspace-card-row">
+                          <div className="workspace-card-icon">
+                            <div className="workspace-card-icon-inner">{getIcon(ws.type_key)}</div>
+                          </div>
+                          <div className="workspace-card-body">
+                            <div className="workspace-card-title">
+                              <h2 className="workspace-card-name">{ws.name}</h2>
+                            </div>
+                            <div className="workspace-card-text">
+                              <p className="workspace-card-desc">{ws.description}</p>
+                            </div>
+                            <div className="workspace-card-actions">
+                              <span className="workspace-card-badge">
+                                <Localized id="workspace-card-no-access-badge"><span>Not available</span></Localized>
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div className="workspace-card-container" key={ws.type_key}>
+                      <button
+                        type="button"
+                        aria-current={isActive ? 'true' : undefined}
+                        className={`workspace-card ${colorClass}${isActive ? ' workspace-card--active' : ''}`}
+                        data-testid="workspace-card"
+                        onClick={(e) => handleCardClick(ws.type_key, e)}
+                        aria-label={l10n.getString('workspace-card-open-aria', { name: ws.name })}
+                      >
+                        <div className="workspace-card-key-hint">{idx + 1}</div>
+                        {isActive && (
+                          <div className="workspace-card-active-dot" aria-label={requiredLocalized(l10n, 'workspace-card-active-aria')}>
+                            <svg viewBox="0 0 24 24" fill="currentColor" width="10" height="10" aria-hidden="true">
+                              <circle cx="12" cy="12" r="6" />
+                            </svg>
+                          </div>
+                        )}
+                        <div className="workspace-card-row">
+                          <div className="workspace-card-icon">
+                            <div className="workspace-card-icon-inner">{getIcon(ws.type_key)}</div>
+                          </div>
+                          <div className="workspace-card-body">
+                            <div className="workspace-card-title">
+                              <h2 className="workspace-card-name">{ws.name}</h2>
+                            </div>
+                            <div className="workspace-card-text">
+                              <p className="workspace-card-desc">{ws.description}</p>
+                            </div>
+                            <div className="workspace-card-actions" />
+                          </div>
+                        </div>
+                        <div className="workspace-card-overlay" aria-hidden="true">
+                          {/* Capped at MAX_DIGIT_SHORTCUT: a card past the ninth is real, but
+                              no single keypress can name it -- the handler maps one key
+                              character with parseInt(e.key, 10) - 1. The label is the part
+                              that was wrong, so the label stops advertising it. */}
+                          {idx < MAX_DIGIT_SHORTCUT && (
+                            <span className="workspace-card-overlay-hint">
+                              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" width="12" height="12">
+                                <rect x="2" y="4" width="20" height="16" rx="2" />
+                                <path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01" />
+                                <path d="M6 12h.01M10 12h.01M14 12h.01M18 12h.01" />
+                              </svg>
+                              <Localized id="workspace-home-shortcut-hint" vars={{ key: `${idx + 1}` }}>
+                                <span>Press {idx + 1} to open</span>
+                              </Localized>
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                      {/* Sibling, NOT child: a <button> inside the card <button> makes the
+                          pin ambiguous to keyboard and screen-reader users. `aria-pressed`
+                          replaces the old `role="button" tabIndex={0}` span, which needed a
+                          hand-rolled Enter/Space handler to be operable at all. */}
+                      <button
+                        type="button"
+                        className={`workspace-card-pin-btn${pinnedKeys.has(ws.type_key) ? ' workspace-card-pin-btn--pinned' : ''}`}
+                        onClick={() => togglePin(ws.type_key)}
+                        aria-pressed={pinnedKeys.has(ws.type_key)}
+                        aria-label={pinnedKeys.has(ws.type_key) ? l10n.getString('workspace-card-unpin-aria', { name: ws.name }) : l10n.getString('workspace-card-pin-aria', { name: ws.name })}
+                      >
+                        <svg viewBox="0 0 24 24" fill={pinnedKeys.has(ws.type_key) ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="14" height="14" aria-hidden="true">
+                          <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+                        </svg>
+                      </button>
+                    </div>
+                  );
+                })}
+
+                {/* ── Add workspace card is not shown when workspaces
+                   exist — per the home-screen rules, owner/admin/manager
+                   see it only on the empty state, and staff never sees it. */}
+              </div>
+            </div>
+
+            {/* ── Section 2: Tools (grouped, role/tier-gated) ───── */}
+            {toolGroups.length > 0 && (
+              <ToolsCategoryGrid
+                groups={toolGroups}
+                onNavigate={handleShortcutNav}
+                getAriaLabel={(key) => l10n.getString(key)}
+              />
+            )}
+          </div>
+        )}
+    </>
+  );
+}
+
 export default function WorkspaceHome() {
   const { l10n } = useLocalization();
   // The context default is the product default (Indonesian); the
@@ -669,69 +1167,10 @@ export default function WorkspaceHome() {
 
   // ── Keyboard navigation ──────────────────────────────────────
 
-  useEffect(() => {
-    const grid = gridRef.current;
-    if (!grid) return;
-
-    const cards = grid.querySelectorAll<HTMLButtonElement>('.workspace-card:not(.workspace-card--disabled)');
-    if (cards.length === 0) return;
-
-    function focusCard(index: number) {
-      const target = cards[index];
-      if (target && !target.disabled) {
-        target.focus();
-      }
-    }
-
-    function getColumns(): number {
-      const all = grid!.querySelectorAll<HTMLElement>('.workspace-card');
-      if (all.length === 0) return 1;
-      const firstTop = all[0]!.offsetTop;
-      let cols = 0;
-      for (const el of all) {
-        if (el.offsetTop !== firstTop) break;
-        cols += 1;
-      }
-      return Math.max(cols, 1);
-    }
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key >= '1' && e.key <= '9' && !e.ctrlKey && !e.altKey && !e.metaKey) {
-        const activeTag = document.activeElement?.tagName;
-        if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
-        const idx = parseInt(e.key, 10) - 1;
-        const key = sortedWorkspaces[idx]?.type_key;
-        if (key && canAccess(key)) {
-          e.preventDefault();
-          activateWorkspace(key);
-        }
-        return;
-      }
-
-      const active = document.activeElement;
-      if (!active || !grid.contains(active)) return;
-
-      let currentIndex = -1;
-      for (let i = 0; i < cards.length; i++) {
-        if (cards[i] === active) { currentIndex = i; break; }
-      }
-      if (currentIndex < 0) return;
-
-      const cols = getColumns();
-
-      switch (e.key) {
-        case 'ArrowRight': e.preventDefault(); if (currentIndex < cards.length - 1) focusCard(currentIndex + 1); break;
-        case 'ArrowLeft':  e.preventDefault(); if (currentIndex > 0) focusCard(currentIndex - 1); break;
-        case 'ArrowDown':  e.preventDefault(); if (currentIndex + cols < cards.length) focusCard(currentIndex + cols); break;
-        case 'ArrowUp':    e.preventDefault(); if (currentIndex - cols >= 0) focusCard(currentIndex - cols); break;
-        case 'Home':       e.preventDefault(); focusCard(0); break;
-        case 'End':        e.preventDefault(); focusCard(cards.length - 1); break;
-      }
-    };
-
-    document.addEventListener('keydown', handleKeyDown);
-    return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [sortedWorkspaces, canAccess, activateWorkspace]);
+  useEffect(
+    () => installWorkspaceGridKeyboard(gridRef.current, sortedWorkspaces, canAccess, activateWorkspace),
+    [sortedWorkspaces, canAccess, activateWorkspace],
+  );
 
   // ── Clear stale focus on mount ─────────────────────────────────
   useEffect(() => {
@@ -825,357 +1264,24 @@ export default function WorkspaceHome() {
             <Localized id="workspace-home-page-title"><span>Workspaces</span></Localized>
           </h1>
 
-          {/* ── Non-blocking licence notice ─────────────────────────────
-              The boot gate admits a provisioned install even when its licence
-              is not usable (TabletAppShell.tsx:200 — `setupCompleted ||
-              installExisting`, pinned as the compatibility contract in
-              appShellBootGate.test.tsx rule 2). The design's answer to that
-              state is NOT a block: `appShellBootGate.test.tsx` rule 4 requires
-              it to be "surfaced by the non-blocking badge". The desktop does
-              so (AppShell.tsx:911-930); this screen locked all 17 tool cards
-              below without explaining why, so an operator saw the consequence
-              and never the cause.
+          <WorkspaceLicenceNotice subscriptionState={subscriptionState} locale={locale} />
 
-              Read from `subscriptionState` rather than the licence DTO on
-              purpose: the capabilities read is profile-independent (always
-              fails closed), so this notice appears on both debug and release
-              builds — where `get_license_status` would report `active` in
-              debug and hide the very state the operator is looking at.
-
-              The condition is the COMPLEMENT of `toolLock`'s `validityOpen`
-              (above), not a check for `unavailable` alone. Five lifecycle
-              states fail that gate — `unavailable`, `expired`, `canceled`,
-              `paused` and `revoked` — and only `revoked` is handled upstream
-              (TabletAppShell.tsx:362 renders RevokedScreen). An expired or
-              canceled subscription reaches this screen and locks all 17
-              cards, so keying on `unavailable` would leave the notice silent
-              in exactly the cases it exists for. Spelled against the same
-              three open states so an edit to one is noticed in the other. */}
-          {subscriptionState !== 'active' &&
-            subscriptionState !== 'grace' &&
-            subscriptionState !== 'loading' &&
-            subscriptionState !== 'revoked' && (
-            <div className="workspace-licence-notice" role="status" data-testid="workspace-licence-notice">
-              <Localized id="workspace-home-licence-unavailable">
-                <span>
-                  This terminal has no active licence. Tools below stay locked until it is activated.
-                </span>
-              </Localized>
-              {/* The notice states a cause but used to stop there, so the only
-                  way forward was to guess that activation happens on the web. It
-                  is a button rather than a link: this screen runs inside the
-                  WebView, where an <a href> would navigate the APP away from its
-                  own shell, and `openExternalUrl` is the sanctioned route out.
-                  Rendered for every state the notice covers, because each one is
-                  resolved the same way — from the merchant's account. */}
-              <button
-                type="button"
-                className="workspace-licence-notice-action"
-                data-testid="workspace-licence-activate"
-                onClick={() => openDashboardActivation(locale)}
-                aria-label={requiredLocalized(l10n, 'workspace-home-licence-activate-aria')}
-              >
-                <Localized id="workspace-home-licence-activate">
-                  <span>Activate in the web dashboard</span>
-                </Localized>
-              </button>
-            </div>
-          )}
-
-          {error && sortedWorkspaces.length === 0 ? (
-            <div className="workspace-error">
-              <div className="workspace-error-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                  <circle cx="12" cy="12" r="10" />
-                  <line x1="12" y1="8" x2="12" y2="12" />
-                  <line x1="12" y1="16" x2="12.01" y2="16" />
-                </svg>
-              </div>
-              <p className="workspace-error-title">
-                <Localized id="workspace-home-error-title"><span>Connection Error</span></Localized>
-              </p>
-              <p className="workspace-error-desc">
-                <Localized id="workspace-home-error-desc"><span>Could not load your workspaces. Check your connection and try again.</span></Localized>
-              </p>
-              <button type="button" className="workspace-error-retry" onClick={retry}>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <polyline points="1 4 1 10 7 10" />
-                  <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10" />
-                </svg>
-                <Localized id="workspace-home-retry"><span>Try Again</span></Localized>
-              </button>
-            </div>
-          ) : sortedWorkspaces.length === 0 ? (
-            canAddWorkspace ? (
-              <div className="workspace-home-content">
-                <div className="workspace-section">
-                  <div className="workspace-section-header">
-                    <h2 className="workspace-section-title">
-                      <Localized id="workspace-home-workspaces-section"><span>Workspaces</span></Localized>
-                    </h2>
-                  </div>
-                  <div className="workspace-grid" ref={gridRef} role="group" aria-label={l10n.getString('workspaces-aria')}>
-                    <button
-                      type="button"
-                      className="workspace-card workspace-card--quick ws-color-store-pos"
-                      data-testid="workspace-card-quick-retail"
-                      onClick={() => setActiveWorkspace('store-pos')}
-                      aria-label={l10n.getString('workspace-home-retail-pos')}
-                    >
-                      <div className="workspace-card-row">
-                        <div className="workspace-card-icon">
-                          <div className="workspace-card-icon-inner">{getIcon('store-pos')}</div>
-                        </div>
-                        <div className="workspace-card-body">
-                          <div className="workspace-card-title">
-                            <h2 className="workspace-card-name">
-                              {l10n.getString('workspace-home-retail-pos')}
-                            </h2>
-                          </div>
-                          <div className="workspace-card-text">
-                            <p className="workspace-card-desc">
-                              {l10n.getString('workspace-home-retail-pos-desc')}
-                            </p>
-                          </div>
-                        </div>
-                      </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      className="workspace-card workspace-card--quick ws-color-restaurant-pos"
-                      data-testid="workspace-card-quick-restaurant"
-                      onClick={() => setActiveWorkspace('restaurant-pos')}
-                      aria-label={l10n.getString('workspace-home-restaurant-pos')}
-                    >
-                      <div className="workspace-card-row">
-                        <div className="workspace-card-icon">
-                          <div className="workspace-card-icon-inner">{getIcon('restaurant-pos')}</div>
-                        </div>
-                        <div className="workspace-card-body">
-                          <div className="workspace-card-title">
-                            <h2 className="workspace-card-name">
-                              {l10n.getString('workspace-home-restaurant-pos')}
-                            </h2>
-                          </div>
-                          <div className="workspace-card-text">
-                            <p className="workspace-card-desc">
-                              {l10n.getString('workspace-home-restaurant-pos-desc')}
-                            </p>
-                          </div>
-                        </div>
-                      </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      className="workspace-card workspace-card--add"
-                      data-testid="workspace-card-add"
-                      onClick={() => handleShortcutNav('topology')}
-                      aria-label={l10n.getString('workspace-home-add-workspace-aria')}
-                    >
-                      <div className="workspace-card-row">
-                        <div className="workspace-card-icon">
-                          <div className="workspace-card-icon-inner">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" width="24" height="24" aria-hidden="true">
-                              <line x1="12" y1="5" x2="12" y2="19" />
-                              <line x1="5" y1="12" x2="19" y2="12" />
-                            </svg>
-                          </div>
-                        </div>
-                        <div className="workspace-card-body">
-                          <div className="workspace-card-title">
-                            <h2 className="workspace-card-name">
-                              <Localized id="workspace-home-add-workspace"><span>Add Workspace</span></Localized>
-                            </h2>
-                          </div>
-                          <div className="workspace-card-text">
-                            <p className="workspace-card-desc">
-                              <Localized id="workspace-home-add-workspace-desc"><span>Configure workspaces in the topology editor</span></Localized>
-                            </p>
-                          </div>
-                        </div>
-                      </div>
-                    </button>
-                  </div>
-                </div>
-                {toolGroups.length > 0 && (
-                  <ToolsCategoryGrid
-                    groups={toolGroups}
-                    onNavigate={handleShortcutNav}
-                    getAriaLabel={(key) => l10n.getString(key)}
-                  />
-                )}
-              </div>
-            ) : isStaffRole ? (
-              // A staff user with no assigned workspace has nothing to do
-              // on this screen — they cannot open the admin tools (staff
-              // never sees the Tools section) or add workspaces, so a
-              // centered notice is the only content they need.
-              <div className="workspace-empty" data-testid="workspace-empty-staff">
-                <div className="workspace-empty-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                    <circle cx="12" cy="12" r="10" />
-                    <line x1="12" y1="8" x2="12" y2="12" />
-                    <line x1="12" y1="16" x2="12.01" y2="16" />
-                  </svg>
-                </div>
-                <p className="workspace-empty-title">
-                  <Localized id="workspace-home-staff-empty"><span>No workspaces available</span></Localized>
-                </p>
-                <p className="workspace-empty-desc">
-                  <Localized id="workspace-home-staff-empty-desc"><span>Contact Administrator</span></Localized>
-                </p>
-              </div>
-            ) : (
-            <div className="workspace-empty">
-              <div className="workspace-empty-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                  <rect x="2" y="3" width="20" height="14" rx="2" ry="2" />
-                  <line x1="8" y1="21" x2="16" y2="21" />
-                  <line x1="12" y1="17" x2="12" y2="21" />
-                  <line x1="7" y1="9" x2="17" y2="9" />
-                </svg>
-              </div>
-              <p className="workspace-empty-title">
-                <Localized id="workspace-home-empty"><span>No workspaces available</span></Localized>
-              </p>
-              <p className="workspace-empty-desc">
-                <Localized id="workspace-home-empty-desc"><span>You don&apos;t have access to any workspaces yet. Contact an administrator.</span></Localized>
-              </p>
-            </div>
-            )
-          ) : (
-            <div className="workspace-home-content">
-              {/* ── Section 1: Active Workspaces ───────────────────── */}
-              <div className="workspace-section">
-                <div className="workspace-section-header">
-                  <h2 className="workspace-section-title">
-                    <Localized id="workspace-home-workspaces-section"><span>Workspaces</span></Localized>
-                  </h2>
-                </div>
-                <div className="workspace-grid" ref={gridRef} role="group" aria-label={l10n.getString('workspaces-aria')}>
-                  {sortedWorkspaces.map((ws, idx) => {
-                    const disabled = !canAccess(ws.type_key);
-                    const colorClass = WS_COLORS[ws.type_key] ?? '';
-                    const isActive = ws.type_key === lastWorkspace && !disabled;
-                    if (disabled) {
-                      return (
-                        <div
-                          key={ws.type_key}
-                          className={`workspace-card ${colorClass} workspace-card--disabled`}
-                          data-testid="workspace-card"
-                          aria-label={l10n.getString('workspace-card-no-access-aria', { name: ws.name })}
-                        >
-                          <div className="workspace-card-key-hint">{idx + 1}</div>
-                          <div className="workspace-card-row">
-                            <div className="workspace-card-icon">
-                              <div className="workspace-card-icon-inner">{getIcon(ws.type_key)}</div>
-                            </div>
-                            <div className="workspace-card-body">
-                              <div className="workspace-card-title">
-                                <h2 className="workspace-card-name">{ws.name}</h2>
-                              </div>
-                              <div className="workspace-card-text">
-                                <p className="workspace-card-desc">{ws.description}</p>
-                              </div>
-                              <div className="workspace-card-actions">
-                                <span className="workspace-card-badge">
-                                  <Localized id="workspace-card-no-access-badge"><span>Not available</span></Localized>
-                                </span>
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    }
-
-                    return (
-                      <div className="workspace-card-container" key={ws.type_key}>
-                        <button
-                          type="button"
-                          aria-current={isActive ? 'true' : undefined}
-                          className={`workspace-card ${colorClass}${isActive ? ' workspace-card--active' : ''}`}
-                          data-testid="workspace-card"
-                          onClick={(e) => handleCardClick(ws.type_key, e)}
-                          aria-label={l10n.getString('workspace-card-open-aria', { name: ws.name })}
-                        >
-                          <div className="workspace-card-key-hint">{idx + 1}</div>
-                          {isActive && (
-                            <div className="workspace-card-active-dot" aria-label={requiredLocalized(l10n, 'workspace-card-active-aria')}>
-                              <svg viewBox="0 0 24 24" fill="currentColor" width="10" height="10" aria-hidden="true">
-                                <circle cx="12" cy="12" r="6" />
-                              </svg>
-                            </div>
-                          )}
-                          <div className="workspace-card-row">
-                            <div className="workspace-card-icon">
-                              <div className="workspace-card-icon-inner">{getIcon(ws.type_key)}</div>
-                            </div>
-                            <div className="workspace-card-body">
-                              <div className="workspace-card-title">
-                                <h2 className="workspace-card-name">{ws.name}</h2>
-                              </div>
-                              <div className="workspace-card-text">
-                                <p className="workspace-card-desc">{ws.description}</p>
-                              </div>
-                              <div className="workspace-card-actions" />
-                            </div>
-                          </div>
-                          <div className="workspace-card-overlay" aria-hidden="true">
-                            {/* Capped at MAX_DIGIT_SHORTCUT: a card past the ninth is real, but
-                                no single keypress can name it -- the handler maps one key
-                                character with parseInt(e.key, 10) - 1. The label is the part
-                                that was wrong, so the label stops advertising it. */}
-                            {idx < MAX_DIGIT_SHORTCUT && (
-                              <span className="workspace-card-overlay-hint">
-                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" width="12" height="12">
-                                  <rect x="2" y="4" width="20" height="16" rx="2" />
-                                  <path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01" />
-                                  <path d="M6 12h.01M10 12h.01M14 12h.01M18 12h.01" />
-                                </svg>
-                                <Localized id="workspace-home-shortcut-hint" vars={{ key: `${idx + 1}` }}>
-                                  <span>Press {idx + 1} to open</span>
-                                </Localized>
-                              </span>
-                            )}
-                          </div>
-                        </button>
-                        {/* Sibling, NOT child: a <button> inside the card <button> makes the
-                            pin ambiguous to keyboard and screen-reader users. `aria-pressed`
-                            replaces the old `role="button" tabIndex={0}` span, which needed a
-                            hand-rolled Enter/Space handler to be operable at all. */}
-                        <button
-                          type="button"
-                          className={`workspace-card-pin-btn${pinnedKeys.has(ws.type_key) ? ' workspace-card-pin-btn--pinned' : ''}`}
-                          onClick={() => togglePin(ws.type_key)}
-                          aria-pressed={pinnedKeys.has(ws.type_key)}
-                          aria-label={pinnedKeys.has(ws.type_key) ? l10n.getString('workspace-card-unpin-aria', { name: ws.name }) : l10n.getString('workspace-card-pin-aria', { name: ws.name })}
-                        >
-                          <svg viewBox="0 0 24 24" fill={pinnedKeys.has(ws.type_key) ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="14" height="14" aria-hidden="true">
-                            <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
-                          </svg>
-                        </button>
-                      </div>
-                    );
-                  })}
-
-                  {/* ── Add workspace card is not shown when workspaces
-                     exist — per the home-screen rules, owner/admin/manager
-                     see it only on the empty state, and staff never sees it. */}
-                </div>
-              </div>
-
-              {/* ── Section 2: Tools (grouped, role/tier-gated) ───── */}
-              {toolGroups.length > 0 && (
-                <ToolsCategoryGrid
-                  groups={toolGroups}
-                  onNavigate={handleShortcutNav}
-                  getAriaLabel={(key) => l10n.getString(key)}
-                />
-              )}
-            </div>
-          )}
+          <WorkspaceHomeBody
+            error={error}
+            retry={retry}
+            sortedWorkspaces={sortedWorkspaces}
+            canAddWorkspace={canAddWorkspace}
+            isStaffRole={isStaffRole}
+            toolGroups={toolGroups}
+            handleShortcutNav={handleShortcutNav}
+            setActiveWorkspace={setActiveWorkspace}
+            gridRef={gridRef}
+            canAccess={canAccess}
+            lastWorkspace={lastWorkspace}
+            handleCardClick={handleCardClick}
+            pinnedKeys={pinnedKeys}
+            togglePin={togglePin}
+          />
         </div>
       </div>
 

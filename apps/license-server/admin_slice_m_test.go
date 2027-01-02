@@ -242,12 +242,23 @@ func TestSliceM_StatsOrphanAndBlankRowsDoNotFabricate(t *testing.T) {
 	now := time.Now().UTC()
 	real := seedLifecycleTenant(t, app, "orphan-real@test.com", "active")
 	sliceMSeedSub(t, app, real.Id, "pro", "active", `{}`, "paddle", now, now.AddDate(1, 0, 0))
+	seedSliceMOrphanAndBlankRows(t, app, real, now)
+
+	body := fetchSliceMStats(t, mux)
+	assertSliceMStatsPanels(t, body, now)
+	assertSliceMAttention(t, body)
+}
+
+// seedSliceMOrphanAndBlankRows seeds expired/orphan/blank-date rows
+// that must not fabricate stats for the real tenant.
+func seedSliceMOrphanAndBlankRows(t *testing.T, app core.App, real *core.Record, now time.Time) {
+	t.Helper()
 	// Expired sub whose key is linked only by activated_by (fallback path),
 	// and one with no key at all.
 	sliceMSeedSub(t, app, real.Id, "plus", "expired", `{}`, "", now.AddDate(-1, 0, 0), now.AddDate(0, -1, 0))
 	seedErasureRecord(t, app, "license_keys", map[string]any{
 		"key": "OZ-PLUS-SLICEM-ORPHAN-0001", "tier_key": "plus", "status": "activated",
-		"expires_at": futureSeedExpiryString(), "activated_by": real.Id,
+		"expires_at": futureTestExpiryRFC3339(), "activated_by": real.Id,
 	})
 	noKey := seedLifecycleTenant(t, app, "orphan-nokey@test.com", "active")
 	sliceMSeedSub(t, app, noKey.Id, "plus", "expired", `{}`, "", now.AddDate(-1, 0, 0), now.AddDate(0, -2, 0))
@@ -260,7 +271,7 @@ func TestSliceM_StatsOrphanAndBlankRowsDoNotFabricate(t *testing.T) {
 	orphanExpired := sliceMSeedSub(t, app, real.Id, "pro", "expired", `{}`, "", now.AddDate(-1, 0, 0), now.AddDate(0, 0, -5))
 	orphanKey := seedErasureRecord(t, app, "license_keys", map[string]any{
 		"key": "OZ-PRO-SLICEM-ORPHAN-0002", "tier_key": "pro", "status": "activated",
-		"expires_at": futureSeedExpiryString(), "activated_by": real.Id,
+		"expires_at": futureTestExpiryRFC3339(), "activated_by": real.Id,
 	})
 	for _, sub := range []*core.Record{orphanActive, orphanGrace, orphanExpired} {
 		sliceMRaw(t, app, "UPDATE subscriptions SET tenant_id = 'orphan000000001' WHERE id = {:id}",
@@ -290,34 +301,47 @@ func TestSliceM_StatsOrphanAndBlankRowsDoNotFabricate(t *testing.T) {
 		"tenant_id": real.Id, "event_id": "evt-slicem-1", "provider": "paddle",
 		"amount_usd": 9.99, "currency": "USD", "tier_key": "pro",
 	})
+}
 
+// sliceMStatsBody is the admin stats response shape asserted below.
+type sliceMStatsBody struct {
+	TopSubscribers []struct {
+		Email string `json:"email"`
+	} `json:"topSubscribers"`
+	ExpiringSoon []struct {
+		Email string `json:"email"`
+	} `json:"expiringSoon"`
+	NeedsAttention []struct {
+		Type   string `json:"type"`
+		Email  string `json:"email"`
+		Detail string `json:"detail"`
+	} `json:"needsAttention"`
+	RecentRevenueEvents []struct {
+		Email string `json:"email"`
+	} `json:"recentRevenueEvents"`
+	TrialFunnel []struct {
+		Month  string `json:"month"`
+		Trials int    `json:"trials"`
+	} `json:"trialFunnel"`
+}
+
+// fetchSliceMStats requests the admin stats panel.
+func fetchSliceMStats(t *testing.T, mux http.Handler) sliceMStatsBody {
+	t.Helper()
 	rec := doJSON(mux, http.MethodGet, "/api/v1/admin/stats?refresh=1", sliceMAdmin, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("stats: got %d (%s)", rec.Code, rec.Body.String())
 	}
-	var body struct {
-		TopSubscribers []struct {
-			Email string `json:"email"`
-		} `json:"topSubscribers"`
-		ExpiringSoon []struct {
-			Email string `json:"email"`
-		} `json:"expiringSoon"`
-		NeedsAttention []struct {
-			Type   string `json:"type"`
-			Email  string `json:"email"`
-			Detail string `json:"detail"`
-		} `json:"needsAttention"`
-		RecentRevenueEvents []struct {
-			Email string `json:"email"`
-		} `json:"recentRevenueEvents"`
-		TrialFunnel []struct {
-			Month  string `json:"month"`
-			Trials int    `json:"trials"`
-		} `json:"trialFunnel"`
-	}
+	var body sliceMStatsBody
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
+	return body
+}
+
+// assertSliceMStatsPanels pins top/expiring/revenue/funnel panels.
+func assertSliceMStatsPanels(t *testing.T, body sliceMStatsBody, now time.Time) {
+	t.Helper()
 	for _, ts := range body.TopSubscribers {
 		if ts.Email == "" {
 			t.Errorf("orphan subscription fabricated a top subscriber: %+v", body.TopSubscribers)
@@ -326,6 +350,20 @@ func TestSliceM_StatsOrphanAndBlankRowsDoNotFabricate(t *testing.T) {
 	if len(body.ExpiringSoon) != 0 {
 		t.Errorf("orphan expiring sub must be skipped, got %+v", body.ExpiringSoon)
 	}
+	if len(body.RecentRevenueEvents) != 1 || body.RecentRevenueEvents[0].Email != "orphan-real@test.com" {
+		t.Errorf("revenue feed = %+v, want the real tenant's event with email", body.RecentRevenueEvents)
+	}
+	cur := now.Format("2006-01")
+	for _, f := range body.TrialFunnel {
+		if f.Month == cur && f.Trials != 0 {
+			t.Errorf("blank first_seen_at counted as a trial in %s: %+v", cur, f)
+		}
+	}
+}
+
+// assertSliceMAttention pins the needs-attention panel.
+func assertSliceMAttention(t *testing.T, body sliceMStatsBody) {
+	t.Helper()
 	var expiredActive, refundItem bool
 	for _, it := range body.NeedsAttention {
 		if it.Email == "" {
@@ -343,15 +381,6 @@ func TestSliceM_StatsOrphanAndBlankRowsDoNotFabricate(t *testing.T) {
 	}
 	if !refundItem {
 		t.Error("blank-kind adjustment must surface as a generic adjustment item")
-	}
-	if len(body.RecentRevenueEvents) != 1 || body.RecentRevenueEvents[0].Email != "orphan-real@test.com" {
-		t.Errorf("revenue feed = %+v, want the real tenant's event with email", body.RecentRevenueEvents)
-	}
-	cur := now.Format("2006-01")
-	for _, f := range body.TrialFunnel {
-		if f.Month == cur && f.Trials != 0 {
-			t.Errorf("blank first_seen_at counted as a trial in %s: %+v", cur, f)
-		}
 	}
 }
 
@@ -376,7 +405,7 @@ func TestSliceM_StatsAttentionCapKeepsSeverityOrder(t *testing.T) {
 	sliceMSeedSub(t, app, expired.Id, "pro", "expired", `{}`, "", now.AddDate(-1, 0, 0), now.AddDate(0, 0, -5))
 	seedErasureRecord(t, app, "license_keys", map[string]any{
 		"key": "OZ-PRO-SLICEM-CAP-0001", "tier_key": "pro", "status": "activated",
-		"expires_at": futureSeedExpiryString(), "activated_by": expired.Id,
+		"expires_at": futureTestExpiryRFC3339(), "activated_by": expired.Id,
 	})
 	seedErasureRecord(t, app, "revenue_adjustments", map[string]any{
 		"tenant_id": grace.Id, "event_id": "adj-slicem-cap", "provider": "paddle",
@@ -564,9 +593,9 @@ func TestSliceM_RenewDefaultDaysExtendsByYear(t *testing.T) {
 	}
 	var body map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &body)
-	wantExpiry := seededExpiry.Add(365 * 24 * time.Hour).Format(time.RFC3339)
-	if body["expires_at"] != wantExpiry {
-		t.Errorf("expires_at = %v, want %s (seeded expiry + 365d)", body["expires_at"], wantExpiry)
+	want := seededExpiry.Add(365 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	if body["expires_at"] != want {
+		t.Errorf("expires_at = %v, want %s (seeded expiry + 365d)", body["expires_at"], want)
 	}
 }
 
@@ -910,7 +939,7 @@ func TestSliceM_LifecycleRefusals(t *testing.T) {
 		{"grant malformed expires_at", http.MethodPost, base + tenantID + "/grant-subscription", sliceMAdmin,
 			`{"tier_key":"pro","expires_at":"next year","reason":"transfer"}`, http.StatusBadRequest},
 		{"grant expires_at beyond 10 years", http.MethodPost, base + tenantID + "/grant-subscription", sliceMAdmin,
-			`{"tier_key":"pro","expires_at":"2999-01-01","reason":"transfer"}`, http.StatusBadRequest},
+			"{\"tier_key\":\"pro\",\"expires_at\":\"" + beyondCapTestDate() + "\",\"reason\":\"transfer\"}", http.StatusBadRequest},
 		{"delete missing tenant", http.MethodDelete, base + missing, sliceMAdmin,
 			`{"confirm_email":"liferefuse@test.com"}`, http.StatusNotFound},
 	}
@@ -1123,7 +1152,7 @@ func TestSliceM_DeleteTenantFaultMatrixRollsBack(t *testing.T) {
 		}, func(t *testing.T, app core.App, tenantID string) {
 			seedErasureRecord(t, app, "license_keys", map[string]any{
 				"key": "OZ-PRO-SLICEM-ERASE-01", "tier_key": "pro", "status": "activated",
-				"expires_at": futureSeedExpiryString(), "activated_by": tenantID,
+				"expires_at": futureTestExpiryRFC3339(), "activated_by": tenantID,
 			})
 		}},
 		{"revenue events collection lookup", func(app core.App) *sliceMFaultApp {

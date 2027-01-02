@@ -351,6 +351,7 @@ function profileArgsFromForm(form: FormData, includePayroll: boolean): ProfileAr
  * the 9 mandatory fields (username + full name included) plus shape checks
  * for email / phone / national id / pay. Empty object means valid.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function validateProfileForm(
   form: FormData,
   l10n: ReturnType<typeof useLocalization>['l10n'],
@@ -386,6 +387,16 @@ function validateProfileForm(
   required('emergencyContactName', 'staff-error-emergency-name-required');
   required('emergencyContactPhone', 'staff-error-emergency-phone-required');
 
+  validateProfileShapeFields(form, l10n, errors);
+  return errors;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function validateProfileShapeFields(
+  form: FormData,
+  l10n: ReturnType<typeof useLocalization>['l10n'],
+  errors: Record<string, string>,
+): void {
   const email = form.email.trim();
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     errors['email'] = l10n.getString('staff-error-email-invalid');
@@ -413,7 +424,45 @@ function validateProfileForm(
   if (dob && !/^\d{4}-\d{2}-\d{2}$/.test(dob)) {
     errors['dateOfBirth'] = l10n.getString('staff-error-dob-invalid');
   }
-  return errors;
+}
+
+// Deliberately NOT seeded: monthlyTakeHome. This is an edit, and the edit form
+// does not manage pay. Seeding it would put the amount into the save payload
+// and let a stale read overwrite a newer payroll change.
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function staffProfileIdentityPatch(profile: Awaited<ReturnType<typeof getStaffProfileScoped>>) {
+  return {
+    dateOfBirth: profile.date_of_birth ?? '',
+    phone: profile.phone ?? '',
+    nationalIdType: profile.national_id_type ?? '',
+    nationalId: profile.national_id ?? '',
+    email: profile.email ?? '',
+    emergencyContactName: profile.emergency_contact_name ?? '',
+    emergencyContactPhone: profile.emergency_contact_phone ?? '',
+    jobTitle: profile.job_title ?? '',
+  };
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function staffProfileContactPatch(profile: Awaited<ReturnType<typeof getStaffProfileScoped>>) {
+  return {
+    notes: profile.notes ?? '',
+    address: profile.address ?? '',
+    language: profile.language ?? '',
+    avatar: profile.avatar ?? '',
+    taxId: profile.tax_id ?? '',
+    nationalIdExpiresAt: profile.national_id_expires_at ?? '',
+    emergencyContactRelationship: profile.emergency_contact_relationship ?? '',
+    hireDate: profile.hire_date ?? '',
+  };
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function staffProfileFormPatch(profile: Awaited<ReturnType<typeof getStaffProfileScoped>>) {
+  return {
+    ...staffProfileIdentityPatch(profile),
+    ...staffProfileContactPatch(profile),
+  };
 }
 
 interface StaffDetailDrawerProps {
@@ -436,6 +485,663 @@ interface StaffDetailDrawerProps {
   onDelete?: ((member: StaffMemberDto) => void | Promise<void>) | undefined;
   /** Start an impersonation session for this member. */
   onImpersonate?: ((member: StaffMemberDto) => void | Promise<void>) | undefined;
+}
+
+interface StaffSaveDisabledParams {
+  form: FormData;
+  isEditing: boolean;
+  branches: LocationProfile[];
+  allWorkspaces: WorkspaceTypeDto[];
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function staffSaveDisabled({ form, isEditing, branches, allWorkspaces }: StaffSaveDisabledParams): boolean {
+  return (
+    !form.username.trim() ||
+    !form.displayName.trim() ||
+    !form.roleId ||
+    (!isEditing && (!form.pin || form.pin.length < 4)) ||
+    staffScopedAssignmentSaveDisabled({ form, isEditing, branches, allWorkspaces }) ||
+    // ADR #47: a narrowed resource scope without its id is an
+    // invalid pair — the backend would reject it; disable save and
+    // let the inline hint explain.
+    (isEditing && form.resourceScope !== 'organization' && !form.resourceId.trim())
+  );
+}
+
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function staffScopedAssignmentSaveDisabled({
+  form,
+  isEditing,
+  branches,
+  allWorkspaces,
+}: StaffSaveDisabledParams): boolean {
+  // ADR #35 D5: a scoped assignment must not save with an empty
+  // list dimension — `list` with no ids is a deny, never an
+  // implicit "all" (the all/list toggle is the explicit marker).
+  return isEditing &&
+    form.scopeMode === 'scoped' &&
+    ((!form.branchesAll && branches.length > 0 && form.branchIds.length === 0) ||
+      (!form.workspacesAll && allWorkspaces.length > 0 && form.workspaceKeys.length === 0));
+}
+
+type StaffL10n = ReturnType<typeof useLocalization>['l10n'];
+
+interface StaffDrawerFooterProps {
+  isEditing: boolean;
+  member: StaffMemberDto | null;
+  onToggleActive: StaffDetailDrawerProps['onToggleActive'];
+  onDelete: StaffDetailDrawerProps['onDelete'];
+  onImpersonate: StaffDetailDrawerProps['onImpersonate'];
+  onClose: () => void;
+  saving: boolean;
+  saveDisabled: boolean;
+  handleSave: () => void;
+  l10n: StaffL10n;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function StaffDrawerFooter({
+  isEditing,
+  member,
+  onToggleActive,
+  onDelete,
+  onImpersonate,
+  onClose,
+  saving,
+  saveDisabled,
+  handleSave,
+  l10n,
+}: StaffDrawerFooterProps) {
+  return (
+    <div className="staff-drawer-footer">
+      <div className="staff-drawer-footer-actions">
+        {isEditing && member && (
+          <>
+            {onToggleActive && (
+              <Localized
+                id={member.is_active ? 'staff-deactivate-aria' : 'staff-restore-aria'}
+                attrs={{ 'aria-label': true }}
+                vars={{ name: member.display_name }}
+              >
+                <Button
+                  unstyled
+                  className={`staff-drawer-action-btn ${member.is_active ? 'staff-drawer-action-btn--warn' : 'staff-drawer-action-btn--restore'}`}
+                  onClick={() => {
+                    onClose();
+                    onToggleActive(member);
+                  }}
+                  data-testid={`staff-toggle-active-${member.id}`}
+                >
+                  <PowerIcon />
+                </Button>
+              </Localized>
+            )}
+            {onDelete && !member.is_active && (
+              <Localized id="staff-delete-aria" attrs={{ 'aria-label': true }} vars={{ name: member.display_name }}>
+                <Button
+                  unstyled
+                  className="staff-drawer-action-btn staff-drawer-action-btn--warn"
+                  onClick={() => {
+                    onClose();
+                    onDelete(member);
+                  }}
+                  data-testid={`staff-delete-${member.id}`}
+                >
+                  <TrashIcon />
+                </Button>
+              </Localized>
+            )}
+            {onImpersonate && (
+              <Localized id="staff-impersonate-aria" attrs={{ 'aria-label': true }} vars={{ name: member.display_name }}>
+                <Button
+                  unstyled
+                  className="staff-drawer-action-btn"
+                  onClick={() => {
+                    onClose();
+                    onImpersonate(member);
+                  }}
+                  data-testid={`staff-impersonate-${member.id}`}
+                >
+                  <ImpersonateIcon />
+                </Button>
+              </Localized>
+            )}
+          </>
+        )}
+      </div>
+
+      <div className="staff-drawer-footer-primary">
+        <Button variant="ghost" onClick={onClose} disabled={saving} data-testid="staff-detail-cancel">
+          {l10n.getString('staff-btn-cancel')}
+        </Button>
+        <Button
+          variant="primary"
+          {...(saving ? { loading: true } : {})}
+          disabled={saveDisabled}
+          onClick={handleSave}
+          data-testid="staff-detail-save"
+        >
+          {l10n.getString(isEditing ? 'staff-btn-update' : 'staff-btn-create')}
+        </Button>
+      </div>
+    </div>
+
+  );
+}
+
+interface StaffDrawerHeroProps {
+  isEditing: boolean;
+  member: StaffMemberDto | null;
+  l10n: StaffL10n;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function StaffDrawerHero({ isEditing, member, l10n }: StaffDrawerHeroProps) {
+  return (
+    <>
+      {/* Hero Profile Card in Edit Mode */}
+      {isEditing && member && (
+        <div className="staff-drawer-hero" data-testid="staff-drawer-hero">
+          <div className="staff-drawer-hero-avatar">
+            <ProductThumb
+              name={member.display_name}
+              hash={member.avatar ?? null}
+              className="staff-drawer-hero-thumb"
+            />
+          </div>
+          <div className="staff-drawer-hero-info">
+            <div className="staff-drawer-hero-name-row">
+              <h2 className="staff-drawer-hero-name">{member.display_name}</h2>
+              <span
+                className={`staff-mgmt-status-pill ${member.is_active ? 'staff-mgmt-status-pill--active' : 'staff-mgmt-status-pill--inactive'}`}
+                role="img"
+                aria-label={l10n.getString(member.is_active ? 'staff-status-active' : 'staff-status-inactive')}
+              >
+                <span
+                  className={`staff-mgmt-status-dot ${member.is_active ? 'staff-mgmt-status-dot--on' : 'staff-mgmt-status-dot--off'}`}
+                  aria-hidden="true"
+                />
+                <span className="staff-mgmt-status-text">
+                  {l10n.getString(member.is_active ? 'staff-status-active' : 'staff-status-inactive')}
+                </span>
+              </span>
+            </div>
+            <div className="staff-drawer-hero-sub-row">
+              <span className="staff-drawer-hero-username">
+                <span className="staff-mgmt-card-at" aria-hidden="true">@</span>
+                <span>{member.username}</span>
+              </span>
+              <span className="staff-drawer-hero-sep" aria-hidden="true">·</span>
+              <Badge variant={roleVariant(member.role_name)}>
+                <span className="staff-mgmt-role-badge-content">
+                  <RoleIcon role={member.role_name} size={13} className="staff-mgmt-role-icon" />
+                  <span>{member.role_name}</span>
+                </span>
+              </Badge>
+            </div>
+          </div>
+        </div>
+      )}
+
+    </>
+  );
+}
+
+interface StaffDrawerCardProps {
+  form: FormData;
+  setForm: (updater: (prev: FormData) => FormData) => void;
+  fieldErrors: Record<string, string>;
+  l10n: StaffL10n;
+  isEditing: boolean;
+  editingIncomplete: boolean;
+  identityWithheld: boolean;
+  selectableRoles: RoleDto[];
+  hasRoleSelected: boolean;
+  selectedRole: RoleDto | null;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function StaffCredentialsCard({ form, setForm, l10n, isEditing }: StaffDrawerCardProps) {
+  return (
+    <>
+          {/* Card 1: Account Credentials */}
+          <div className="staff-drawer-card">
+            <div className="staff-drawer-card-header">
+              <UserIcon />
+              <Localized id="staff-drawer-account-credentials">
+                <span className="staff-drawer-card-title">Account Credentials</span>
+              </Localized>
+            </div>
+            <div className="staff-drawer-card-body">
+              {/* Username */}
+              <label className="staff-mgmt-field" htmlFor="staff-field-username" aria-label={l10n.getString('staff-field-username-aria')}>
+                <Localized id="staff-field-username-label">
+                  <span className="staff-mgmt-label">Username *</span>
+                </Localized>
+                <Localized id="staff-username-placeholder" attrs={{ placeholder: true }}>
+                  <input
+                    className="staff-mgmt-input"
+                    type="text"
+                    id="staff-field-username"
+                    value={form.username}
+                    onChange={(e) => setForm((prev) => ({ ...prev, username: e.target.value }))}
+                    placeholder="e.g. jane"
+                    disabled={isEditing}
+                    autoComplete="off"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    data-gramm="false"
+                  />
+                </Localized>
+              </label>
+
+              {/* Display name */}
+              <label className="staff-mgmt-field" htmlFor="staff-field-name" aria-label={l10n.getString('staff-field-name-aria')}>
+                <Localized id="staff-field-name-label">
+                  <span className="staff-mgmt-label">Display Name *</span>
+                </Localized>
+                <Localized id="staff-name-placeholder" attrs={{ placeholder: true }}>
+                  <input
+                    className="staff-mgmt-input"
+                    type="text"
+                    id="staff-field-name"
+                    value={form.displayName}
+                    onChange={(e) => setForm((prev) => ({ ...prev, displayName: e.target.value }))}
+                    placeholder="e.g. Jane Smith"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    data-gramm="false"
+                  />
+                </Localized>
+              </label>
+
+              {/* PIN */}
+              <label className="staff-mgmt-field" htmlFor="staff-field-pin" aria-label={l10n.getString('staff-field-pin-aria')}>
+                <Localized id={isEditing ? 'staff-field-pin-edit-label' : 'staff-field-pin-label'}>
+                  <span className="staff-mgmt-label">
+                    {isEditing ? 'New PIN (leave blank to keep current)' : 'PIN * (4+ characters)'}
+                  </span>
+                </Localized>
+                <Localized id={isEditing ? 'staff-pin-edit-placeholder' : 'staff-pin-placeholder'} attrs={{ placeholder: true }}>
+                  <input
+                    className="staff-mgmt-input"
+                    type="password"
+                    id="staff-field-pin"
+                    value={form.pin}
+                    onChange={(e) => setForm((prev) => ({ ...prev, pin: e.target.value }))}
+                    placeholder={isEditing ? 'Leave blank to keep current' : 'Enter PIN'}
+                    autoComplete="off"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    data-gramm="false"
+                  />
+                </Localized>
+              </label>
+            </div>
+          </div>
+
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function StaffRoleCard({ form, setForm, l10n, editingIncomplete, selectableRoles, hasRoleSelected, selectedRole }: StaffDrawerCardProps) {
+  return (
+    <>
+          {/* Card 2: Role & Permissions */}
+          <div className="staff-drawer-card">
+            <div className="staff-drawer-card-header">
+              <ShieldIcon />
+              <Localized id="staff-drawer-role-permissions">
+                <span className="staff-drawer-card-title">Role &amp; Permissions</span>
+              </Localized>
+            </div>
+            <div className="staff-drawer-card-body">
+              {editingIncomplete && (
+                <p className="staff-mgmt-incomplete-hint" role="note">
+                  <Localized id="staff-profile-incomplete-edit-hint">
+                    <span>Complete this member&apos;s profile to unlock role and workspace assignment.</span>
+                  </Localized>
+                </p>
+              )}
+
+              {/* Role selector */}
+              {hasRoleSelected && (
+                <label className="staff-mgmt-field" htmlFor="staff-field-role">
+                  <Localized id="staff-field-role-label">
+                    <span className="staff-mgmt-label">Role *</span>
+                  </Localized>
+                  <SettingsSelect
+                    id="staff-field-role"
+                    value={form.roleId}
+                    disabled={editingIncomplete}
+                    onChange={(value) => setForm((prev) => ({ ...prev, roleId: value }))}
+                    options={selectableRoles.map((r) => ({ value: r.id, label: `${r.name} — ${r.description}` }))}
+                    placeholder={l10n.getString('staff-role-select-default')}
+                    ariaLabel={l10n.getString('staff-field-role-label')}
+                  />
+                </label>
+              )}
+
+              {/* Granted permission chips */}
+              {selectedRole && selectedRole.permissions.length > 0 && (
+                <div className="staff-mgmt-role-permissions">
+                  <Localized id="staff-role-permissions-label">
+                    <span className="staff-mgmt-role-permissions-label">Role permissions</span>
+                  </Localized>
+                  <div
+                    className="staff-mgmt-role-permissions-chips"
+                    role="list"
+                    aria-label={l10n.getString('staff-role-permissions-label')}
+                  >
+                    {selectedRole.permissions.map((p) => (
+                      <span key={p} className="staff-mgmt-role-permission-chip" role="listitem">{p}</span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function StaffPersonalProfileCard({ form, setForm, fieldErrors, l10n, identityWithheld }: StaffDrawerCardProps) {
+  return (
+    <>
+          {/* Card 4: Personal Profile & Identity */}
+          <div className="staff-drawer-card">
+            <div className="staff-drawer-card-header">
+              <ContactIcon />
+              <Localized id="staff-profile-section-label">
+                <span className="staff-drawer-card-title">Personal Profile</span>
+              </Localized>
+            </div>
+            <div className="staff-drawer-card-body">
+              {/* Date of Birth */}
+              <label className="staff-mgmt-field" htmlFor="staff-field-dob" aria-label={l10n.getString('staff-field-dob-aria')}>
+                <Localized id="staff-field-dob-label">
+                  <span className="staff-mgmt-label">Date of Birth *</span>
+                </Localized>
+                <input
+                  className="staff-mgmt-input"
+                  type="date"
+                  id="staff-field-dob"
+                  value={form.dateOfBirth}
+                  onChange={(e) => setForm((prev) => ({ ...prev, dateOfBirth: e.target.value }))}
+                />
+              </label>
+              {fieldErrors['dateOfBirth'] && (
+                <span className="staff-mgmt-field-error" role="alert">{fieldErrors['dateOfBirth']}</span>
+              )}
+
+              {/* Phone */}
+              <label className="staff-mgmt-field" htmlFor="staff-field-phone" aria-label={l10n.getString('staff-field-phone-aria')}>
+                <Localized id="staff-field-phone-label">
+                  <span className="staff-mgmt-label">Phone *</span>
+                </Localized>
+                <input
+                  className="staff-mgmt-input"
+                  type="tel"
+                  id="staff-field-phone"
+                  value={form.phone}
+                  onChange={(e) => setForm((prev) => ({ ...prev, phone: e.target.value }))}
+                  placeholder="+62 812 3456 7890"
+                />
+              </label>
+              {fieldErrors['phone'] && (
+                <span className="staff-mgmt-field-error" role="alert">{fieldErrors['phone']}</span>
+              )}
+
+              {/* Email */}
+              <label className="staff-mgmt-field" htmlFor="staff-field-email" aria-label={l10n.getString('staff-field-email-aria')}>
+                <Localized id="staff-field-email-label">
+                  <span className="staff-mgmt-label">Email *</span>
+                </Localized>
+                <input
+                  className="staff-mgmt-input"
+                  type="email"
+                  id="staff-field-email"
+                  value={form.email}
+                  onChange={(e) => setForm((prev) => ({ ...prev, email: e.target.value }))}
+                  placeholder="name@example.com"
+                  autoComplete="off"
+                />
+              </label>
+              {fieldErrors['email'] && (
+                <span className="staff-mgmt-field-error" role="alert">{fieldErrors['email']}</span>
+              )}
+
+              {/* National ID Type */}
+              <label className="staff-mgmt-field" htmlFor="staff-field-national-id-type" aria-label={l10n.getString('staff-field-national-id-type-aria')}>
+                <Localized id="staff-field-national-id-type-label">
+                  <span className="staff-mgmt-label">National ID Type *</span>
+                </Localized>
+                <select
+                  className="staff-mgmt-input"
+                  id="staff-field-national-id-type"
+                  value={form.nationalIdType}
+                  disabled={identityWithheld}
+                  onChange={(e) => setForm((prev) => ({ ...prev, nationalIdType: e.target.value }))}
+                >
+                  <option value="">{l10n.getString('staff-national-id-type-select')}</option>
+                  <option value="ssn">{l10n.getString('staff-national-id-type-ssn')}</option>
+                  <option value="nik">{l10n.getString('staff-national-id-type-nik')}</option>
+                </select>
+              </label>
+              {fieldErrors['nationalIdType'] && (
+                <span className="staff-mgmt-field-error" role="alert">{fieldErrors['nationalIdType']}</span>
+              )}
+
+              {/* National ID */}
+              <label className="staff-mgmt-field" htmlFor="staff-field-national-id" aria-label={l10n.getString('staff-field-national-id-aria')}>
+                <Localized
+                  id={identityWithheld ? 'staff-field-national-id-label-hidden' : 'staff-field-national-id-label'}
+                >
+                  <span className="staff-mgmt-label">
+                    {identityWithheld ? 'National ID (hidden)' : 'National ID *'}
+                  </span>
+                </Localized>
+                <input
+                  className="staff-mgmt-input"
+                  type="text"
+                  id="staff-field-national-id"
+                  value={form.nationalId}
+                  disabled={identityWithheld}
+                  onChange={(e) => setForm((prev) => ({ ...prev, nationalId: e.target.value }))}
+                  inputMode="numeric"
+                  autoComplete="off"
+                  aria-describedby={identityWithheld ? 'staff-identity-withheld-hint' : undefined}
+                />
+              </label>
+              {fieldErrors['nationalId'] && (
+                <span className="staff-mgmt-field-error" role="alert">{fieldErrors['nationalId']}</span>
+              )}
+              {identityWithheld && (
+                <p className="staff-mgmt-field-hint" id="staff-identity-withheld-hint" role="note">
+                  <Localized id="staff-identity-withheld-hint">
+                    <span>
+                      You do not have permission to view this member&apos;s identity
+                      documents. They are left unchanged when you save.
+                    </span>
+                  </Localized>
+                </p>
+              )}
+
+              {/* Tax ID */}
+              <label className="staff-mgmt-field" htmlFor="staff-field-tax-id" aria-label={l10n.getString('staff-field-tax-id-aria')}>
+                <Localized id="staff-field-tax-id-label">
+                  <span className="staff-mgmt-label">Tax ID</span>
+                </Localized>
+                <input
+                  className="staff-mgmt-input"
+                  type="text"
+                  id="staff-field-tax-id"
+                  value={form.taxId}
+                  disabled={identityWithheld}
+                  onChange={(e) => setForm((prev) => ({ ...prev, taxId: e.target.value }))}
+                />
+              </label>
+            </div>
+          </div>
+
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function StaffEmploymentCard({ form, setForm, fieldErrors, l10n, isEditing }: StaffDrawerCardProps) {
+  return (
+    <>
+          {/* Card 5: Employment & Role Details */}
+          <div className="staff-drawer-card">
+            <div className="staff-drawer-card-header">
+              <BriefcaseIcon />
+              <Localized id="staff-drawer-employment">
+                <span className="staff-drawer-card-title">Employment &amp; Details</span>
+              </Localized>
+            </div>
+            <div className="staff-drawer-card-body">
+              {/* Monthly Take-Home Pay (Create only) */}
+              {!isEditing && (
+                <>
+                  <label className="staff-mgmt-field" htmlFor="staff-field-pay" aria-label={l10n.getString('staff-field-pay-aria')}>
+                    <Localized id="staff-field-pay-label">
+                      <span className="staff-mgmt-label">Monthly Take-Home Pay *</span>
+                    </Localized>
+                    <input
+                      className="staff-mgmt-input"
+                      type="text"
+                      id="staff-field-pay"
+                      value={form.monthlyTakeHome}
+                      onChange={(e) => setForm((prev) => ({ ...prev, monthlyTakeHome: e.target.value }))}
+                      inputMode="decimal"
+                      placeholder="5000000"
+                    />
+                  </label>
+                  {fieldErrors['monthlyTakeHome'] && (
+                    <span className="staff-mgmt-field-error" role="alert">{fieldErrors['monthlyTakeHome']}</span>
+                  )}
+                </>
+              )}
+
+              {/* Job Title */}
+              <label className="staff-mgmt-field" htmlFor="staff-field-job-title" aria-label={l10n.getString('staff-field-job-title-aria')}>
+                <Localized id="staff-field-job-title-label">
+                  <span className="staff-mgmt-label">Job Title</span>
+                </Localized>
+                <input
+                  className="staff-mgmt-input"
+                  type="text"
+                  id="staff-field-job-title"
+                  value={form.jobTitle}
+                  onChange={(e) => setForm((prev) => ({ ...prev, jobTitle: e.target.value }))}
+                />
+              </label>
+
+              {/* Hire Date */}
+              <label className="staff-mgmt-field" htmlFor="staff-field-hire-date" aria-label={l10n.getString('staff-field-hire-date-aria')}>
+                <Localized id="staff-field-hire-date-label">
+                  <span className="staff-mgmt-label">Hire Date</span>
+                </Localized>
+                <input
+                  className="staff-mgmt-input"
+                  type="date"
+                  id="staff-field-hire-date"
+                  value={form.hireDate}
+                  onChange={(e) => setForm((prev) => ({ ...prev, hireDate: e.target.value }))}
+                />
+              </label>
+
+              {/* Address */}
+              <label className="staff-mgmt-field" htmlFor="staff-field-address" aria-label={l10n.getString('staff-field-address-aria')}>
+                <Localized id="staff-field-address-label">
+                  <span className="staff-mgmt-label">Address</span>
+                </Localized>
+                <input
+                  className="staff-mgmt-input"
+                  type="text"
+                  id="staff-field-address"
+                  value={form.address}
+                  onChange={(e) => setForm((prev) => ({ ...prev, address: e.target.value }))}
+                />
+              </label>
+
+              {/* Notes */}
+              <label className="staff-mgmt-field" htmlFor="staff-field-notes" aria-label={l10n.getString('staff-field-notes-aria')}>
+                <Localized id="staff-field-notes-label">
+                  <span className="staff-mgmt-label">Notes</span>
+                </Localized>
+                <textarea
+                  className="staff-mgmt-input"
+                  id="staff-field-notes"
+                  value={form.notes}
+                  onChange={(e) => setForm((prev) => ({ ...prev, notes: e.target.value }))}
+                  rows={2}
+                />
+              </label>
+            </div>
+          </div>
+
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function StaffEmergencyContactCard({ form, setForm, fieldErrors, l10n }: StaffDrawerCardProps) {
+  return (
+    <>
+          {/* Card 6: Emergency Contact */}
+          <div className="staff-drawer-card">
+            <div className="staff-drawer-card-header">
+              <HeartIcon />
+              <Localized id="staff-drawer-emergency-contact">
+                <span className="staff-drawer-card-title">Emergency Contact</span>
+              </Localized>
+            </div>
+            <div className="staff-drawer-card-body">
+              <label className="staff-mgmt-field" htmlFor="staff-field-emergency-name" aria-label={l10n.getString('staff-field-emergency-name-aria')}>
+                <Localized id="staff-field-emergency-name-label">
+                  <span className="staff-mgmt-label">Emergency Contact *</span>
+                </Localized>
+                <input
+                  className="staff-mgmt-input"
+                  type="text"
+                  id="staff-field-emergency-name"
+                  value={form.emergencyContactName}
+                  onChange={(e) => setForm((prev) => ({ ...prev, emergencyContactName: e.target.value }))}
+                  autoComplete="off"
+                />
+              </label>
+              {fieldErrors['emergencyContactName'] && (
+                <span className="staff-mgmt-field-error" role="alert">{fieldErrors['emergencyContactName']}</span>
+              )}
+
+              <label className="staff-mgmt-field" htmlFor="staff-field-emergency-phone" aria-label={l10n.getString('staff-field-emergency-phone-aria')}>
+                <Localized id="staff-field-emergency-phone-label">
+                  <span className="staff-mgmt-label">Emergency Contact Phone *</span>
+                </Localized>
+                <input
+                  className="staff-mgmt-input"
+                  type="tel"
+                  id="staff-field-emergency-phone"
+                  value={form.emergencyContactPhone}
+                  onChange={(e) => setForm((prev) => ({ ...prev, emergencyContactPhone: e.target.value }))}
+                  placeholder="+62 812 3456 7890"
+                />
+              </label>
+              {fieldErrors['emergencyContactPhone'] && (
+                <span className="staff-mgmt-field-error" role="alert">{fieldErrors['emergencyContactPhone']}</span>
+              )}
+            </div>
+          </div>
+    </>
+  );
 }
 
 /** Add/edit drawer for a staff member. */
@@ -528,28 +1234,7 @@ export function StaffDetailDrawer({
           listLegalEntitiesScoped(sessionToken).catch(() => []),
         ]);
         setIdentityWithheld(profile.identity_withheld ?? false);
-        setForm((prev) => ({
-          ...prev,
-          dateOfBirth: profile.date_of_birth ?? '',
-          phone: profile.phone ?? '',
-          nationalIdType: profile.national_id_type ?? '',
-          nationalId: profile.national_id ?? '',
-          email: profile.email ?? '',
-          // Deliberately NOT seeded: this is an edit, and the edit form does
-          // not manage pay. Seeding it would put the amount into the save
-          // payload and let a stale read overwrite a newer payroll change.
-          emergencyContactName: profile.emergency_contact_name ?? '',
-          emergencyContactPhone: profile.emergency_contact_phone ?? '',
-          jobTitle: profile.job_title ?? '',
-          notes: profile.notes ?? '',
-          address: profile.address ?? '',
-          language: profile.language ?? '',
-          avatar: profile.avatar ?? '',
-          taxId: profile.tax_id ?? '',
-          nationalIdExpiresAt: profile.national_id_expires_at ?? '',
-          emergencyContactRelationship: profile.emergency_contact_relationship ?? '',
-          hireDate: profile.hire_date ?? '',
-        }));
+        setForm((prev) => ({ ...prev, ...staffProfileFormPatch(profile) }));
         setAllWorkspaces(workspaces);
         setBranches(storeProfiles);
         setEntities(legalEntities.filter((e) => e.status === 'active'));
@@ -700,97 +1385,35 @@ export function StaffDetailDrawer({
   // read-only chips so an admin sees exactly what the role can do (0046).
   const selectedRole = selectableRoles.find((r) => r.id === form.roleId) ?? null;
 
-  const saveDisabled =
-    !form.username.trim() ||
-    !form.displayName.trim() ||
-    !form.roleId ||
-    (!isEditing && (!form.pin || form.pin.length < 4)) ||
-    // ADR #35 D5: a scoped assignment must not save with an empty
-    // list dimension — `list` with no ids is a deny, never an
-    // implicit "all" (the all/list toggle is the explicit marker).
-    (isEditing &&
-      form.scopeMode === 'scoped' &&
-      ((!form.branchesAll && branches.length > 0 && form.branchIds.length === 0) ||
-        (!form.workspacesAll && allWorkspaces.length > 0 && form.workspaceKeys.length === 0))) ||
-    // ADR #47: a narrowed resource scope without its id is an
-    // invalid pair — the backend would reject it; disable save and
-    // let the inline hint explain.
-    (isEditing && form.resourceScope !== 'organization' && !form.resourceId.trim());
+  const saveDisabled = staffSaveDisabled({ form, isEditing, branches, allWorkspaces });
 
   const drawerFooter = (
-    <div className="staff-drawer-footer">
-      <div className="staff-drawer-footer-actions">
-        {isEditing && member && (
-          <>
-            {onToggleActive && (
-              <Localized
-                id={member.is_active ? 'staff-deactivate-aria' : 'staff-restore-aria'}
-                attrs={{ 'aria-label': true }}
-                vars={{ name: member.display_name }}
-              >
-                <Button
-                  unstyled
-                  className={`staff-drawer-action-btn ${member.is_active ? 'staff-drawer-action-btn--warn' : 'staff-drawer-action-btn--restore'}`}
-                  onClick={() => {
-                    onClose();
-                    onToggleActive(member);
-                  }}
-                  data-testid={`staff-toggle-active-${member.id}`}
-                >
-                  <PowerIcon />
-                </Button>
-              </Localized>
-            )}
-            {onDelete && !member.is_active && (
-              <Localized id="staff-delete-aria" attrs={{ 'aria-label': true }} vars={{ name: member.display_name }}>
-                <Button
-                  unstyled
-                  className="staff-drawer-action-btn staff-drawer-action-btn--warn"
-                  onClick={() => {
-                    onClose();
-                    onDelete(member);
-                  }}
-                  data-testid={`staff-delete-${member.id}`}
-                >
-                  <TrashIcon />
-                </Button>
-              </Localized>
-            )}
-            {onImpersonate && (
-              <Localized id="staff-impersonate-aria" attrs={{ 'aria-label': true }} vars={{ name: member.display_name }}>
-                <Button
-                  unstyled
-                  className="staff-drawer-action-btn"
-                  onClick={() => {
-                    onClose();
-                    onImpersonate(member);
-                  }}
-                  data-testid={`staff-impersonate-${member.id}`}
-                >
-                  <ImpersonateIcon />
-                </Button>
-              </Localized>
-            )}
-          </>
-        )}
-      </div>
-
-      <div className="staff-drawer-footer-primary">
-        <Button variant="ghost" onClick={onClose} disabled={saving} data-testid="staff-detail-cancel">
-          {l10n.getString('staff-btn-cancel')}
-        </Button>
-        <Button
-          variant="primary"
-          {...(saving ? { loading: true } : {})}
-          disabled={saveDisabled}
-          onClick={handleSave}
-          data-testid="staff-detail-save"
-        >
-          {l10n.getString(isEditing ? 'staff-btn-update' : 'staff-btn-create')}
-        </Button>
-      </div>
-    </div>
+    <StaffDrawerFooter
+      isEditing={isEditing}
+      member={member}
+      onToggleActive={onToggleActive}
+      onDelete={onDelete}
+      onImpersonate={onImpersonate}
+      onClose={onClose}
+      saving={saving}
+      saveDisabled={saveDisabled}
+      handleSave={handleSave}
+      l10n={l10n}
+    />
   );
+
+  const cardProps: StaffDrawerCardProps = {
+    form,
+    setForm,
+    fieldErrors,
+    l10n,
+    isEditing,
+    editingIncomplete,
+    identityWithheld,
+    selectableRoles,
+    hasRoleSelected,
+    selectedRole,
+  };
 
   return (
     <SettingsPopup
@@ -812,185 +1435,15 @@ export function StaffDetailDrawer({
         </div>
       )}
 
-      {/* Hero Profile Card in Edit Mode */}
-      {isEditing && member && (
-        <div className="staff-drawer-hero" data-testid="staff-drawer-hero">
-          <div className="staff-drawer-hero-avatar">
-            <ProductThumb
-              name={member.display_name}
-              hash={member.avatar ?? null}
-              className="staff-drawer-hero-thumb"
-            />
-          </div>
-          <div className="staff-drawer-hero-info">
-            <div className="staff-drawer-hero-name-row">
-              <h2 className="staff-drawer-hero-name">{member.display_name}</h2>
-              <span
-                className={`staff-mgmt-status-pill ${member.is_active ? 'staff-mgmt-status-pill--active' : 'staff-mgmt-status-pill--inactive'}`}
-                role="img"
-                aria-label={l10n.getString(member.is_active ? 'staff-status-active' : 'staff-status-inactive')}
-              >
-                <span
-                  className={`staff-mgmt-status-dot ${member.is_active ? 'staff-mgmt-status-dot--on' : 'staff-mgmt-status-dot--off'}`}
-                  aria-hidden="true"
-                />
-                <span className="staff-mgmt-status-text">
-                  {l10n.getString(member.is_active ? 'staff-status-active' : 'staff-status-inactive')}
-                </span>
-              </span>
-            </div>
-            <div className="staff-drawer-hero-sub-row">
-              <span className="staff-drawer-hero-username">
-                <span className="staff-mgmt-card-at" aria-hidden="true">@</span>
-                <span>{member.username}</span>
-              </span>
-              <span className="staff-drawer-hero-sep" aria-hidden="true">·</span>
-              <Badge variant={roleVariant(member.role_name)}>
-                <span className="staff-mgmt-role-badge-content">
-                  <RoleIcon role={member.role_name} size={13} className="staff-mgmt-role-icon" />
-                  <span>{member.role_name}</span>
-                </span>
-              </Badge>
-            </div>
-          </div>
-        </div>
-      )}
+      <StaffDrawerHero isEditing={isEditing} member={member} l10n={l10n} />
 
       {/* Smart 1-column (portrait) / 2-column (landscape) layout */}
       <div className="staff-drawer-layout">
         {/* Left Column: Account Credentials & Role */}
         <div className="staff-drawer-col">
-          {/* Card 1: Account Credentials */}
-          <div className="staff-drawer-card">
-            <div className="staff-drawer-card-header">
-              <UserIcon />
-              <Localized id="staff-drawer-account-credentials">
-                <span className="staff-drawer-card-title">Account Credentials</span>
-              </Localized>
-            </div>
-            <div className="staff-drawer-card-body">
-              {/* Username */}
-              <label className="staff-mgmt-field" htmlFor="staff-field-username" aria-label={l10n.getString('staff-field-username-aria')}>
-                <Localized id="staff-field-username-label">
-                  <span className="staff-mgmt-label">Username *</span>
-                </Localized>
-                <Localized id="staff-username-placeholder" attrs={{ placeholder: true }}>
-                  <input
-                    className="staff-mgmt-input"
-                    type="text"
-                    id="staff-field-username"
-                    value={form.username}
-                    onChange={(e) => setForm((prev) => ({ ...prev, username: e.target.value }))}
-                    placeholder="e.g. jane"
-                    disabled={isEditing}
-                    autoComplete="off"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    data-gramm="false"
-                  />
-                </Localized>
-              </label>
+          <StaffCredentialsCard {...cardProps} />
 
-              {/* Display name */}
-              <label className="staff-mgmt-field" htmlFor="staff-field-name" aria-label={l10n.getString('staff-field-name-aria')}>
-                <Localized id="staff-field-name-label">
-                  <span className="staff-mgmt-label">Display Name *</span>
-                </Localized>
-                <Localized id="staff-name-placeholder" attrs={{ placeholder: true }}>
-                  <input
-                    className="staff-mgmt-input"
-                    type="text"
-                    id="staff-field-name"
-                    value={form.displayName}
-                    onChange={(e) => setForm((prev) => ({ ...prev, displayName: e.target.value }))}
-                    placeholder="e.g. Jane Smith"
-                    autoComplete="off"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    data-gramm="false"
-                  />
-                </Localized>
-              </label>
-
-              {/* PIN */}
-              <label className="staff-mgmt-field" htmlFor="staff-field-pin" aria-label={l10n.getString('staff-field-pin-aria')}>
-                <Localized id={isEditing ? 'staff-field-pin-edit-label' : 'staff-field-pin-label'}>
-                  <span className="staff-mgmt-label">
-                    {isEditing ? 'New PIN (leave blank to keep current)' : 'PIN * (4+ characters)'}
-                  </span>
-                </Localized>
-                <Localized id={isEditing ? 'staff-pin-edit-placeholder' : 'staff-pin-placeholder'} attrs={{ placeholder: true }}>
-                  <input
-                    className="staff-mgmt-input"
-                    type="password"
-                    id="staff-field-pin"
-                    value={form.pin}
-                    onChange={(e) => setForm((prev) => ({ ...prev, pin: e.target.value }))}
-                    placeholder={isEditing ? 'Leave blank to keep current' : 'Enter PIN'}
-                    autoComplete="off"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    data-gramm="false"
-                  />
-                </Localized>
-              </label>
-            </div>
-          </div>
-
-          {/* Card 2: Role & Permissions */}
-          <div className="staff-drawer-card">
-            <div className="staff-drawer-card-header">
-              <ShieldIcon />
-              <Localized id="staff-drawer-role-permissions">
-                <span className="staff-drawer-card-title">Role &amp; Permissions</span>
-              </Localized>
-            </div>
-            <div className="staff-drawer-card-body">
-              {editingIncomplete && (
-                <p className="staff-mgmt-incomplete-hint" role="note">
-                  <Localized id="staff-profile-incomplete-edit-hint">
-                    <span>Complete this member&apos;s profile to unlock role and workspace assignment.</span>
-                  </Localized>
-                </p>
-              )}
-
-              {/* Role selector */}
-              {hasRoleSelected && (
-                <label className="staff-mgmt-field" htmlFor="staff-field-role">
-                  <Localized id="staff-field-role-label">
-                    <span className="staff-mgmt-label">Role *</span>
-                  </Localized>
-                  <SettingsSelect
-                    id="staff-field-role"
-                    value={form.roleId}
-                    disabled={editingIncomplete}
-                    onChange={(value) => setForm((prev) => ({ ...prev, roleId: value }))}
-                    options={selectableRoles.map((r) => ({ value: r.id, label: `${r.name} — ${r.description}` }))}
-                    placeholder={l10n.getString('staff-role-select-default')}
-                    ariaLabel={l10n.getString('staff-field-role-label')}
-                  />
-                </label>
-              )}
-
-              {/* Granted permission chips */}
-              {selectedRole && selectedRole.permissions.length > 0 && (
-                <div className="staff-mgmt-role-permissions">
-                  <Localized id="staff-role-permissions-label">
-                    <span className="staff-mgmt-role-permissions-label">Role permissions</span>
-                  </Localized>
-                  <div
-                    className="staff-mgmt-role-permissions-chips"
-                    role="list"
-                    aria-label={l10n.getString('staff-role-permissions-label')}
-                  >
-                    {selectedRole.permissions.map((p) => (
-                      <span key={p} className="staff-mgmt-role-permission-chip" role="listitem">{p}</span>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
+          <StaffRoleCard {...cardProps} />
 
           {/* Card 3: Assignment Access (Edit mode only) */}
           {isEditing && (
@@ -1007,276 +1460,11 @@ export function StaffDetailDrawer({
 
         {/* Right Column: Personal Profile & Employment & Emergency */}
         <div className="staff-drawer-col">
-          {/* Card 4: Personal Profile & Identity */}
-          <div className="staff-drawer-card">
-            <div className="staff-drawer-card-header">
-              <ContactIcon />
-              <Localized id="staff-profile-section-label">
-                <span className="staff-drawer-card-title">Personal Profile</span>
-              </Localized>
-            </div>
-            <div className="staff-drawer-card-body">
-              {/* Date of Birth */}
-              <label className="staff-mgmt-field" htmlFor="staff-field-dob" aria-label={l10n.getString('staff-field-dob-aria')}>
-                <Localized id="staff-field-dob-label">
-                  <span className="staff-mgmt-label">Date of Birth *</span>
-                </Localized>
-                <input
-                  className="staff-mgmt-input"
-                  type="date"
-                  id="staff-field-dob"
-                  value={form.dateOfBirth}
-                  onChange={(e) => setForm((prev) => ({ ...prev, dateOfBirth: e.target.value }))}
-                />
-              </label>
-              {fieldErrors['dateOfBirth'] && (
-                <span className="staff-mgmt-field-error" role="alert">{fieldErrors['dateOfBirth']}</span>
-              )}
+          <StaffPersonalProfileCard {...cardProps} />
 
-              {/* Phone */}
-              <label className="staff-mgmt-field" htmlFor="staff-field-phone" aria-label={l10n.getString('staff-field-phone-aria')}>
-                <Localized id="staff-field-phone-label">
-                  <span className="staff-mgmt-label">Phone *</span>
-                </Localized>
-                <input
-                  className="staff-mgmt-input"
-                  type="tel"
-                  id="staff-field-phone"
-                  value={form.phone}
-                  onChange={(e) => setForm((prev) => ({ ...prev, phone: e.target.value }))}
-                  placeholder="+62 812 3456 7890"
-                />
-              </label>
-              {fieldErrors['phone'] && (
-                <span className="staff-mgmt-field-error" role="alert">{fieldErrors['phone']}</span>
-              )}
+          <StaffEmploymentCard {...cardProps} />
 
-              {/* Email */}
-              <label className="staff-mgmt-field" htmlFor="staff-field-email" aria-label={l10n.getString('staff-field-email-aria')}>
-                <Localized id="staff-field-email-label">
-                  <span className="staff-mgmt-label">Email *</span>
-                </Localized>
-                <input
-                  className="staff-mgmt-input"
-                  type="email"
-                  id="staff-field-email"
-                  value={form.email}
-                  onChange={(e) => setForm((prev) => ({ ...prev, email: e.target.value }))}
-                  placeholder="name@example.com"
-                  autoComplete="off"
-                />
-              </label>
-              {fieldErrors['email'] && (
-                <span className="staff-mgmt-field-error" role="alert">{fieldErrors['email']}</span>
-              )}
-
-              {/* National ID Type */}
-              <label className="staff-mgmt-field" htmlFor="staff-field-national-id-type" aria-label={l10n.getString('staff-field-national-id-type-aria')}>
-                <Localized id="staff-field-national-id-type-label">
-                  <span className="staff-mgmt-label">National ID Type *</span>
-                </Localized>
-                <select
-                  className="staff-mgmt-input"
-                  id="staff-field-national-id-type"
-                  value={form.nationalIdType}
-                  disabled={identityWithheld}
-                  onChange={(e) => setForm((prev) => ({ ...prev, nationalIdType: e.target.value }))}
-                >
-                  <option value="">{l10n.getString('staff-national-id-type-select')}</option>
-                  <option value="ssn">{l10n.getString('staff-national-id-type-ssn')}</option>
-                  <option value="nik">{l10n.getString('staff-national-id-type-nik')}</option>
-                </select>
-              </label>
-              {fieldErrors['nationalIdType'] && (
-                <span className="staff-mgmt-field-error" role="alert">{fieldErrors['nationalIdType']}</span>
-              )}
-
-              {/* National ID */}
-              <label className="staff-mgmt-field" htmlFor="staff-field-national-id" aria-label={l10n.getString('staff-field-national-id-aria')}>
-                <Localized
-                  id={identityWithheld ? 'staff-field-national-id-label-hidden' : 'staff-field-national-id-label'}
-                >
-                  <span className="staff-mgmt-label">
-                    {identityWithheld ? 'National ID (hidden)' : 'National ID *'}
-                  </span>
-                </Localized>
-                <input
-                  className="staff-mgmt-input"
-                  type="text"
-                  id="staff-field-national-id"
-                  value={form.nationalId}
-                  disabled={identityWithheld}
-                  onChange={(e) => setForm((prev) => ({ ...prev, nationalId: e.target.value }))}
-                  inputMode="numeric"
-                  autoComplete="off"
-                  aria-describedby={identityWithheld ? 'staff-identity-withheld-hint' : undefined}
-                />
-              </label>
-              {fieldErrors['nationalId'] && (
-                <span className="staff-mgmt-field-error" role="alert">{fieldErrors['nationalId']}</span>
-              )}
-              {identityWithheld && (
-                <p className="staff-mgmt-field-hint" id="staff-identity-withheld-hint" role="note">
-                  <Localized id="staff-identity-withheld-hint">
-                    <span>
-                      You do not have permission to view this member&apos;s identity
-                      documents. They are left unchanged when you save.
-                    </span>
-                  </Localized>
-                </p>
-              )}
-
-              {/* Tax ID */}
-              <label className="staff-mgmt-field" htmlFor="staff-field-tax-id" aria-label={l10n.getString('staff-field-tax-id-aria')}>
-                <Localized id="staff-field-tax-id-label">
-                  <span className="staff-mgmt-label">Tax ID</span>
-                </Localized>
-                <input
-                  className="staff-mgmt-input"
-                  type="text"
-                  id="staff-field-tax-id"
-                  value={form.taxId}
-                  disabled={identityWithheld}
-                  onChange={(e) => setForm((prev) => ({ ...prev, taxId: e.target.value }))}
-                />
-              </label>
-            </div>
-          </div>
-
-          {/* Card 5: Employment & Role Details */}
-          <div className="staff-drawer-card">
-            <div className="staff-drawer-card-header">
-              <BriefcaseIcon />
-              <Localized id="staff-drawer-employment">
-                <span className="staff-drawer-card-title">Employment &amp; Details</span>
-              </Localized>
-            </div>
-            <div className="staff-drawer-card-body">
-              {/* Monthly Take-Home Pay (Create only) */}
-              {!isEditing && (
-                <>
-                  <label className="staff-mgmt-field" htmlFor="staff-field-pay" aria-label={l10n.getString('staff-field-pay-aria')}>
-                    <Localized id="staff-field-pay-label">
-                      <span className="staff-mgmt-label">Monthly Take-Home Pay *</span>
-                    </Localized>
-                    <input
-                      className="staff-mgmt-input"
-                      type="text"
-                      id="staff-field-pay"
-                      value={form.monthlyTakeHome}
-                      onChange={(e) => setForm((prev) => ({ ...prev, monthlyTakeHome: e.target.value }))}
-                      inputMode="decimal"
-                      placeholder="5000000"
-                    />
-                  </label>
-                  {fieldErrors['monthlyTakeHome'] && (
-                    <span className="staff-mgmt-field-error" role="alert">{fieldErrors['monthlyTakeHome']}</span>
-                  )}
-                </>
-              )}
-
-              {/* Job Title */}
-              <label className="staff-mgmt-field" htmlFor="staff-field-job-title" aria-label={l10n.getString('staff-field-job-title-aria')}>
-                <Localized id="staff-field-job-title-label">
-                  <span className="staff-mgmt-label">Job Title</span>
-                </Localized>
-                <input
-                  className="staff-mgmt-input"
-                  type="text"
-                  id="staff-field-job-title"
-                  value={form.jobTitle}
-                  onChange={(e) => setForm((prev) => ({ ...prev, jobTitle: e.target.value }))}
-                />
-              </label>
-
-              {/* Hire Date */}
-              <label className="staff-mgmt-field" htmlFor="staff-field-hire-date" aria-label={l10n.getString('staff-field-hire-date-aria')}>
-                <Localized id="staff-field-hire-date-label">
-                  <span className="staff-mgmt-label">Hire Date</span>
-                </Localized>
-                <input
-                  className="staff-mgmt-input"
-                  type="date"
-                  id="staff-field-hire-date"
-                  value={form.hireDate}
-                  onChange={(e) => setForm((prev) => ({ ...prev, hireDate: e.target.value }))}
-                />
-              </label>
-
-              {/* Address */}
-              <label className="staff-mgmt-field" htmlFor="staff-field-address" aria-label={l10n.getString('staff-field-address-aria')}>
-                <Localized id="staff-field-address-label">
-                  <span className="staff-mgmt-label">Address</span>
-                </Localized>
-                <input
-                  className="staff-mgmt-input"
-                  type="text"
-                  id="staff-field-address"
-                  value={form.address}
-                  onChange={(e) => setForm((prev) => ({ ...prev, address: e.target.value }))}
-                />
-              </label>
-
-              {/* Notes */}
-              <label className="staff-mgmt-field" htmlFor="staff-field-notes" aria-label={l10n.getString('staff-field-notes-aria')}>
-                <Localized id="staff-field-notes-label">
-                  <span className="staff-mgmt-label">Notes</span>
-                </Localized>
-                <textarea
-                  className="staff-mgmt-input"
-                  id="staff-field-notes"
-                  value={form.notes}
-                  onChange={(e) => setForm((prev) => ({ ...prev, notes: e.target.value }))}
-                  rows={2}
-                />
-              </label>
-            </div>
-          </div>
-
-          {/* Card 6: Emergency Contact */}
-          <div className="staff-drawer-card">
-            <div className="staff-drawer-card-header">
-              <HeartIcon />
-              <Localized id="staff-drawer-emergency-contact">
-                <span className="staff-drawer-card-title">Emergency Contact</span>
-              </Localized>
-            </div>
-            <div className="staff-drawer-card-body">
-              <label className="staff-mgmt-field" htmlFor="staff-field-emergency-name" aria-label={l10n.getString('staff-field-emergency-name-aria')}>
-                <Localized id="staff-field-emergency-name-label">
-                  <span className="staff-mgmt-label">Emergency Contact *</span>
-                </Localized>
-                <input
-                  className="staff-mgmt-input"
-                  type="text"
-                  id="staff-field-emergency-name"
-                  value={form.emergencyContactName}
-                  onChange={(e) => setForm((prev) => ({ ...prev, emergencyContactName: e.target.value }))}
-                  autoComplete="off"
-                />
-              </label>
-              {fieldErrors['emergencyContactName'] && (
-                <span className="staff-mgmt-field-error" role="alert">{fieldErrors['emergencyContactName']}</span>
-              )}
-
-              <label className="staff-mgmt-field" htmlFor="staff-field-emergency-phone" aria-label={l10n.getString('staff-field-emergency-phone-aria')}>
-                <Localized id="staff-field-emergency-phone-label">
-                  <span className="staff-mgmt-label">Emergency Contact Phone *</span>
-                </Localized>
-                <input
-                  className="staff-mgmt-input"
-                  type="tel"
-                  id="staff-field-emergency-phone"
-                  value={form.emergencyContactPhone}
-                  onChange={(e) => setForm((prev) => ({ ...prev, emergencyContactPhone: e.target.value }))}
-                  placeholder="+62 812 3456 7890"
-                />
-              </label>
-              {fieldErrors['emergencyContactPhone'] && (
-                <span className="staff-mgmt-field-error" role="alert">{fieldErrors['emergencyContactPhone']}</span>
-              )}
-            </div>
-          </div>
+          <StaffEmergencyContactCard {...cardProps} />
         </div>
       </div>
     </SettingsPopup>

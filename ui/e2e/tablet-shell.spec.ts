@@ -178,19 +178,22 @@ test.describe('Tablet Shell Entry (index.mobile.html)', () => {
       const vh = window.innerHeight;
       const small: string[] = [];
       const off: string[] = [];
-      document.querySelectorAll('button,[role=button]').forEach((el) => {
+      const inScrollable = (h: HTMLElement): boolean => {
+        let n: HTMLElement | null = h.parentElement;
+        while (n && n !== document.body) {
+          const c = getComputedStyle(n);
+          if ((c.overflowY === 'auto' || c.overflowY === 'scroll') && n.scrollHeight > n.clientHeight) return true;
+          if ((c.overflowX === 'auto' || c.overflowX === 'scroll') && n.scrollWidth > n.clientWidth) return true;
+          n = n.parentElement;
+        }
+        return false;
+      };
+      const auditButton = (el: Element): void => {
         const h = el as HTMLElement;
         const r = h.getBoundingClientRect();
         if (!r.width || !r.height) return;
         if (h.offsetParent === null && getComputedStyle(h).position !== 'fixed') return;
-        let scrollable = false;
-        let n: HTMLElement | null = h.parentElement;
-        while (n && n !== document.body) {
-          const c = getComputedStyle(n);
-          if ((c.overflowY === 'auto' || c.overflowY === 'scroll') && n.scrollHeight > n.clientHeight) { scrollable = true; break; }
-          if ((c.overflowX === 'auto' || c.overflowX === 'scroll') && n.scrollWidth > n.clientWidth) { scrollable = true; break; }
-          n = n.parentElement;
-        }
+        const scrollable = inScrollable(h);
         const cls = (h.className || '').toString().slice(0, 40);
         if ((r.right > vw + 1 || r.bottom > vh + 1 || r.left < -1 || r.top < -1) && !scrollable) off.push(cls);
         // Math.round on BOTH sides of the comparison: getBoundingClientRect can
@@ -200,7 +203,8 @@ test.describe('Tablet Shell Entry (index.mobile.html)', () => {
         // flagged by the raw float and pass once rounded. The same rule this
         // file's login-screen check (above) already applies.
         if (Math.round(r.width) < 44 || Math.round(r.height) < 44) small.push(cls + ' ' + Math.round(r.width) + 'x' + Math.round(r.height));
-      });
+      };
+      document.querySelectorAll('button,[role=button]').forEach(auditButton);
       return { small, off };
     });
     expect(audit.off, 'no control may be past the viewport with no scroll container').toEqual([]);

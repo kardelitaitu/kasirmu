@@ -20,6 +20,7 @@ type I64Getter = fn(&Connection) -> Result<i64, PlatformError>;
 type I64Setter = fn(&Connection, i64) -> Result<(), PlatformError>;
 type SecretGetter = fn(&Connection) -> Result<Option<String>, PlatformError>;
 type SecretSetter = fn(&Connection, &str) -> Result<(), PlatformError>;
+type StringGetter = fn(&Connection) -> Result<String, PlatformError>;
 
 /// Insert or replace a settings row directly, bypassing every write
 /// door — exactly what a pre-existing on-disk row looks like.
@@ -1044,7 +1045,7 @@ fn pc2_typed_stored_weak_lan_passphrase_still_reads_back() {
 
 #[test]
 fn typed_currency_choice_readers_refuse_malformed_persisted_values() {
-    let cases: [(&str, fn(&Connection) -> Result<String, PlatformError>); 4] = [
+    let cases: [(&str, StringGetter); 4] = [
         (keys::CURRENCY_FORMAT, Settings::get_currency_format),
         (
             keys::CURRENCY_SYMBOL_POSITION,
@@ -1073,7 +1074,7 @@ fn typed_currency_choice_readers_refuse_malformed_persisted_values() {
 
 #[test]
 fn typed_closed_choice_readers_refuse_malformed_persisted_values() {
-    let cases: [(&str, fn(&Connection) -> Result<String, PlatformError>); 7] = [
+    let cases: [(&str, StringGetter); 7] = [
         (
             keys::RECEIPT_DECIMAL_SEP,
             Settings::get_receipt_decimal_separator,

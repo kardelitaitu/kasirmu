@@ -304,9 +304,7 @@ fn kds_line_bumped_event(
     bumped_by: Option<String>,
     occurred_at: String,
 ) -> Option<KdsSyncEvent> {
-    if kasirmu_core::KdsStatus::from_str(&item.item_status).is_none() {
-        return None;
-    }
+    kasirmu_core::KdsStatus::from_str(&item.item_status)?;
     let occurred_at = foundation::timestamp::bounded_stamp(&occurred_at).ok()?;
     Some(KdsSyncEvent::LineItemBumped(KdsLineItemBumped {
         kds_order_id: carried_identity(&item.kds_order_id)?,
@@ -550,7 +548,7 @@ pub async fn create_kds_order_from_sale_scoped(
             let items = bridge_kds_lines(&ctx, &session_token, &order.id)
                 .await
                 .unwrap_or_default();
-            match kds_placed_event(&order, stations, items, chrono::Utc::now().to_rfc3339()) {
+            match kds_placed_event(order, stations, items, chrono::Utc::now().to_rfc3339()) {
                 Some(event) => publish_kds_sync(&state, event).await,
                 None => tracing::warn!(
                     kds_order_id = %order.id,

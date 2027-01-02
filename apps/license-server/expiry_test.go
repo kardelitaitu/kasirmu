@@ -37,13 +37,13 @@ func TestOfflineGraceDays_Table(t *testing.T) {
 
 func TestCalculateGraceUntil_Boundaries(t *testing.T) {
 	// Leap-year February: 2028-02-28 + 7d (free) crosses Feb 29.
-	expires := time.Date(2028, 2, 28, 12, 0, 0, 0, time.UTC)
-	if got, want := calculateGraceUntil("free", expires), time.Date(2028, 3, 6, 12, 0, 0, 0, time.UTC); !got.Equal(want) {
+	expires := time.Date(2028, 2, 28, 12, 0, 0, 0, time.UTC)                                                               // fixed-date: leap-year grace arithmetic
+	if got, want := calculateGraceUntil("free", expires), time.Date(2028, 3, 6, 12, 0, 0, 0, time.UTC); !got.Equal(want) { // fixed-date: leap-year grace arithmetic
 		t.Errorf("free grace = %v, want %v", got, want)
 	}
 	// Year boundary with the enterprise window.
 	expires = time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
-	if got, want := calculateGraceUntil("enterprise", expires), time.Date(2027, 2, 13, 0, 0, 0, 0, time.UTC); !got.Equal(want) {
+	if got, want := calculateGraceUntil("enterprise", expires), time.Date(2027, 2, 13, 0, 0, 0, 0, time.UTC); !got.Equal(want) { // fixed-date: year-boundary grace arithmetic
 		t.Errorf("enterprise grace = %v, want %v", got, want)
 	}
 	// Grace is always strictly after expiry, even for unknown tiers.

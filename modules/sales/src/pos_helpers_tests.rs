@@ -182,10 +182,10 @@ fn stamp_tender_states_blank_fields_are_absent_not_explicit() {
     // blank gateway reference/response is no corroboration -- counting
     // it records an uncorroborated electronic tender "confirmed".
     let mut cash = split("cash");
-    cash.gateway_status = Some(String::new());
+    cash.gateway_status = Some(String::default());
     let mut card_blank_ref = split("card");
     card_blank_ref.gateway_status = Some("  ".into());
-    card_blank_ref.gateway_reference = Some(String::new());
+    card_blank_ref.gateway_reference = Some(String::default());
     card_blank_ref.gateway_response = Some(" ".into());
     let mut card_real_ref = split("card");
     card_real_ref.gateway_reference = Some("gw-123".into());

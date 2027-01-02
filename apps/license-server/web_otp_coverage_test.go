@@ -387,8 +387,8 @@ func TestSubscriptionSummary_PausedWithoutDatesIsNull(t *testing.T) {
 	sub.Set("max_pos_instances", 5)
 	sub.Set("signature", "test")
 	sub.Set("signed_payload", "{}")
-	sub.Set("starts_at", "2026-01-01T00:00:00Z")
-	sub.Set("expires_at", futureSeedExpiryString())
+	sub.Set("starts_at", pastTestStartRFC3339())
+	sub.Set("expires_at", futureTestExpiryRFC3339())
 	if err := app.Save(sub); err != nil {
 		t.Fatal(err)
 	}

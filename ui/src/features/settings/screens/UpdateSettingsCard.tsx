@@ -66,6 +66,357 @@ function readInstallPermission(): boolean {
   }
 }
 
+type UpdateCardL10n = ReturnType<typeof useLocalization>['l10n'];
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function UpdateEarlyStates({ step, updateInfo, handleCheckUpdate, handleDownloadFromWebsite }: {
+  step: UpdateStep;
+  updateInfo: UpdateCheckResult | null;
+  handleCheckUpdate: () => void;
+  handleDownloadFromWebsite: () => void;
+}) {
+  return (
+    <>
+  {step === 'idle' && (
+    <div className="update-state-box">
+      <Button
+        variant="primary"
+        onClick={handleCheckUpdate}
+        data-testid="updater-check-btn"
+      >
+        <Localized id="settings-updater-check-btn">Check for Updates</Localized>
+      </Button>
+    </div>
+  )}
+
+  {step === 'checking' && (
+    <div className="update-state-box update-state-box--loading">
+      <div className="update-spinner" aria-hidden="true" />
+      <p>
+        <Localized id="settings-updater-checking">Checking for updates…</Localized>
+      </p>
+    </div>
+  )}
+
+  {step === 'up_to_date' &&
+    (updateInfo?.belowMinSupported || updateInfo?.releaseWithoutAsset) && (
+    // No newer release than this build, yet there is still a reason the
+    // operator must act. Two independent facts can hold here, and they can
+    // hold TOGETHER:
+    //
+    //   * `belowMinSupported` — the manifest's floor is above this build.
+    //   * `releaseWithoutAsset` — a newer release exists but carries no
+    //     build for this tablet's ABI, which is why `updateAvailable` came
+    //     back false.
+    //
+    // They used to be two sibling branches, each with the same warning box
+    // and the same action row. A release that raises its floor AND ships
+    // only the other ABI satisfies both, so the card rendered two stacked
+    // warnings with two identical primary buttons — and two elements
+    // carrying `data-testid="updater-download-website-btn"`, which is not
+    // just noise: a duplicate testid makes the screen untestable by that
+    // handle. One box now, and the sentence is chosen for the combination.
+    //
+    // "Up to date" is never the answer here. It was literally false in
+    // both cases, and it is the one sentence that stops an operator
+    // looking for a download.
+    <div className="update-state-box update-state-box--error" role="alert">
+      <div className="update-status-icon" aria-hidden="true">⚠️</div>
+      <p className="update-status-message">
+        {/* ONE sentence, chosen by priority, never both. Each of these
+            two messages already ends with the same remedy ("download from
+            the website and install it over this app"), so rendering both
+            printed that instruction twice. The release-without-a-device-build
+            sentence wins, because it explains why nothing is installable from
+            inside the app at all — the question this box answers. */}
+        {updateInfo.releaseWithoutAsset ? (
+          <Localized id="settings-updater-no-device-build">
+            A newer version exists, but it has no build for this device.
+          </Localized>
+        ) : (
+          <Localized id="settings-updater-below-minimum-reinstall">
+            This version is no longer supported. Download the latest version from the
+            website and install it over this app.
+          </Localized>
+        )}
+      </p>
+      <div className="update-action-row">
+        <Button
+          variant="primary"
+          onClick={handleDownloadFromWebsite}
+          data-testid="updater-download-website-btn"
+        >
+          <Localized id="settings-updater-download-website-btn">
+            Open the download page
+          </Localized>
+        </Button>
+        <Button variant="secondary" onClick={handleCheckUpdate}>
+          <Localized id="settings-updater-check-btn">Check for Updates</Localized>
+        </Button>
+      </div>
+    </div>
+  )}
+
+  {step === 'up_to_date' &&
+    !updateInfo?.belowMinSupported &&
+    !updateInfo?.releaseWithoutAsset && (
+    <div className="update-state-box update-state-box--ok">
+      <div className="update-status-icon" aria-hidden="true">✓</div>
+      <p className="update-status-message">
+        <Localized id="settings-updater-up-to-date">
+          Your application is up to date.
+        </Localized>
+      </p>
+      <Button variant="secondary" onClick={handleCheckUpdate}>
+        <Localized id="settings-updater-check-btn">Check for Updates</Localized>
+      </Button>
+    </div>
+  )}
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function UpdateAvailableDownloadingStates({ l10n, step, updateInfo, handleCheckUpdate, handleDownloadClick, downloadProgress }: {
+  l10n: UpdateCardL10n;
+  step: UpdateStep;
+  updateInfo: UpdateCheckResult | null;
+  handleCheckUpdate: () => void;
+  handleDownloadClick: () => void;
+  downloadProgress: DownloadState;
+}) {
+  return (
+    <>
+  {step === 'available' && updateInfo && (
+    <div className="update-state-box update-state-box--available">
+      {updateInfo.belowMinSupported && (
+        // The manifest's floor. Warning, NOT a block: `decide_update` keeps
+        // the download URL on purpose, because a tablet this far behind is
+        // the one that most needs the update, and refusing it here would
+        // strand exactly the devices the floor was written for.
+        <div className="update-banner update-banner--warning" role="alert">
+          <span className="update-banner-icon" aria-hidden="true">⚠️</span>
+          <p className="update-banner-text">
+            <Localized id="settings-updater-below-minimum-banner">
+              This version is no longer supported. Install the update below to stay current.
+            </Localized>
+          </p>
+        </div>
+      )}
+      <div className="update-banner">
+        <span className="update-banner-icon" aria-hidden="true">🚀</span>
+        <p className="update-banner-text">
+          <Localized id="settings-updater-available-banner">
+            A newer version is available for your device!
+          </Localized>
+        </p>
+      </div>
+
+      {updateInfo.releaseNotes && (
+        <div className="update-release-notes">
+          <div className="update-notes-title">{l10n.getString('update-notes-title')}</div>
+          <div className="update-notes-content">{updateInfo.releaseNotes}</div>
+        </div>
+      )}
+
+      <div className="update-action-row">
+        <Button
+          variant="primary"
+          onClick={handleDownloadClick}
+          data-testid="updater-download-btn"
+        >
+          <Localized
+            id="settings-updater-download-btn"
+            vars={{ size: formatBytes(updateInfo.fileSizeBytes) }}
+          >
+            Download Update ({formatBytes(updateInfo.fileSizeBytes)})
+          </Localized>
+        </Button>
+        <Button variant="secondary" onClick={handleCheckUpdate}>
+          <Localized id="settings-updater-check-btn">Check for Updates</Localized>
+        </Button>
+      </div>
+    </div>
+  )}
+
+  {step === 'downloading' && (
+    <div className="update-state-box update-state-box--progress">
+      <div className="update-progress-meta">
+        <span className="update-progress-label">
+          <Localized
+            id="settings-updater-progress"
+            vars={{
+              percent: String(downloadProgress.percentage),
+              speed: downloadProgress.speedMb,
+            }}
+          >
+            Downloading: {downloadProgress.percentage}% ({downloadProgress.speedMb} MB/s)
+          </Localized>
+        </span>
+        {downloadProgress.etaSeconds > 0 && (
+          <span className="update-progress-eta">
+            <Localized
+              id="settings-updater-eta"
+              vars={{ eta: String(downloadProgress.etaSeconds) }}
+            >
+              Estimated time remaining: {downloadProgress.etaSeconds}s
+            </Localized>
+          </span>
+        )}
+      </div>
+
+      <div
+        className="update-progress-track"
+        role="progressbar"
+        aria-valuenow={downloadProgress.percentage}
+        aria-valuemin={0}
+        aria-valuemax={100}
+      >
+        <div
+          className="update-progress-fill"
+          style={{ width: `${downloadProgress.percentage}%` }}
+        />
+      </div>
+    </div>
+  )}
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function UpdateReadyStates({ step, updateInfo, currentVersion, errorMessage, installPermission, handleInstallClick, openPermissionSettings, handleRetry }: {
+  step: UpdateStep;
+  updateInfo: UpdateCheckResult | null;
+  currentVersion: string;
+  errorMessage: string | null;
+  installPermission: boolean;
+  handleInstallClick: () => void;
+  openPermissionSettings: () => void;
+  handleRetry: () => void;
+}) {
+  return (
+    <>
+  {step === 'ready' && (
+    <div className="update-state-box update-state-box--ready">
+      <div className="update-banner update-banner--ready">
+        <span className="update-banner-icon" aria-hidden="true">📦</span>
+        <p className="update-banner-text">
+          <Localized
+            id="settings-updater-ready-banner"
+            vars={{ version: updateInfo?.latestVersion || currentVersion }}
+          >
+            {/* FTL fallback only: the live value arrives through `vars`. */}
+            Ready to install update (v{updateInfo?.latestVersion || currentVersion}).
+          </Localized>
+        </p>
+      </div>
+
+      {errorMessage && installPermission && (
+        // Only while permission is actually held. If the operator revoked
+        // it (or the retry above bounced through the permission guard),
+        // the permission box below is the one action that can move the
+        // install forward; offering both was two primary buttons for
+        // different things, and the retry would only reopen Settings.
+        // A refused HANDOFF, not a failed install: the backup and markers
+        // are already written, so the only thing to retry is opening the
+        // package installer. Retrying through the generic error limb would
+        // re-run the preparation step for no progress.
+        <div className="update-state-box update-state-box--error" role="alert">
+          <p className="update-error-text">{errorMessage}</p>
+          <Button
+            variant="primary"
+            onClick={handleInstallClick}
+            data-testid="updater-handoff-retry-btn"
+          >
+            <Localized id="settings-updater-installer-retry">
+              Try the installer again
+            </Localized>
+          </Button>
+        </div>
+      )}
+
+      {!installPermission ? (
+        <div className="update-permission-box">
+          <p className="update-permission-text">
+            <Localized id="settings-updater-permission-note">
+              Android requires permission to install packages from this app.
+            </Localized>
+          </p>
+          <Button variant="primary" onClick={openPermissionSettings}>
+            <Localized id="settings-updater-permission-btn">
+              Grant Install Permission
+            </Localized>
+          </Button>
+        </div>
+      ) : errorMessage ? null : (
+        // `errorMessage` here means a refused HANDOFF, and the box above
+        // already offers the identical action with copy that names it.
+        // Two buttons for one call is how an operator taps the wrong one.
+        <Button
+          variant="primary"
+          onClick={handleInstallClick}
+          data-testid="updater-install-btn"
+        >
+          <Localized id="settings-updater-install-btn">
+            Install Update Now
+          </Localized>
+        </Button>
+      )}
+    </div>
+  )}
+
+  {step === 'installing' && (
+    <div className="update-state-box update-state-box--loading">
+      <div className="update-spinner" aria-hidden="true" />
+      <p>
+        <Localized id="settings-updater-backup-creating">
+          Creating pre-update database backup…
+        </Localized>
+      </p>
+    </div>
+  )}
+
+  {step === 'installer_open' && (
+    <div className="update-state-box update-state-box--ready" role="status">
+      <div className="update-banner update-banner--ready">
+        <span className="update-banner-icon" aria-hidden="true">📲</span>
+        <p className="update-banner-text">
+          <Localized id="settings-updater-installer-open">
+            The Android installer is open. Confirm the update there; this screen
+            will reopen when the new version starts.
+          </Localized>
+        </p>
+      </div>
+    </div>
+  )}
+
+  {step === 'error' && (
+    <div className="update-state-box update-state-box--error">
+      <p className="update-error-text">
+        <Localized
+          id="settings-updater-error-prefix"
+          vars={{ error: errorMessage || 'Unknown error' }}
+        >
+          Update error: {errorMessage}
+        </Localized>
+      </p>
+      {/* The child text is the FALLBACK only: <Localized> replaces it with
+          the message, so "Try Again" here was dead copy and the button
+          read "Check for Updates" whatever had failed. A message of its
+          own, and one that matches what the button does. */}
+      <Button
+        variant="secondary"
+        onClick={handleRetry}
+        data-testid="updater-retry-btn"
+      >
+        <Localized id="settings-updater-retry-btn">Try Again</Localized>
+      </Button>
+    </div>
+  )}
+    </>
+  );
+}
+
 /**
  * Settings Card for Android In-App Self-Updater.
  *
@@ -653,312 +1004,32 @@ export function UpdateSettingsCard() {
       </div>
 
       <div className="update-settings-body">
-        {step === 'idle' && (
-          <div className="update-state-box">
-            <Button
-              variant="primary"
-              onClick={handleCheckUpdate}
-              data-testid="updater-check-btn"
-            >
-              <Localized id="settings-updater-check-btn">Check for Updates</Localized>
-            </Button>
-          </div>
-        )}
+        <UpdateEarlyStates
+          step={step}
+          updateInfo={updateInfo}
+          handleCheckUpdate={handleCheckUpdate}
+          handleDownloadFromWebsite={handleDownloadFromWebsite}
+        />
 
-        {step === 'checking' && (
-          <div className="update-state-box update-state-box--loading">
-            <div className="update-spinner" aria-hidden="true" />
-            <p>
-              <Localized id="settings-updater-checking">Checking for updates…</Localized>
-            </p>
-          </div>
-        )}
+        <UpdateAvailableDownloadingStates
+          l10n={l10n}
+          step={step}
+          updateInfo={updateInfo}
+          handleCheckUpdate={handleCheckUpdate}
+          handleDownloadClick={handleDownloadClick}
+          downloadProgress={downloadProgress}
+        />
 
-        {step === 'up_to_date' &&
-          (updateInfo?.belowMinSupported || updateInfo?.releaseWithoutAsset) && (
-          // No newer release than this build, yet there is still a reason the
-          // operator must act. Two independent facts can hold here, and they can
-          // hold TOGETHER:
-          //
-          //   * `belowMinSupported` — the manifest's floor is above this build.
-          //   * `releaseWithoutAsset` — a newer release exists but carries no
-          //     build for this tablet's ABI, which is why `updateAvailable` came
-          //     back false.
-          //
-          // They used to be two sibling branches, each with the same warning box
-          // and the same action row. A release that raises its floor AND ships
-          // only the other ABI satisfies both, so the card rendered two stacked
-          // warnings with two identical primary buttons — and two elements
-          // carrying `data-testid="updater-download-website-btn"`, which is not
-          // just noise: a duplicate testid makes the screen untestable by that
-          // handle. One box now, and the sentence is chosen for the combination.
-          //
-          // "Up to date" is never the answer here. It was literally false in
-          // both cases, and it is the one sentence that stops an operator
-          // looking for a download.
-          <div className="update-state-box update-state-box--error" role="alert">
-            <div className="update-status-icon" aria-hidden="true">⚠️</div>
-            <p className="update-status-message">
-              {/* ONE sentence, chosen by priority, never both. Each of these
-                  two messages already ends with the same remedy ("download from
-                  the website and install it over this app"), so rendering both
-                  printed that instruction twice. The release-without-a-device-build
-                  sentence wins, because it explains why nothing is installable from
-                  inside the app at all — the question this box answers. */}
-              {updateInfo.releaseWithoutAsset ? (
-                <Localized id="settings-updater-no-device-build">
-                  A newer version exists, but it has no build for this device.
-                </Localized>
-              ) : (
-                <Localized id="settings-updater-below-minimum-reinstall">
-                  This version is no longer supported. Download the latest version from the
-                  website and install it over this app.
-                </Localized>
-              )}
-            </p>
-            <div className="update-action-row">
-              <Button
-                variant="primary"
-                onClick={handleDownloadFromWebsite}
-                data-testid="updater-download-website-btn"
-              >
-                <Localized id="settings-updater-download-website-btn">
-                  Open the download page
-                </Localized>
-              </Button>
-              <Button variant="secondary" onClick={handleCheckUpdate}>
-                <Localized id="settings-updater-check-btn">Check for Updates</Localized>
-              </Button>
-            </div>
-          </div>
-        )}
-
-        {step === 'up_to_date' &&
-          !updateInfo?.belowMinSupported &&
-          !updateInfo?.releaseWithoutAsset && (
-          <div className="update-state-box update-state-box--ok">
-            <div className="update-status-icon" aria-hidden="true">✓</div>
-            <p className="update-status-message">
-              <Localized id="settings-updater-up-to-date">
-                Your application is up to date.
-              </Localized>
-            </p>
-            <Button variant="secondary" onClick={handleCheckUpdate}>
-              <Localized id="settings-updater-check-btn">Check for Updates</Localized>
-            </Button>
-          </div>
-        )}
-
-        {step === 'available' && updateInfo && (
-          <div className="update-state-box update-state-box--available">
-            {updateInfo.belowMinSupported && (
-              // The manifest's floor. Warning, NOT a block: `decide_update` keeps
-              // the download URL on purpose, because a tablet this far behind is
-              // the one that most needs the update, and refusing it here would
-              // strand exactly the devices the floor was written for.
-              <div className="update-banner update-banner--warning" role="alert">
-                <span className="update-banner-icon" aria-hidden="true">⚠️</span>
-                <p className="update-banner-text">
-                  <Localized id="settings-updater-below-minimum-banner">
-                    This version is no longer supported. Install the update below to stay current.
-                  </Localized>
-                </p>
-              </div>
-            )}
-            <div className="update-banner">
-              <span className="update-banner-icon" aria-hidden="true">🚀</span>
-              <p className="update-banner-text">
-                <Localized id="settings-updater-available-banner">
-                  A newer version is available for your device!
-                </Localized>
-              </p>
-            </div>
-
-            {updateInfo.releaseNotes && (
-              <div className="update-release-notes">
-                <div className="update-notes-title">{l10n.getString('update-notes-title')}</div>
-                <div className="update-notes-content">{updateInfo.releaseNotes}</div>
-              </div>
-            )}
-
-            <div className="update-action-row">
-              <Button
-                variant="primary"
-                onClick={handleDownloadClick}
-                data-testid="updater-download-btn"
-              >
-                <Localized
-                  id="settings-updater-download-btn"
-                  vars={{ size: formatBytes(updateInfo.fileSizeBytes) }}
-                >
-                  Download Update ({formatBytes(updateInfo.fileSizeBytes)})
-                </Localized>
-              </Button>
-              <Button variant="secondary" onClick={handleCheckUpdate}>
-                <Localized id="settings-updater-check-btn">Check for Updates</Localized>
-              </Button>
-            </div>
-          </div>
-        )}
-
-        {step === 'downloading' && (
-          <div className="update-state-box update-state-box--progress">
-            <div className="update-progress-meta">
-              <span className="update-progress-label">
-                <Localized
-                  id="settings-updater-progress"
-                  vars={{
-                    percent: String(downloadProgress.percentage),
-                    speed: downloadProgress.speedMb,
-                  }}
-                >
-                  Downloading: {downloadProgress.percentage}% ({downloadProgress.speedMb} MB/s)
-                </Localized>
-              </span>
-              {downloadProgress.etaSeconds > 0 && (
-                <span className="update-progress-eta">
-                  <Localized
-                    id="settings-updater-eta"
-                    vars={{ eta: String(downloadProgress.etaSeconds) }}
-                  >
-                    Estimated time remaining: {downloadProgress.etaSeconds}s
-                  </Localized>
-                </span>
-              )}
-            </div>
-
-            <div
-              className="update-progress-track"
-              role="progressbar"
-              aria-valuenow={downloadProgress.percentage}
-              aria-valuemin={0}
-              aria-valuemax={100}
-            >
-              <div
-                className="update-progress-fill"
-                style={{ width: `${downloadProgress.percentage}%` }}
-              />
-            </div>
-          </div>
-        )}
-
-        {step === 'ready' && (
-          <div className="update-state-box update-state-box--ready">
-            <div className="update-banner update-banner--ready">
-              <span className="update-banner-icon" aria-hidden="true">📦</span>
-              <p className="update-banner-text">
-                <Localized
-                  id="settings-updater-ready-banner"
-                  vars={{ version: updateInfo?.latestVersion || currentVersion }}
-                >
-                  {/* FTL fallback only: the live value arrives through `vars`. */}
-                  Ready to install update (v{updateInfo?.latestVersion || currentVersion}).
-                </Localized>
-              </p>
-            </div>
-
-            {errorMessage && installPermission && (
-              // Only while permission is actually held. If the operator revoked
-              // it (or the retry above bounced through the permission guard),
-              // the permission box below is the one action that can move the
-              // install forward; offering both was two primary buttons for
-              // different things, and the retry would only reopen Settings.
-              // A refused HANDOFF, not a failed install: the backup and markers
-              // are already written, so the only thing to retry is opening the
-              // package installer. Retrying through the generic error limb would
-              // re-run the preparation step for no progress.
-              <div className="update-state-box update-state-box--error" role="alert">
-                <p className="update-error-text">{errorMessage}</p>
-                <Button
-                  variant="primary"
-                  onClick={handleInstallClick}
-                  data-testid="updater-handoff-retry-btn"
-                >
-                  <Localized id="settings-updater-installer-retry">
-                    Try the installer again
-                  </Localized>
-                </Button>
-              </div>
-            )}
-
-            {!installPermission ? (
-              <div className="update-permission-box">
-                <p className="update-permission-text">
-                  <Localized id="settings-updater-permission-note">
-                    Android requires permission to install packages from this app.
-                  </Localized>
-                </p>
-                <Button variant="primary" onClick={openPermissionSettings}>
-                  <Localized id="settings-updater-permission-btn">
-                    Grant Install Permission
-                  </Localized>
-                </Button>
-              </div>
-            ) : errorMessage ? null : (
-              // `errorMessage` here means a refused HANDOFF, and the box above
-              // already offers the identical action with copy that names it.
-              // Two buttons for one call is how an operator taps the wrong one.
-              <Button
-                variant="primary"
-                onClick={handleInstallClick}
-                data-testid="updater-install-btn"
-              >
-                <Localized id="settings-updater-install-btn">
-                  Install Update Now
-                </Localized>
-              </Button>
-            )}
-          </div>
-        )}
-
-        {step === 'installing' && (
-          <div className="update-state-box update-state-box--loading">
-            <div className="update-spinner" aria-hidden="true" />
-            <p>
-              <Localized id="settings-updater-backup-creating">
-                Creating pre-update database backup…
-              </Localized>
-            </p>
-          </div>
-        )}
-
-        {step === 'installer_open' && (
-          <div className="update-state-box update-state-box--ready" role="status">
-            <div className="update-banner update-banner--ready">
-              <span className="update-banner-icon" aria-hidden="true">📲</span>
-              <p className="update-banner-text">
-                <Localized id="settings-updater-installer-open">
-                  The Android installer is open. Confirm the update there; this screen
-                  will reopen when the new version starts.
-                </Localized>
-              </p>
-            </div>
-          </div>
-        )}
-
-        {step === 'error' && (
-          <div className="update-state-box update-state-box--error">
-            <p className="update-error-text">
-              <Localized
-                id="settings-updater-error-prefix"
-                vars={{ error: errorMessage || 'Unknown error' }}
-              >
-                Update error: {errorMessage}
-              </Localized>
-            </p>
-            {/* The child text is the FALLBACK only: <Localized> replaces it with
-                the message, so "Try Again" here was dead copy and the button
-                read "Check for Updates" whatever had failed. A message of its
-                own, and one that matches what the button does. */}
-            <Button
-              variant="secondary"
-              onClick={handleRetry}
-              data-testid="updater-retry-btn"
-            >
-              <Localized id="settings-updater-retry-btn">Try Again</Localized>
-            </Button>
-          </div>
-        )}
+        <UpdateReadyStates
+          step={step}
+          updateInfo={updateInfo}
+          currentVersion={currentVersion}
+          errorMessage={errorMessage}
+          installPermission={installPermission}
+          handleInstallClick={handleInstallClick}
+          openPermissionSettings={openPermissionSettings}
+          handleRetry={handleRetry}
+        />
       </div>
 
       {/* Offline Unsynced Transactions Safety Modal */}

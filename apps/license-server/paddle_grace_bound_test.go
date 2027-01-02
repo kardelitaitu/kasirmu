@@ -20,7 +20,7 @@ import (
 
 func TestPaddleSetGraceAbsurdGraceUntilFallsBackToPaidPeriodEnd(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	absurd := "9999-12-31T00:00:00Z"
+	absurd := "9999-12-31T00:00:00Z" // fixed-date: absurd provider grace input the ten-year bound must reject, never a validity window
 	insidePeriodEnd := now.AddDate(0, 2, 0)
 	insideBound := now.AddDate(10, 0, -1)
 

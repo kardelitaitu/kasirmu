@@ -122,7 +122,7 @@ func TestBundleActivation_TrialKeyUnlocksKds(t *testing.T) {
 	app, se := setupDirectApp(t)
 	defer app.Cleanup()
 
-	seedTrialKey(t, app, "OZ-TRIAL-BNDL-001", "plus", "unused", "2099-12-31 23:59:59.000Z")
+	seedTrialKey(t, app, "OZ-TRIAL-BNDL-001", "plus", "unused", futureTestExpiryRFC3339())
 	sp := activateWithBundle(t, se, "OZ-TRIAL-BNDL-001", "restaurant_starter")
 
 	if sp.TierKey != "plus" {
@@ -152,7 +152,7 @@ func TestBundleActivation_TrialKeyWithoutBundle(t *testing.T) {
 	app, se := setupDirectApp(t)
 	defer app.Cleanup()
 
-	seedTrialKey(t, app, "OZ-TRIAL-BNDL-002", "plus", "unused", "2099-12-31 23:59:59.000Z")
+	seedTrialKey(t, app, "OZ-TRIAL-BNDL-002", "plus", "unused", futureTestExpiryRFC3339())
 	sp := activateWithBundle(t, se, "OZ-TRIAL-BNDL-002", "")
 
 	if sp.TierKey != "plus" {
@@ -172,7 +172,7 @@ func TestBundleActivation_PaidKeyIgnoresBundle(t *testing.T) {
 	defer app.Cleanup()
 
 	seedLicenseKeyWithLimits(t, app, "OZ-PAID-BNDL-001", "plus", "unused",
-		"2099-12-31 23:59:59.000Z", 1, 2, `["restaurant-pos","store-pos","admin","inventory"]`)
+		futureTestExpiryRFC3339(), 1, 2, `["restaurant-pos","store-pos","admin","inventory"]`)
 	sp := activateWithBundle(t, se, "OZ-PAID-BNDL-001", "restaurant_starter")
 
 	if sp.TierKey != "plus" {

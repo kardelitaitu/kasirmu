@@ -30,6 +30,7 @@ try {
  * profile never chose, exactly as the legacy-key migration above
  * already tolerates.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function readStoredLocale(): string | null {
   try {
     return localStorage.getItem(STORAGE_KEY);
@@ -50,6 +51,7 @@ const SUPPORTED_LOCALES: LocaleCode[] = ['en', 'id'];
  * 3. Fall back to Indonesian (`'id'`) as the application default when no
  *    match is found.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function resolveInitialLocale(): LocaleCode {
   // Narrowed by primary subtag like every other input: the stored value
   // is not guaranteed to be the bare code `setLocale` writes today (the
@@ -58,19 +60,30 @@ function resolveInitialLocale(): LocaleCode {
   const stored = toSupportedLocale(readStoredLocale());
   if (stored) return stored;
 
-  if (typeof navigator !== 'undefined') {
-    const languages = [navigator.language, ...(navigator.languages ?? [])];
-    for (const lang of languages) {
-      // Primary-subtag equality, never a bare prefix: 'ido' (Ido) starts
-      // with 'id' but is not Indonesian, and prefix-matching it would
-      // short-circuit past a supported preference later in the list.
-      // Same narrowing the org default already goes through.
-      const matched = toSupportedLocale(lang);
-      if (matched) return matched;
-    }
-  }
+  return browserPreferredLocale() ?? 'id';
+}
 
-  return 'id';
+/** Browser language preferences in order, empty when unavailable. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function preferredBrowserLanguages(): string[] {
+  if (typeof navigator === 'undefined') return [];
+  return [navigator.language, ...(navigator.languages ?? [])];
+}
+
+/**
+ * First browser preference naming a supported locale, or `null` when
+ * none does. Primary-subtag equality, never a bare prefix: 'ido' (Ido)
+ * starts with 'id' but is not Indonesian, and prefix-matching it would
+ * short-circuit past a supported preference later in the list. Same
+ * narrowing the org default already goes through.
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function browserPreferredLocale(): LocaleCode | null {
+  for (const lang of preferredBrowserLanguages()) {
+    const matched = toSupportedLocale(lang);
+    if (matched) return matched;
+  }
+  return null;
 }
 
 /**
@@ -78,6 +91,7 @@ function resolveInitialLocale(): LocaleCode {
  * explicit language choice (slice 4: only then does the org default join
  * the negotiation — an explicit choice always wins).
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function storedUserLocale(): LocaleCode | null {
   return toSupportedLocale(readStoredLocale());
 }
@@ -87,6 +101,7 @@ function storedUserLocale(): LocaleCode | null {
  * supported locale code by its primary subtag; `null` when the tag names
  * no locale this build ships a bundle for.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 function toSupportedLocale(raw: string | null): LocaleCode | null {
   if (!raw) return null;
   const primary = (raw.trim().toLowerCase().split('-')[0] ?? '').trim();
@@ -106,6 +121,7 @@ function toSupportedLocale(raw: string | null): LocaleCode | null {
  * winning over the org default, and the org default only reaches devices
  * whose profile never made an explicit choice.
  */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function LocaleProvider({ children }: LocaleProviderProps) {
   // The explicit per-user choice: restored from localStorage at mount,
   // written by `setLocale`. `null` = this profile never chose.

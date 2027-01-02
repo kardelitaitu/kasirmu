@@ -304,13 +304,13 @@ impl TerminalProfile {
         if let Some(parent) = path.parent() {
             let mut ancestor = Some(parent);
             while let Some(current) = ancestor {
-                if let Ok(metadata) = fs::symlink_metadata(current) {
-                    if metadata.file_type().is_symlink() || !metadata.file_type().is_dir() {
-                        return Err(PlatformError::Internal(format!(
-                            "refusing terminal profile parent that is not a regular directory: {}",
-                            current.display()
-                        )));
-                    }
+                if let Ok(metadata) = fs::symlink_metadata(current)
+                    && (metadata.file_type().is_symlink() || !metadata.file_type().is_dir())
+                {
+                    return Err(PlatformError::Internal(format!(
+                        "refusing terminal profile parent that is not a regular directory: {}",
+                        current.display()
+                    )));
                 }
                 ancestor = current.parent();
             }

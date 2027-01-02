@@ -522,7 +522,7 @@ async fn destroy_session_with_an_unknown_token_records_nothing() {
     destroy_session(app.state(), "never-issued".into())
         .await
         .unwrap();
-    assert!(audit_rows(&app).await.is_empty());
+    assert_eq!(audit_rows(&app).await, []);
 }
 
 #[tokio::test]
@@ -1141,7 +1141,7 @@ async fn l194_switch_organization_happy_path_returns_label_and_token() {
     .await
     .unwrap();
 
-    assert!(!switched.session_token.is_empty());
+    assert_ne!(switched.session_token, "");
     assert_eq!(switched.context.org_label.as_deref(), Some("Alpha Co"));
     assert_eq!(
         app.state::<AppState>().session_store.read().unwrap().len(),
@@ -1426,7 +1426,6 @@ async fn auth_command_reads_and_session_lifecycle_cover_the_tablet_shims() {
             0,
         ),
     );
-    drop(state);
 
     assert!(
         verify_pin(app.state(), "tok-auth".into(), "1234".into())

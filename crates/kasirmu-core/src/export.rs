@@ -211,7 +211,7 @@ impl AnalyticsBundleSource for Store<'_> {
 /// Convert a rusqlite Value to its string representation.
 fn value_to_string(val: rusqlite::types::Value) -> String {
     match val {
-        rusqlite::types::Value::Null => String::new(),
+        rusqlite::types::Value::Null => String::default(),
         rusqlite::types::Value::Integer(i) => i.to_string(),
         rusqlite::types::Value::Real(f) => f.to_string(),
         rusqlite::types::Value::Text(s) => s,

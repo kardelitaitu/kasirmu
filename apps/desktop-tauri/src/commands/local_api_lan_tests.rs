@@ -1615,12 +1615,7 @@ async fn a_rotation_whose_certificate_restore_is_refused_reports_both_failures()
 #[tokio::test]
 async fn lan_mutation_regates_against_served_store_after_op_lock_wait() {
     use std::future::Future as _;
-    use std::task::{Context, Poll, Wake};
-
-    struct NoopWaker;
-    impl Wake for NoopWaker {
-        fn wake(self: Arc<Self>) {}
-    }
+    use std::task::{Context, Poll};
 
     let (app, _scratch) = lan_app().await;
     let state = app.state::<crate::state::AppState>();
@@ -1635,10 +1630,10 @@ async fn lan_mutation_regates_against_served_store_after_op_lock_wait() {
         None,
         None,
     ));
-    let waker = std::task::Waker::from(Arc::new(NoopWaker));
+    let waker = std::task::Waker::noop();
     assert!(
         matches!(
-            door.as_mut().poll(&mut Context::from_waker(&waker)),
+            door.as_mut().poll(&mut Context::from_waker(waker)),
             Poll::Pending
         ),
         "door did not wait on the op lock"
@@ -1649,7 +1644,7 @@ async fn lan_mutation_regates_against_served_store_after_op_lock_wait() {
         let db = state.db.lock().await;
         kasirmu_core::Settings::set(&db, "local_api.store_id", "store-b").unwrap();
     }
-    drop(op);
+    drop(op); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let result = door.await;
     assert!(
         matches!(result, Err(AppError::PermissionDenied(_))),
@@ -1669,22 +1664,17 @@ async fn lan_mutation_regates_against_served_store_after_op_lock_wait() {
 #[tokio::test]
 async fn lan_status_regates_against_served_store_after_op_lock_wait() {
     use std::future::Future as _;
-    use std::task::{Context, Poll, Wake};
-
-    struct NoopWaker;
-    impl Wake for NoopWaker {
-        fn wake(self: Arc<Self>) {}
-    }
+    use std::task::{Context, Poll};
 
     let (app, _scratch) = lan_app().await;
     let state = app.state::<crate::state::AppState>();
     // branch-token is scoped to store-1, which is served initially.
     let op = state.local_api_op.lock().await;
     let mut door = Box::pin(status_door(&state, "branch-token"));
-    let waker = std::task::Waker::from(Arc::new(NoopWaker));
+    let waker = std::task::Waker::noop();
     assert!(
         matches!(
-            door.as_mut().poll(&mut Context::from_waker(&waker)),
+            door.as_mut().poll(&mut Context::from_waker(waker)),
             Poll::Pending
         ),
         "status door did not wait on the op lock"
@@ -1693,7 +1683,7 @@ async fn lan_status_regates_against_served_store_after_op_lock_wait() {
         let db = state.db.lock().await;
         kasirmu_core::Settings::set(&db, "local_api.store_id", "store-b").unwrap();
     }
-    drop(op);
+    drop(op); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let result = door.await;
     assert!(
         matches!(result, Err(AppError::PermissionDenied(_))),

@@ -778,7 +778,6 @@ def _shell_ladder_body() -> int:
     """
     import contextlib
     import io
-    import json as _json
     import tempfile
 
     def run(root_dir, *argv):
@@ -805,7 +804,7 @@ def _shell_ladder_body() -> int:
             (sc / "check.sh").write_text(
                 "".join('step "%s" run_cmd\n' % st for st in steps),
                 encoding="utf-8", newline="\n")
-            (sc / "gates.json").write_text(_json.dumps(manifest, indent=1),
+            (sc / "gates.json").write_text(json.dumps(manifest, indent=1),
                                            encoding="utf-8", newline="\n")
             # The default baseline grandfathers the fixture's own required
             # roster, so the pre-budget rungs grade only their own axis; the
@@ -817,7 +816,7 @@ def _shell_ladder_body() -> int:
                           "grandfathered_required_ids": req}
             if budget is not None:
                 (sc / "gate-budget-baseline.json").write_text(
-                    _json.dumps(budget, indent=1),
+                    json.dumps(budget, indent=1),
                     encoding="utf-8", newline="\n")
         for name, text in (workflows or {}).items():
             wf = base / ".github" / "workflows"
@@ -1004,7 +1003,7 @@ def _shell_ladder_body() -> int:
         def overwrite(root_dir, name, payload):
             (root_dir / "scripts" / name).write_text(
                 payload if isinstance(payload, str)
-                else _json.dumps(payload, indent=1),
+                else json.dumps(payload, indent=1),
                 encoding="utf-8", newline="\n")
 
         green_gate = {"id": "g1", "label": "G1", "status": "required",

@@ -194,7 +194,7 @@ export class TtlCache<T> {
 
   private hydrateFrom(storageKey: string): void {
     if (!this.persistence) return;
-    let raw: string | null = null;
+    let raw: string | null;
     try {
       raw = this.persistence.getItem(storageKey);
     } catch {

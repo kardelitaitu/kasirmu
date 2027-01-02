@@ -285,23 +285,23 @@ export const commands = {
 	 *  deferred because it is NOT additive there:
 	 * 
 	 *  * `Store::list_products(&self) -> Result<Vec<ProductWithDetails>, CoreError>`
-	 *    (`crates/kasirmu-core/src/db/products_crud.rs:47`) has no bound parameters,
+	 *    (`crates/kasirmu-core/src/db/products_crud.rs:41`) has no bound parameters,
 	 *    and it has ~40 call sites across `apps/`, `crates/`, `platform/` and
 	 *    `cli/` (plus core's own integration tests) — every one of which would need
-	 *    `None, None` threading. A new sibling `list_products_paged(limit, offset)`
-	 *    would be additive and safe; changing this signature is not.
+	 *    `None, None` threading. The sibling `list_products_bounded(limit, offset)`
+	 *    exists (`crates/kasirmu-core/src/db/products_crud.rs:54`); not adopted here yet.
 	 *  * The precedent for the sibling already exists in core and should be
 	 *    mirrored, not invented: `Store::list_sales_for_customer` does a real
-	 *    `LIMIT ?2 OFFSET ?3` (`crates/kasirmu-core/src/db/sales_crud.rs:432`) and
+	 *    `LIMIT ?2 OFFSET ?3` (`crates/kasirmu-core/src/db/sales_crud.rs:461`) and
 	 *    `Store::search_customers` clamps its page to `[1, 100]`
-	 *    (`crates/kasirmu-core/src/db/customers.rs:118-125`).
+	 *    (`crates/kasirmu-core/src/db/customers.rs:165`).
 	 * 
 	 *  Why the deferral is survivable for now: the catalog is entitlement-capped
 	 *  upstream — `SubscriptionTier::max_products()` returns `Some(10_000)` for
-	 *  Premium (`crates/kasirmu-core/src/subscription.rs:211`), and `None` for
-	 *  Enterprise (`:212`), i.e. **unlimited**. So 10k is the realistic ceiling on
+	 *  Premium (`foundation/src/subscription_tier.rs:155`), and `None` for
+	 *  Enterprise (`:156`), i.e. **unlimited**. So 10k is the realistic ceiling on
 	 *  Premium and this deferral is honest there; on Enterprise the read is
-	 *  genuinely unbounded and the sibling method above is the fix that matters.
+	 *  genuinely unbounded and adopting the sibling above is the fix that matters.
 	 */
 	listProductsScoped: (sessionToken: string, limit: number | null, offset: number | null, options?: InvokeOptions) => __TAURI_INVOKE<ProductDto_Serialize[]>("list_products_scoped", { sessionToken, limit, offset }, options),
 	/**  Fetch warehouse-tracked products only (excludes services) resolved from a session token. ADR #7. */
@@ -1924,7 +1924,7 @@ export const commands = {
 	 *  (`SYNC_MANAGE`), same order, same SQL. The one delta is the log text — this
 	 *  shell logs `"offline queue item deleted"` (line 444 here) where the bridge logs
 	 *  `"offline queue item deleted (scoped)"`
-	 *  (`crates/kasirmu-bridge/src/offline.rs:450`). §4 pins log text byte-identical, and
+	 *  (`crates/kasirmu-bridge/src/offline.rs:309`). §4 pins log text byte-identical, and
 	 *  the `resolve_boot_store` refusal set that precedent.
 	 * 
 	 *  This is a **decision rather than work**: reconcile the `(scoped)` suffix on
@@ -1941,7 +1941,7 @@ export const commands = {
 	 *  bridge's own helper — and the gate matches, so nothing but the log text
 	 *  differs: `"dead-lettered remote item requeued for sync retry"` here (line 520)
 	 *  against `"dead-lettered remote item requeued (scoped)"` in the twin
-	 *  (`crates/kasirmu-bridge/src/offline.rs:451`). §4 pins log text byte-identical.
+	 *  (`crates/kasirmu-bridge/src/offline.rs:331`). §4 pins log text byte-identical.
 	 */
 	requeueRemoteFailureScoped: (sessionToken: string, args: RequeueRemoteFailureArgs, options?: InvokeOptions) => __TAURI_INVOKE<null>("requeue_remote_failure_scoped", { sessionToken, args }, options),
 	/**
@@ -2199,8 +2199,10 @@ export const commands = {
 	 *  on BOTH the session store and the caller-supplied bound store — the
 	 *  signed binding steers boot into that store, so the session-store
 	 *  gate alone cannot answer for another store — and only then is the
-	 *  named terminal read. This door used to read the terminal first and
-	 *  gate with the plain non-scope-aware helper afterwards, so a scoped
+	 *  named terminal read, and the named instance must belong to the bound
+	 *  store before anything is signed or persisted. This door used to read
+	 *  the terminal first and gate with the plain non-scope-aware helper
+	 *  afterwards, so a scoped
 	 *  editor could bind the device into a store outside their assignment
 	 *  and any session holder could probe terminal existence ahead of the
 	 *  gate. Global assignments and legacy users without an assignment
@@ -2240,7 +2242,17 @@ export const commands = {
 	 *  trigger and distinguish subscription errors.
 	 */
 	registerTerminalScoped: (sessionToken: string, args: RegisterTerminalArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<RegisterTerminalResult>("register_terminal_scoped", { sessionToken, args }, options),
-	/**  Update an existing terminal resolved from a session token. ADR #7. */
+	/**
+	 *  Update an existing terminal resolved from a session token. ADR #7.
+	 * 
+	 *  Malformed `name`/`device_id` refuse Invalid before the session gate,
+	 *  the register door's shape: register strict-checks both fields, but
+	 *  update checked the name with `validate_not_empty` alone after the
+	 *  gate and the store read, so a padded/control rename answered with
+	 *  the session/permission result or the core store's validation error
+	 *  instead of the door's Invalid. The core store remains the backstop
+	 *  for direct writers.
+	 */
 	updateTerminalScoped: (sessionToken: string, args: UpdateTerminalArgs_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<UpdateTerminalResult>("update_terminal_scoped", { sessionToken, args }, options),
 	/**  Update a terminal's last_seen_at timestamp (heartbeat) resolved from a session token. ADR #7. */
 	pingTerminalScoped: (sessionToken: string, id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("ping_terminal_scoped", { sessionToken, id }, options),
@@ -5827,11 +5839,12 @@ export type EodReport_Deserialize = {
 	/**  Breakdown of receivable collections by tender method (e.g. cash, bank_transfer). */
 	receivable_breakdown?: PaymentBreakdown[],
 	/**
-	 *  One slice per currency traded on the business day, largest first.
+	 *  One slice per currency traded on the business day, largest
+	 *  amount first (by magnitude; a negative total carries money).
 	 * 
 	 *  `total_sales`, `total_revenue`, `payment_breakdown` and both discount
 	 *  figures describe [`Self::currency`] ONLY — the slice that carries the
-	 *  day's largest amount. A store that traded in two currencies that day
+	 *  day's largest amount by magnitude. A store that traded in two currencies that day
 	 *  finds the other slices here; the figures are never added together,
 	 *  because a sum of different currencies is a number true in none of them
 	 *  (EOD-MIXED-CURRENCY-SUM-01). `void_count`/`void_total` stay store-wide:
@@ -5875,11 +5888,12 @@ export type EodReport_Serialize = {
 	/**  Breakdown of receivable collections by tender method (e.g. cash, bank_transfer). */
 	receivable_breakdown: PaymentBreakdown[],
 	/**
-	 *  One slice per currency traded on the business day, largest first.
+	 *  One slice per currency traded on the business day, largest
+	 *  amount first (by magnitude; a negative total carries money).
 	 * 
 	 *  `total_sales`, `total_revenue`, `payment_breakdown` and both discount
 	 *  figures describe [`Self::currency`] ONLY — the slice that carries the
-	 *  day's largest amount. A store that traded in two currencies that day
+	 *  day's largest amount by magnitude. A store that traded in two currencies that day
 	 *  finds the other slices here; the figures are never added together,
 	 *  because a sum of different currencies is a number true in none of them
 	 *  (EOD-MIXED-CURRENCY-SUM-01). `void_count`/`void_total` stay store-wide:
@@ -8393,7 +8407,7 @@ export type MarkAuditReviewedArgs = {
  *  Display cadence served with the memo list. The backend is the single
  *  source of truth for the notification intervals — the UI schedules its polls
  *  from these values and never duplicates the literals (the spec's "coded as
- *  2× the shared base interval" lives in `kasirmu_core::memo`, not in TypeScript).
+ *  2× the shared base interval" lives in `crate::memo`, not in TypeScript).
  */
 export type MemoCadenceDto = {
 	/**  Base notification interval in seconds (all non-KDS surfaces). */
@@ -8582,8 +8596,9 @@ export type MenuEngineeringRow = {
 	 *  USD line and an IDR line produced one total that was not money in any
 	 *  currency — and the screen, having no code to read, formatted it with
 	 *  the workspace default. Rows are now grouped per (product, currency)
-	 *  and this field is what lets the UI label them correctly. It is always
-	 *  non-empty: `sale_lines.currency` is NOT NULL.
+	 *  and this field is what lets the UI label them correctly. It is a
+	 *  validated ISO-4217 code: a stored garbage code refuses the report
+	 *  rather than denominating the row's money in no currency.
 	 */
 	currency: string,
 };
@@ -12097,6 +12112,14 @@ export type SaleLineMargin = {
 	 *  total — a 20% discount read as a margin above 100% of revenue.
 	 */
 	margin_minor: number,
+	/**
+	 *  Normalised ISO-4217 code denominating every minor-unit figure
+	 *  on this row, from the line's stored currency. The row carried
+	 *  no code before, so consumers formatted the margin with the
+	 *  sale total's currency — wrong whenever the line's stored code
+	 *  differed, and unlabelled money when it was garbage.
+	 */
+	currency: string,
 	/**
 	 *  Margin as a percentage of the line total (`margin / total × 100`).
 	 *  0.0 when the line total is non-positive. Negative for loss-leader lines.

@@ -164,8 +164,10 @@ class AtRestKeyStoreTest {
         }
 
         override fun getAll(): MutableMap<String, *> = HashMap(memory)
-        override fun getString(key: String?, defValue: String?): String? =
-            memory[key] as String? ?: defValue
+        override fun getString(key: String?, defValue: String?): String? {
+            val value = memory[key] ?: return defValue
+            return value as String
+        }
         override fun getStringSet(
             key: String?, defValues: MutableSet<String>?
         ): MutableSet<String>? = defValues

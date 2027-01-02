@@ -552,7 +552,7 @@ pub(crate) fn read_config_and_pending(
 async fn refresh_persisted_api_key(db: &DbConnection, server_url: &str) -> bool {
     // ADR sync-auth-hardening P3: prefer terminal client credentials when
     // the device is paired; fall back to the admin key / open mint.
-    let (terminal_id, terminal_secret) = {
+    let (terminal_id, terminal_secret, demoted) = {
         let db_clone = db.clone();
         tokio::task::spawn_blocking(move || {
             let conn = db_clone.blocking_lock();
@@ -564,35 +564,48 @@ async fn refresh_persisted_api_key(db: &DbConnection, server_url: &str) -> bool 
             // WEAKER auth path chosen by an integrity failure rather than by
             // configuration. Logged at error so the operator can tell the two
             // apart; the `None` still routes to the fallback deliberately.
-            let terminal_id = match Settings::get_sync_terminal_id(store.conn()) {
-                Ok(v) => v,
+            let (terminal_id, id_demoted) = match Settings::get_sync_terminal_id(store.conn()) {
+                Ok(v) => (v, false),
                 Err(e) => {
                     tracing::error!(
                         error = %e,
                         "sync terminal id could not be decrypted; falling back to admin-key auth"
                     );
-                    None
+                    (None, true)
                 }
             };
-            let terminal_secret = match Settings::get_sync_terminal_secret(store.conn()) {
-                Ok(v) => v,
+            let (terminal_secret, secret_demoted) = match Settings::get_sync_terminal_secret(store.conn()) {
+                Ok(v) => (v, false),
                 Err(e) => {
                     tracing::error!(
                         error = %e,
                         "sync terminal secret could not be decrypted; falling back to admin-key auth"
                     );
-                    None
+                    (None, true)
                 }
             };
-            (terminal_id, terminal_secret)
+            // Demoted = paired credential undecryptable or half-present.
+            // Such a fallback must not present the legacy full_access
+            // opt-in: an integrity failure must not widen privilege.
+            let demoted = id_demoted
+                || secret_demoted
+                || terminal_id.is_some() != terminal_secret.is_some();
+            (terminal_id, terminal_secret, demoted)
         })
         .await
-        .unwrap_or((None, None))
+        .unwrap_or((None, None, true))
     };
     let token = match (terminal_id, terminal_secret) {
         (Some(id), Some(secret)) => {
             kasirmu_core::sync_client::request_token_client_credentials(server_url, &id, &secret)
                 .await
+        }
+        _ if demoted => {
+            kasirmu_core::sync_client::request_token_demoted_fallback(
+                server_url,
+                kasirmu_core::sync_client::admin_key_from_env().as_deref(),
+            )
+            .await
         }
         _ => {
             kasirmu_core::sync_client::request_token(

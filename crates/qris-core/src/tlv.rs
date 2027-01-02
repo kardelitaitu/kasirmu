@@ -153,7 +153,7 @@ pub(crate) fn encode_nested(
     outer_tag: u8,
     inner_fields: &[(u8, &str)],
 ) -> Result<String, QrisError> {
-    let mut inner = String::new();
+    let mut inner = String::default();
     for (t, v) in inner_fields {
         inner.push_str(&encode_field(*t, v)?);
     }

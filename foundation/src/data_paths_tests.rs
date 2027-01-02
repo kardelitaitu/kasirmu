@@ -270,7 +270,7 @@ fn resolve_export_types_wildcard_selection_and_refusals() {
         vec!["bogus".to_string()],
         vec!["all".to_string(), "products".to_string()],
         vec!["products,".to_string()],
-        vec![String::new()],
+        vec![String::default()],
     ] {
         let err = resolve_export_types(&tokens).unwrap_err();
         assert!(

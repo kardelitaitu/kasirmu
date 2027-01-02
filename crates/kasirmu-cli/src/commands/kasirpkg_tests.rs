@@ -816,7 +816,7 @@ fn profile_with_pii() -> kasirmu_core::db::profile::UserProfile {
         monthly_take_home_minor: Some(PII_MONTHLY_PAY_MINOR),
         emergency_contact_name: Some("Bob".into()),
         emergency_contact_phone: Some("+14155550987".into()),
-        ..Default::default()
+        ..kasirmu_core::db::profile::UserProfile::default()
     }
 }
 
@@ -3600,6 +3600,125 @@ fn kasirpkg_import_open_refuses_fifo_swapped_in_after_stat() {
     let (_file, metadata) = super::import::open_package_file(regular.to_str().unwrap()).unwrap();
     assert!(metadata.is_file(), "a regular file still opens");
     assert_eq!(metadata.len(), 13, "handle metadata describes the file");
+}
+
+/// The package doors open `O_NONBLOCK` (FIFO refusal above) and the
+/// flag stays set for the I/O that follows, so both directions must
+/// tolerate `WouldBlock` and prove completeness. A short read used
+/// to reach the decryptor and surface as "wrong password or corrupt
+/// data" for a package export had just reported writing; it now
+/// refuses by name as a truncated read.
+#[test]
+fn kasirpkg_package_io_tolerates_would_block_and_refuses_short_reads() {
+    struct WouldBlockThenData {
+        blocked: bool,
+        data: std::io::Cursor<Vec<u8>>,
+    }
+    impl std::io::Read for WouldBlockThenData {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if !self.blocked {
+                self.blocked = true;
+                return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock));
+            }
+            self.data.read(buf)
+        }
+    }
+
+    let reader = WouldBlockThenData {
+        blocked: false,
+        data: std::io::Cursor::new(b"package-bytes".to_vec()),
+    };
+    let bytes = super::import::read_package_bytes(reader, 13, "quiet.kasirpkg").unwrap();
+    assert_eq!(
+        bytes, b"package-bytes",
+        "a WouldBlock read is retried, not fatal"
+    );
+
+    let short = std::io::Cursor::new(b"abc".to_vec());
+    let err = super::import::read_package_bytes(short, 13, "quiet.kasirpkg")
+        .expect_err("a short read must refuse, not reach the decryptor");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("only 3 byte(s) could be read"),
+        "the refusal names the truncation, got: {rendered}"
+    );
+    assert!(
+        !rendered.contains("wrong password"),
+        "a truncated read is not a password failure, got: {rendered}"
+    );
+
+    struct WouldBlockPartialWriter {
+        blocked: bool,
+        written: Vec<u8>,
+    }
+    impl std::io::Write for WouldBlockPartialWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if !self.blocked {
+                self.blocked = true;
+                return Err(std::io::Error::from(std::io::ErrorKind::WouldBlock));
+            }
+            let accepted = buf.len().min(2);
+            self.written.extend_from_slice(&buf[..accepted]);
+            Ok(accepted)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut writer = WouldBlockPartialWriter {
+        blocked: false,
+        written: Vec::new(),
+    };
+    super::write_all_tolerating_would_block(&mut writer, b"package-bytes").unwrap();
+    assert_eq!(
+        writer.written, b"package-bytes",
+        "WouldBlock and partial writes still land every byte"
+    );
+}
+
+/// Export must never report success over a package that does not
+/// reopen under its own password: the first unopenable attempt is
+/// re-encrypted once (fresh salt/nonce), and a second failure
+/// refuses instead of writing the bad package.
+#[test]
+fn kasirpkg_export_verifies_package_reopens_and_reencrypts_once() {
+    let payload = KasirpkgPayload {
+        products: Vec::new(),
+        categories: Vec::new(),
+        sales: None,
+        customers: None,
+        users: None,
+        settings: None,
+    };
+    let real = export_kasirpkg(PWD, "Store", "0.0.0", Vec::new(), HashMap::new(), &payload)
+        .expect("a real package encrypts");
+
+    let attempts = std::cell::Cell::new(0usize);
+    let verified = super::encrypt_package_verified(PWD, || {
+        attempts.set(attempts.get() + 1);
+        if attempts.get() == 1 {
+            Ok(vec![0u8; 600])
+        } else {
+            Ok(real.clone())
+        }
+    })
+    .expect("the re-encrypted package verifies");
+    assert_eq!(verified, real, "the verified bytes are the second attempt");
+    assert_eq!(attempts.get(), 2, "exactly one re-encrypt is attempted");
+
+    let attempts = std::cell::Cell::new(0usize);
+    let err = super::encrypt_package_verified(PWD, || {
+        attempts.set(attempts.get() + 1);
+        Ok(vec![0u8; 600])
+    })
+    .expect_err("a package that never reopens must refuse");
+    assert_eq!(attempts.get(), 2, "the retry is bounded to one re-encrypt");
+    let rendered = format!("{err:#}");
+    assert!(
+        rendered.contains("refusing to write a package that cannot be imported"),
+        "the refusal says nothing was written, got: {rendered}"
+    );
 }
 
 /// CLI-IMPORT-DUPLICATE-IDENTITY-01: an export reads each arm from a table

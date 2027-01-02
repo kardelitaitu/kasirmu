@@ -25,7 +25,7 @@ fn update_urls_must_be_https_outside_loopback() {
         "http://example.com/a.apk",
         "http://192.168.1.10/a.apk",
         "ftp://example.com/a.apk",
-        "file:///data/local/tmp/a.apk",
+        "file:///data/local/a.apk",
         "https://user:pass@example.com/a.apk",
         // Credentials refuse even on loopback HTTP: the guard is
         // credential-free first, loopback second.
@@ -149,7 +149,7 @@ async fn redirect_fixture(
                 routes
                     .get(&path)
                     .cloned()
-                    .unwrap_or((404, None, String::new()));
+                    .unwrap_or((404, None, String::default()));
             let location = location
                 .map(|target| format!("Location: {target}\r\n"))
                 .unwrap_or_default();
@@ -187,7 +187,7 @@ async fn s35a_redirect_policy_follows_a_trusted_loopback_hop() {
     let routes = std::collections::HashMap::from([
         (
             "/start".to_string(),
-            (302, Some("/final".to_string()), String::new()),
+            (302, Some("/final".to_string()), String::default()),
         ),
         (
             "/final".to_string(),
@@ -225,7 +225,7 @@ async fn s35a_redirect_policy_refuses_a_hop_leaving_the_trust_boundary() {
     ] {
         let routes = std::collections::HashMap::from([(
             "/start".to_string(),
-            (302, Some(target.to_string()), String::new()),
+            (302, Some(target.to_string()), String::default()),
         )]);
         let (base, seen, server) = redirect_fixture(routes).await;
 
@@ -257,7 +257,7 @@ async fn s35a_redirect_policy_follows_five_hops_then_refuses() {
     // instead of looping a manifest fetch forever.
     let routes = std::collections::HashMap::from([(
         "/loop".to_string(),
-        (302, Some("/loop".to_string()), String::new()),
+        (302, Some("/loop".to_string()), String::default()),
     )]);
     let (base, seen, server) = redirect_fixture(routes).await;
 

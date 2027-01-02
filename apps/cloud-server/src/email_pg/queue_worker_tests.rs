@@ -13,6 +13,8 @@
 use super::*;
 use chrono::{FixedOffset, TimeZone, Utc};
 
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 fn schedule(cadence: &str, timezone: &str) -> ReportScheduleConfig {
     ReportScheduleConfig {
         enabled: true,
@@ -303,7 +305,7 @@ async fn timestamp_failure_repoll_sends_nobody_pg() {
     })
     .await
     .unwrap();
-    assert!(undelivered.is_empty());
+    assert_eq!(undelivered, []);
 
     let attempts_send = attempts.clone();
     let sent = deliver_and_close_pg(
@@ -410,7 +412,7 @@ fn parse_recipients_pg_refuses_blank_entries_by_position() {
     assert!(err.contains("#2"), "{err}");
     assert!(err.contains("empty"), "{err}");
     // Empty list is not an error here; the caller warns and skips.
-    assert!(parse_recipients_pg(&[]).unwrap().is_empty());
+    assert_eq!(parse_recipients_pg(&[]).unwrap(), []);
     // Display-name form dedupes against the bare canonical address.
     let parsed = parse_recipients_pg(&[
         "Owner <owner@example.test>".to_string(),
@@ -529,7 +531,7 @@ async fn filter_undelivered_preserves_order_and_drops_delivered() {
 // burn the period and the corrected config could never send.
 
 async fn queue_worker_pg_pool() -> Option<Pool> {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     match crate::db::DbPool::connect_postgres(&url, false, 20, true).await {
         Ok(crate::db::DbPool::Postgres(pool)) => Some(pool),
@@ -708,6 +710,20 @@ async fn pg_integration_cycle_continues_past_a_tenant_refusal() {
     cleanup_queue_tenant(&pool, &good).await;
 }
 
+/// One refusal-arm case: `(label, send_at, recipients, host, from,
+/// expected error fragment)`. Named because the six-field tuple trips
+/// `clippy::type_complexity` under `-D warnings`, and the name keeps
+/// which `&str` is the host and which the from-address readable at the
+/// table below.
+type RefusalArmCase<'a> = (
+    &'a str,
+    String,
+    Vec<String>,
+    &'a str,
+    &'a str,
+    Option<&'a str>,
+);
+
 /// Misconfiguration and not-due arms refuse/skip before any claim, so
 /// fixing the config inside the window can still send: empty recipient
 /// list and a not-due schedule are quiet no-ops; an empty SMTP host
@@ -723,16 +739,7 @@ async fn pg_integration_refusal_arms_never_burn_the_period() {
         .format("%H:%M")
         .to_string();
 
-    // (label, send_at, recipients, host, from, expected error fragment)
-    type RefusalCase<'a> = (
-        &'a str,
-        String,
-        Vec<String>,
-        &'a str,
-        &'a str,
-        Option<&'a str>,
-    );
-    let cases: Vec<RefusalCase<'_>> = vec![
+    let cases: Vec<RefusalArmCase<'_>> = vec![
         (
             "empty-recipients",
             due_now.clone(),

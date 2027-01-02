@@ -58,11 +58,9 @@ fn list_legal_entities_is_tenant_scoped() {
     let default_entities = store.list_legal_entities("default").unwrap();
     assert_eq!(default_entities.len(), 1);
     assert_eq!(default_entities[0].name, "Default Legal Entity");
-    assert!(
-        store
-            .list_legal_entities("tenant-without-rows")
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        store.list_legal_entities("tenant-without-rows").unwrap(),
+        []
     );
 }
 
@@ -75,8 +73,8 @@ fn location_assignment_rejects_cross_tenant_entity() {
         tenant_id: "tenant-2".into(),
         name: "Tenant 2 Entity".into(),
         legal_name: "Tenant 2 Entity".into(),
-        registration_number: String::new(),
-        tax_id: String::new(),
+        registration_number: String::default(),
+        tax_id: String::default(),
         status: "active".into(),
         created_at: "2026-09-06T10:00:00Z".into(),
         updated_at: "2026-09-06T10:00:00Z".into(),
@@ -114,8 +112,8 @@ fn location_assignment_changes_entity_within_tenant() {
         tenant_id: "default".into(),
         name: "Secondary Entity".into(),
         legal_name: "Secondary Entity".into(),
-        registration_number: String::new(),
-        tax_id: String::new(),
+        registration_number: String::default(),
+        tax_id: String::default(),
         status: "active".into(),
         created_at: "2026-09-06T10:00:00Z".into(),
         updated_at: "2026-09-06T10:00:00Z".into(),

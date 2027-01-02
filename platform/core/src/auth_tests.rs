@@ -78,7 +78,7 @@ fn login_session_missing_permissions_defaults_empty() {
     let json =
         r##"{"user_id":"u1","display_name":"Alice","role_name":"staff","role_id":"role-staff"}"##;
     let back: LoginSession = serde_json::from_str(json).unwrap();
-    assert!(back.permissions.is_empty());
+    assert_eq!(back.permissions, [] as [std::string::String; 0]);
 }
 
 #[test]

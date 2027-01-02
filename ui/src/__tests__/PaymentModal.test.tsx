@@ -99,8 +99,8 @@ const {
 } = vi.hoisted(() => ({
   // Held by reference so a test can make the store-default read refuse. Both
   // this and the rate list are gated on permissions::SETTINGS_READ
-  // (crates/kasirmu-bridge/src/currency.rs:262 and :107), which the picker
-  // read is NOT (:72-86) -- so one of them can be refused while the picker
+  // (crates/kasirmu-bridge/src/currency.rs:251 and :96), which the picker
+  // read is NOT (:61-75) -- so one of them can be refused while the picker
   // answers, and the modal has to say which.
   mockGetDefaultCurrencyScoped: vi.fn(() => Promise.resolve('USD')),
   mockListCurrenciesScoped: vi.fn(() =>
@@ -1101,7 +1101,7 @@ describe('PaymentModal — rendering & fast interaction', () => {
 // rather than exposing a defect.
 //
 // What it was, because the guard is only meaningful with the history:
-// PosScreen.tsx:1198 passes `promotionIds={appliedPromotions.map((p) => p.id)}` --
+// PosScreen.tsx:3708 passes `promotionIds={appliedPromotions.map((p) => p.id)}` --
 // a fresh array on every parent render. Both callbacks read it and, at the time,
 // neither listed it in its deps; eslint reported that at two now-different lines,
 // but only as a *warning*, and `eslint .` exits 0 with warnings, so nothing gated
@@ -1237,8 +1237,8 @@ describe('PaymentModal — a failed rate read cannot be settled in', () => {
 describe('PaymentModal — a refused currency read cannot be settled in', () => {
   // The three first-load reads were ONE `Promise.all` behind a single `.catch`
   // that toasted. `list_currencies_scoped` gates nothing
-  // (crates/kasirmu-bridge/src/currency.rs:72-86) while the rate list and the
-  // store default both require permissions::SETTINGS_READ (:262 and :107), so a
+  // (crates/kasirmu-bridge/src/currency.rs:61-75) while the rate list and the
+  // store default both require permissions::SETTINGS_READ (:251 and :96), so a
   // cashier who may take a payment here is routinely refused both of those, and
   // the old shape emptied the picker and printed the sale's own currency as the
   // store default with nothing on screen to say so.

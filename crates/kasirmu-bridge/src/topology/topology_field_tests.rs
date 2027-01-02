@@ -12,7 +12,7 @@ use super::*;
 fn node_empty_id() {
     let json = r#"{"id":"","type":"store","name":"No ID","x":0,"y":0}"#;
     let node: TopologyNodePayload = serde_json::from_str(json).unwrap();
-    assert!(node.id.is_empty());
+    assert_eq!(node.id, "");
 }
 
 #[test]
@@ -26,7 +26,7 @@ fn node_empty_type() {
 fn node_empty_name() {
     let json = r#"{"id":"n1","type":"store","name":"","x":0,"y":0}"#;
     let node: TopologyNodePayload = serde_json::from_str(json).unwrap();
-    assert!(node.name.is_empty());
+    assert_eq!(node.name, "");
 }
 
 #[test]
@@ -210,21 +210,21 @@ fn node_long_name_roundtrip() {
 fn wire_empty_id() {
     let json = r#"{"id":"","from_node_id":"a","to_node_id":"b"}"#;
     let wire: TopologyWirePayload = serde_json::from_str(json).unwrap();
-    assert!(wire.id.is_empty());
+    assert_eq!(wire.id, "");
 }
 
 #[test]
 fn wire_empty_from_node() {
     let json = r#"{"id":"w1","from_node_id":"","to_node_id":"b"}"#;
     let wire: TopologyWirePayload = serde_json::from_str(json).unwrap();
-    assert!(wire.from_node_id.is_empty());
+    assert_eq!(wire.from_node_id, "");
 }
 
 #[test]
 fn wire_empty_to_node() {
     let json = r#"{"id":"w1","from_node_id":"a","to_node_id":""}"#;
     let wire: TopologyWirePayload = serde_json::from_str(json).unwrap();
-    assert!(wire.to_node_id.is_empty());
+    assert_eq!(wire.to_node_id, "");
 }
 
 #[test]
@@ -284,9 +284,9 @@ fn wire_missing_required_field_fails() {
 fn wire_empty_required_fields_roundtrip() {
     let json = r#"{"id":"","from_node_id":"","to_node_id":""}"#;
     let wire: TopologyWirePayload = serde_json::from_str(json).unwrap();
-    assert!(wire.id.is_empty());
-    assert!(wire.from_node_id.is_empty());
-    assert!(wire.to_node_id.is_empty());
+    assert_eq!(wire.id, "");
+    assert_eq!(wire.from_node_id, "");
+    assert_eq!(wire.to_node_id, "");
 }
 
 #[test]

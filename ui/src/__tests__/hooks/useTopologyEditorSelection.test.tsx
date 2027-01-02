@@ -110,27 +110,27 @@ describe('useTopologyEditorSelection', () => {
     expect(hook.result.current.wireId).toBeNull();
   });
 
-  it('pruneSelection removes invalid node ids', () => {
+  it('pruneSelection removes dangling node ids', () => {
     act(() => {
       hook.result.current.selectMany(['n1', 'n2', 'n3'], 'n2');
     });
 
     act(() => {
-      hook.result.current.pruneSelection(new Set(['n1', 'n3']), 'w1');
+      hook.result.current.pruneSelection(new Set(['n2']), null);
     });
 
     expect(hook.result.current.nodeId).toBeNull(); // primary n2 was removed
     expect(hook.result.current.nodeIds).toEqual(new Set(['n1', 'n3']));
-    expect(hook.result.current.wireId).toBeNull(); // wire not in validWireId
+    expect(hook.result.current.wireId).toBeNull();
   });
 
-  it('pruneSelection keeps valid primary', () => {
+  it('pruneSelection keeps a primary that is not dangling', () => {
     act(() => {
       hook.result.current.selectMany(['n1', 'n2', 'n3'], 'n2');
     });
 
     act(() => {
-      hook.result.current.pruneSelection(new Set(['n1', 'n2', 'n3']), 'w1');
+      hook.result.current.pruneSelection(new Set(), null);
     });
 
     expect(hook.result.current.nodeId).toBe('n2');
@@ -138,7 +138,19 @@ describe('useTopologyEditorSelection', () => {
     expect(hook.result.current.wireId).toBeNull();
   });
 
-  it('pruneSelection keeps valid wire', () => {
+  it('pruneSelection keeps a wire that is not dangling', () => {
+    act(() => {
+      hook.result.current.selectWire('w1');
+    });
+
+    act(() => {
+      hook.result.current.pruneSelection(new Set(), null);
+    });
+
+    expect(hook.result.current.wireId).toBe('w1');
+  });
+
+  it('pruneSelection clears the dangling wire', () => {
     act(() => {
       hook.result.current.selectWire('w1');
     });
@@ -147,19 +159,38 @@ describe('useTopologyEditorSelection', () => {
       hook.result.current.pruneSelection(new Set(), 'w1');
     });
 
-    expect(hook.result.current.wireId).toBe('w1');
+    expect(hook.result.current.wireId).toBeNull();
   });
 
-  it('pruneSelection clears invalid wire', () => {
+  it('a stale prune cannot clear a selection made after its snapshot', () => {
+    // Regression (PR202 UI flake, bend handle null): the prune effect's
+    // closure is a render snapshot whose passive flush can land AFTER a
+    // wire click queued a fresh selection. The old valid-set prune from
+    // that snapshot (no wire selected then) cleared the fresh selection
+    // while the click's direction cycle still landed. A prune now names
+    // only the ids its snapshot proved dangling, so a stale dispatch —
+    // nothing dangling then, or a different wire dangling then — leaves
+    // the newer selection untouched.
     act(() => {
-      hook.result.current.selectWire('w1');
+      hook.result.current.selectWire('w-fresh');
     });
+    act(() => {
+      hook.result.current.pruneSelection(new Set(), null);
+    });
+    expect(hook.result.current.wireId).toBe('w-fresh');
+    act(() => {
+      hook.result.current.pruneSelection(new Set(['n-gone']), 'w-gone');
+    });
+    expect(hook.result.current.wireId).toBe('w-fresh');
 
     act(() => {
-      hook.result.current.pruneSelection(new Set(), 'w2');
+      hook.result.current.selectMany(['n-fresh'], 'n-fresh');
     });
-
-    expect(hook.result.current.wireId).toBeNull();
+    act(() => {
+      hook.result.current.pruneSelection(new Set(['n-gone']), 'w-gone');
+    });
+    expect(hook.result.current.nodeId).toBe('n-fresh');
+    expect(hook.result.current.nodeIds).toEqual(new Set(['n-fresh']));
   });
 
   it('selectOnly after selectWire clears wire', () => {
@@ -251,39 +282,40 @@ describe('topologySelectionReducer (unit)', () => {
     expect(state).toEqual({ nodeId: null, nodeIds: new Set(), wireId: null });
   });
 
-  it('prune removes invalid node ids and keeps valid primary', () => {
+  it('prune removes dangling node ids and the dangling wire', () => {
     const withSelection: TopologySelectionState = { nodeId: 'n2', nodeIds: new Set(['n1', 'n2', 'n3']), wireId: 'w1' };
-    const state = topologySelectionReducer(withSelection, { type: 'prune', validNodeIds: new Set(['n1', 'n3']), validWireId: 'w2' });
-    expect(state.nodeId).toBeNull(); // n2 not in validNodeIds
+    const state = topologySelectionReducer(withSelection, { type: 'prune', danglingNodeIds: new Set(['n2']), danglingWireId: 'w1' });
+    expect(state.nodeId).toBeNull(); // primary n2 dangling
     expect(state.nodeIds).toEqual(new Set(['n1', 'n3']));
-    expect(state.wireId).toBeNull(); // w1 not equal to validWireId w2
+    expect(state.wireId).toBeNull(); // w1 dangling
   });
 
-  it('prune keeps valid primary and wire', () => {
+  it('prune keeps a primary and wire that are not dangling', () => {
     const withSelection: TopologySelectionState = { nodeId: 'n2', nodeIds: new Set(['n1', 'n2', 'n3']), wireId: 'w1' };
-    const state = topologySelectionReducer(withSelection, { type: 'prune', validNodeIds: new Set(['n1', 'n2', 'n3']), validWireId: 'w1' });
+    const state = topologySelectionReducer(withSelection, { type: 'prune', danglingNodeIds: new Set(), danglingWireId: null });
     expect(state.nodeId).toBe('n2');
     expect(state.nodeIds).toEqual(new Set(['n1', 'n2', 'n3']));
     expect(state.wireId).toBe('w1');
   });
 
-  it('prune with null validWireId clears wire', () => {
-    const withWire: TopologySelectionState = { nodeId: null, nodeIds: new Set(), wireId: 'w1' };
-    const state = topologySelectionReducer(withWire, { type: 'prune', validNodeIds: new Set(), validWireId: null });
-    expect(state.wireId).toBeNull();
+  it('prune naming a different wire leaves the selected wire alone', () => {
+    // The stale-snapshot case: the dispatching render had another wire
+    // dangling (or none selected); the wire selected since must survive.
+    const withWire: TopologySelectionState = { nodeId: null, nodeIds: new Set(), wireId: 'w-fresh' };
+    const state = topologySelectionReducer(withWire, { type: 'prune', danglingNodeIds: new Set(), danglingWireId: 'w-gone' });
+    expect(state.wireId).toBe('w-fresh');
   });
 
-  it('prune with empty validNodeIds clears primary', () => {
+  it('prune naming the primary as dangling clears it', () => {
     const withSelection: TopologySelectionState = { nodeId: 'n1', nodeIds: new Set(['n1']), wireId: null };
-    const state = topologySelectionReducer(withSelection, { type: 'prune', validNodeIds: new Set(), validWireId: null });
+    const state = topologySelectionReducer(withSelection, { type: 'prune', danglingNodeIds: new Set(['n1']), danglingWireId: null });
     expect(state.nodeId).toBeNull();
     expect(state.nodeIds).toEqual(new Set());
   });
 
-  it('prune returns equivalent state if nothing changed', () => {
+  it('prune returns the same state if nothing it names is selected', () => {
     const withSelection: TopologySelectionState = { nodeId: 'n1', nodeIds: new Set(['n1']), wireId: 'w1' };
-    const state = topologySelectionReducer(withSelection, { type: 'prune', validNodeIds: new Set(['n1']), validWireId: 'w1' });
-    expect(state).toEqual(withSelection);
-    // Note: reducer creates new object even when unchanged (intentional for React state updates)
+    const state = topologySelectionReducer(withSelection, { type: 'prune', danglingNodeIds: new Set(['n-gone']), danglingWireId: 'w-gone' });
+    expect(state).toBe(withSelection);
   });
 });

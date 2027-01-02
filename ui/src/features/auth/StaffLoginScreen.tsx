@@ -175,6 +175,69 @@ type Step = 'username' | 'pin';
 
 const LOCKOUT_DURATION_MS = 30_000;
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function StaffLoginBottomBar({ step }: { step: Step }) {
+  const { l10n } = useLocalization();
+  return (
+    <>
+    {/* ── Bottom bar: step indicator (12%) ──────────────── */}
+    <div className="staff-login-bottom-bar">
+      <div
+        className="staff-login-steps"
+        role="status"
+        aria-label={l10n.getString('staff-login-progress-aria')}
+      >
+        <span className={`staff-login-step-dot ${step === 'username' ? 'staff-login-step-dot--active' : 'staff-login-step-dot--done'}`} />
+        <span className="staff-login-step-line" />
+        <span className={`staff-login-step-dot ${step === 'pin' ? 'staff-login-step-dot--active' : ''}`} />
+      </div>
+    </div>
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function StaffLoginFooter({
+  currentVersion,
+  buildId,
+  lastLogin,
+}: {
+  currentVersion: string;
+  buildId: string;
+  lastLogin: string | null;
+}) {
+  const { l10n } = useLocalization();
+  return (
+    <>
+  {/* ── Footer: version + copyright + sync status ────── */}
+  <div className="staff-login-footer">
+    <div className="staff-login-footer-left">
+      {/* Version and build id, from the shared formatter rather than a
+          literal. The build id is rendered as text, not a `title=`: native
+          titles are the banned square tooltip (nativeTooltipCompliance). */}
+      <span className="staff-login-footer-version">
+        {formatDisplayVersion(currentVersion, null, buildId)}
+      </span>
+      <Localized id="staff-login-copyright">
+        <span className="staff-login-footer-copyright">&copy; 2026 kasir.mu. All rights reserved.</span>
+      </Localized>
+      {lastLogin && (
+        <span
+          className="staff-login-last-login"
+          title={requiredLocalized(l10n, 'staff-login-last-login-title')}
+        >
+          {requiredLocalized(l10n, 'staff-login-last-login', { time: lastLogin })}
+        </span>
+      )}
+    </div>
+    <div className="staff-login-footer-right">
+      <StatusBar />
+    </div>
+  </div>
+    </>
+  );
+}
+
 /** Staff login screen — two-step authentication flow with username entry followed by PIN pad input and shake animation on error. */
 export default function StaffLoginScreen() {
   const { l10n } = useLocalization();
@@ -836,45 +899,10 @@ export default function StaffLoginScreen() {
 
         </div>
 
-        {/* ── Bottom bar: step indicator (12%) ──────────────── */}
-        <div className="staff-login-bottom-bar">
-          <div
-            className="staff-login-steps"
-            role="status"
-            aria-label={l10n.getString('staff-login-progress-aria')}
-          >
-            <span className={`staff-login-step-dot ${step === 'username' ? 'staff-login-step-dot--active' : 'staff-login-step-dot--done'}`} />
-            <span className="staff-login-step-line" />
-            <span className={`staff-login-step-dot ${step === 'pin' ? 'staff-login-step-dot--active' : ''}`} />
-          </div>
-        </div>
+        <StaffLoginBottomBar step={step} />
       </div>
 
-      {/* ── Footer: version + copyright + sync status ────── */}
-      <div className="staff-login-footer">
-        <div className="staff-login-footer-left">
-          {/* Version and build id, from the shared formatter rather than a
-              literal. The build id is rendered as text, not a `title=`: native
-              titles are the banned square tooltip (nativeTooltipCompliance). */}
-          <span className="staff-login-footer-version">
-            {formatDisplayVersion(currentVersion, null, buildId)}
-          </span>
-          <Localized id="staff-login-copyright">
-            <span className="staff-login-footer-copyright">&copy; 2026 kasir.mu. All rights reserved.</span>
-          </Localized>
-          {lastLogin && (
-            <span
-              className="staff-login-last-login"
-              title={requiredLocalized(l10n, 'staff-login-last-login-title')}
-            >
-              {requiredLocalized(l10n, 'staff-login-last-login', { time: lastLogin })}
-            </span>
-          )}
-        </div>
-        <div className="staff-login-footer-right">
-          <StatusBar />
-        </div>
-      </div>
+      <StaffLoginFooter currentVersion={currentVersion} buildId={buildId} lastLogin={lastLogin} />
     </div>
   );
 }

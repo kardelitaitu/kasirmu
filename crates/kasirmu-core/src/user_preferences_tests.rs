@@ -153,7 +153,7 @@ fn set_batch_refuses_empty_and_overlong_keys_and_writes_nothing() {
     // Legitimate keys are short identifiers (longest today:
     // `resto_rcpt_thousands_sep`, 24 bytes); 128 bytes is the cap.
     let conn = setup_db();
-    for key in [String::new(), "k".repeat(129)] {
+    for key in [String::default(), "k".repeat(129)] {
         let err = UserPreferences::set_batch(&conn, "user-1", &[(key, "v".into())])
             .expect_err("an empty or overlong key must be refused");
         assert!(

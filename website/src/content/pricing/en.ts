@@ -154,7 +154,7 @@ export const featureRows: FeatureRow[] = [
   { label: 'Sales history', values: { free: '3 months', plus: '1 year', pro: '5 years', premium: 'Unlimited', enterprise: 'Unlimited' } },
   // Payment rails. Authority: subscription-tiers.md §3 "Payments" and
   // SubscriptionTier::supports_qris / supports_stripe in
-  // crates/kasirmu-core/src/subscription/tier.rs — Stripe opens at Pro, and the
+  // foundation/src/subscription_tier.rs — Stripe opens at Pro, and the
   // Midtrans wallet/card gateway at Plus. Dynamic amount QRIS is the deliberate
   // exception: the owner's ruling of 2026-09-29 makes it available on Free,
   // which is what the QRIS landing page ("Both ship on every plan, including
@@ -185,9 +185,9 @@ export const featureRows: FeatureRow[] = [
   { label: 'Daily Sales Dashboard', values: { free: false, plus: true, pro: true, premium: true, enterprise: true } },
   { label: 'Reports & analytics', values: { free: false, plus: false, pro: true, premium: true, enterprise: true } },
   // Hand-pinned rows (parity test HAND_ROWS): Memo, whitelabel and scheduled
-  // emails are packaging intent with no tier.rs
+  // emails are packaging intent with no subscription_tier.rs
   // accessor; Full audit logging is enforced by the bridge audit
-  // predicate (Premium+), also outside tier.rs. Enforcement brief:
+  // predicate (Premium+), also outside subscription_tier.rs. Enforcement brief:
   // tier-differentiators.
   { label: 'Memo', values: { free: false, plus: false, pro: true, premium: true, enterprise: true } },
   { label: 'Full audit logging', values: { free: false, plus: false, pro: false, premium: true, enterprise: true } },

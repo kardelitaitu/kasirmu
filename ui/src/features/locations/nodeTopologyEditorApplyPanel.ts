@@ -119,6 +119,112 @@ export interface TopologyApplyPanelDeps {
   setReloadKey: (value: SetStateAction<number>) => void;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
+async function verifyApplyPin(
+  deps: Pick<TopologyApplyPanelDeps, 'pinVerifiedRef' | 'sessionToken'>,
+  pin: string,
+  remember: boolean,
+): Promise<boolean> {
+  // Session-level PIN cache: skip re-verification when the flag is set
+  // (controlled by the "Remember PIN" checkbox in the dialog).
+  if (deps.pinVerifiedRef.current) return true;
+  const { verifyPin } = await import('@/api/staff');
+  if (!deps.sessionToken) return false;
+  const valid = await verifyPin(deps.sessionToken, pin);
+  if (!valid) return false;
+  // Persist the verified flag for the rest of the session. Write to
+  // the module-scope cache too so a branch-switch remount (new ref
+  // initialized from the set) keeps the remembered PIN.
+  if (remember) {
+    deps.pinVerifiedRef.current = true;
+    if (deps.sessionToken) PIN_VERIFIED_SESSIONS.add(deps.sessionToken);
+  }
+  return true;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function parseApplySaveResult(result: unknown): {
+  idMap: Record<string, string> | undefined;
+  nextRevision: number | undefined;
+} {
+  const idMap: Record<string, string> | undefined = result && typeof result === 'object' && 'idMap' in result
+    ? (result.idMap && typeof result.idMap === 'object'
+      ? result.idMap as Record<string, string>
+      : undefined)
+    : result && typeof result === 'object' && !('revision' in result)
+      ? result as Record<string, string>
+      : undefined;
+  let nextRevision: number | undefined;
+  if (result && typeof result === 'object' && 'revision' in result && typeof result.revision === 'number') {
+    nextRevision = result.revision;
+  }
+  return { idMap, nextRevision };
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function remapSavedIds(
+  nodes: TopologyNodeData[],
+  wires: TopologyWireData[],
+  idMap: Record<string, string>,
+): { savedNodes: TopologyNodeData[]; savedWires: TopologyWireData[] } {
+  const savedNodes = nodes.map((n) => {
+    const newId = idMap[n.id];
+    return newId ? { ...n, id: newId } : n;
+  });
+  const savedWires = wires.map((w) => {
+    const newFrom = idMap[w.fromNodeId];
+    const newTo = idMap[w.toNodeId];
+    if (newFrom || newTo) {
+      return {
+        ...w,
+        fromNodeId: newFrom ?? w.fromNodeId,
+        toNodeId: newTo ?? w.toNodeId,
+      };
+    }
+    return w;
+  });
+  return { savedNodes, savedWires };
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function reportApplySaveError(
+  err: unknown,
+  deps: Pick<
+    TopologyApplyPanelDeps,
+    'addToast' | 'l10n' | 'failApply' | 'skipNextLoadRef' | 'setReloadKey'
+  >,
+): void {
+  if (isTopologyRevisionConflict(err)) {
+    deps.addToast({ message: deps.l10n.getString('topology-toast-revision-conflict'), type: 'error' });
+    // ORDER IS LOAD-BEARING. The save-lifecycle reducer deliberately keeps an
+    // `applying` phase across a reload (nodeTopologyEditorSaveState.ts: a post-save
+    // reload must not interrupt the Apply), so the ONLY way out of `applying` is
+    // `apply-failure`. Dispatching the reload first lets its load-success land in
+    // the same flush -- and on a no-network dev-mock it does -- which is how CI saw
+    // this button still aria-disabled at assertion time. The failure is written
+    // FIRST and the reload is deferred to the next tick, so the phase has left
+    // `applying` before any load can race it.
+    deps.failApply();
+    deps.skipNextLoadRef.current = false;
+    setTimeout(() => deps.setReloadKey((k) => k + 1), 0);
+    return;
+  }
+  if (!(err instanceof TopologyApplyValidationError)) {
+    // Show both the localized error category AND the raw backend detail
+    // so the user (and developer) can see exactly what failed.
+    const typed = parseAppError(err);
+    const rawMsg =
+      typed && 'message' in typed && typed.message ? typed.message : plainErrorMessage(err);
+    const userMsg = plainErrorMessage(err);
+    deps.addToast({
+      message: `${deps.l10n.getString('topology-toast-save-error')}: ${userMsg}${rawMsg !== userMsg ? ` (${rawMsg})` : ''}`,
+      type: 'error',
+    });
+  }
+  deps.skipNextLoadRef.current = false;
+  deps.failApply();
+}
+
 /** The Apply gate, the confirm popup's state, and the save itself. */
 export function useTopologyEditorApplyPanel(deps: TopologyApplyPanelDeps) {
   const {
@@ -180,24 +286,11 @@ export function useTopologyEditorApplyPanel(deps: TopologyApplyPanelDeps) {
     if (!beginApply()) return true;
     setApplyConfirmOpen(false);
     try {
-      // Session-level PIN cache: skip re-verification when the flag is set
-      // (controlled by the "Remember PIN" checkbox in the dialog).
-      if (!pinVerifiedRef.current) {
-        const { verifyPin } = await import('@/api/staff');
-        if (!sessionToken) { setApplyConfirmOpen(true); failApply(); return false; }
-        const valid = await verifyPin(sessionToken, pin);
-        if (!valid) {
-          setApplyConfirmOpen(true);
-          failApply();
-          return false;
-        }
-        // Persist the verified flag for the rest of the session. Write to
-        // the module-scope cache too so a branch-switch remount (new ref
-        // initialized from the set) keeps the remembered PIN.
-        if (remember) {
-          pinVerifiedRef.current = true;
-          if (sessionToken) PIN_VERIFIED_SESSIONS.add(sessionToken);
-        }
+      const pinValid = await verifyApplyPin({ pinVerifiedRef, sessionToken }, pin, remember);
+      if (!pinValid) {
+        setApplyConfirmOpen(true);
+        failApply();
+        return false;
       }
     } catch {
       setApplyConfirmOpen(true);
@@ -211,69 +304,20 @@ export function useTopologyEditorApplyPanel(deps: TopologyApplyPanelDeps) {
     let nextRevision: number | undefined;
     try {
       const result = await onSave?.(nodes, wires, topologyRevision, [...resolvedIssues], changeNote);
-      const idMap: Record<string, string> | undefined = result && typeof result === 'object' && 'idMap' in result
-        ? (result.idMap && typeof result.idMap === 'object'
-          ? result.idMap as Record<string, string>
-          : undefined)
-        : result && typeof result === 'object' && !('revision' in result)
-          ? result as Record<string, string>
-          : undefined;
-      if (result && typeof result === 'object' && 'revision' in result && typeof result.revision === 'number') {
-        nextRevision = result.revision;
-      }
-      if (idMap && Object.keys(idMap).length > 0) {
+      const parsed = parseApplySaveResult(result);
+      nextRevision = parsed.nextRevision;
+      if (parsed.idMap && Object.keys(parsed.idMap).length > 0) {
         clearAll();
         setHistory([]);
         setRedo([]);
-        savedNodes = nodes.map((n) => {
-          const newId = idMap[n.id];
-          return newId ? { ...n, id: newId } : n;
-        });
-        savedWires = wires.map((w) => {
-          const newFrom = idMap[w.fromNodeId];
-          const newTo = idMap[w.toNodeId];
-          if (newFrom || newTo) {
-            return {
-              ...w,
-              fromNodeId: newFrom ?? w.fromNodeId,
-              toNodeId: newTo ?? w.toNodeId,
-            };
-          }
-          return w;
-        });
+        const remapped = remapSavedIds(nodes, wires, parsed.idMap);
+        savedNodes = remapped.savedNodes;
+        savedWires = remapped.savedWires;
         setNodes(savedNodes);
         setWires(savedWires);
       }
     } catch (err) {
-      if (isTopologyRevisionConflict(err)) {
-        addToast({ message: l10n.getString('topology-toast-revision-conflict'), type: 'error' });
-        // ORDER IS LOAD-BEARING. The save-lifecycle reducer deliberately keeps an
-        // `applying` phase across a reload (nodeTopologyEditorSaveState.ts: a post-save
-        // reload must not interrupt the Apply), so the ONLY way out of `applying` is
-        // `apply-failure`. Dispatching the reload first lets its load-success land in
-        // the same flush -- and on a no-network dev-mock it does -- which is how CI saw
-        // this button still aria-disabled at assertion time. The failure is written
-        // FIRST and the reload is deferred to the next tick, so the phase has left
-        // `applying` before any load can race it.
-        failApply();
-        skipNextLoadRef.current = false;
-        setTimeout(() => setReloadKey((k) => k + 1), 0);
-        return true;
-      }
-      if (!(err instanceof TopologyApplyValidationError)) {
-        // Show both the localized error category AND the raw backend detail
-        // so the user (and developer) can see exactly what failed.
-        const typed = parseAppError(err);
-        const rawMsg =
-          typed && 'message' in typed && typed.message ? typed.message : plainErrorMessage(err);
-        const userMsg = plainErrorMessage(err);
-        addToast({
-          message: `${l10n.getString('topology-toast-save-error')}: ${userMsg}${rawMsg !== userMsg ? ` (${rawMsg})` : ''}`,
-          type: 'error',
-        });
-      }
-      skipNextLoadRef.current = false;
-      failApply();
+      reportApplySaveError(err, { addToast, l10n, failApply, skipNextLoadRef, setReloadKey });
       return true;
     }
     commitSnapshot({ nodes: savedNodes, wires: savedWires });

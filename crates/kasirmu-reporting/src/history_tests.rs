@@ -83,7 +83,7 @@ fn make_detail(note: Option<String>) -> SaleDetail {
         discount_label: None,
         tip_minor: 0,
         service_charge_minor: 0,
-        refunded_qty_by_line: Default::default(),
+        refunded_qty_by_line: std::collections::BTreeMap::default(),
     }
 }
 
@@ -154,7 +154,7 @@ fn sale_detail_debug() {
         discount_label: None,
         tip_minor: 0,
         service_charge_minor: 0,
-        refunded_qty_by_line: Default::default(),
+        refunded_qty_by_line: std::collections::BTreeMap::default(),
     };
     let d = format!("{detail:?}");
     assert!(d.contains("sd1"));
@@ -185,7 +185,7 @@ fn sale_detail_serialize() {
         discount_label: None,
         tip_minor: 0,
         service_charge_minor: 0,
-        refunded_qty_by_line: Default::default(),
+        refunded_qty_by_line: std::collections::BTreeMap::default(),
     };
     let json = serde_json::to_value(&detail).unwrap();
     assert_eq!(json["id"], "sd2");
@@ -351,7 +351,14 @@ fn map_sale_to_detail_canonicalises_every_money_currency() {
         line.line_total.currency = Currency(*b"uSD");
         line.tax_amount.currency = Currency(*b"Usd");
     }
-    let detail = map_sale_to_detail(sale, None, None, None, None, Default::default());
+    let detail = map_sale_to_detail(
+        sale,
+        None,
+        None,
+        None,
+        None,
+        std::collections::BTreeMap::default(),
+    );
     assert_eq!(detail.total.currency, usd());
     assert_eq!(detail.subtotal.currency, usd());
     assert_eq!(detail.tax_total.currency, usd());
@@ -372,7 +379,14 @@ fn history_dtos_refuse_garbage_currency_at_serialisation() {
 
     let mut sale = make_sale();
     sale.lines[0].line_total.currency = Currency([0, 0, 0]);
-    let detail = map_sale_to_detail(sale, None, None, None, None, Default::default());
+    let detail = map_sale_to_detail(
+        sale,
+        None,
+        None,
+        None,
+        None,
+        std::collections::BTreeMap::default(),
+    );
     assert!(
         serde_json::to_value(&detail).is_err(),
         "garbage line currency must not list under a valid header total"
@@ -388,7 +402,14 @@ fn map_sale_to_detail_preserves_mixed_valid_currencies_unconverted() {
         line.line_total.currency = eur;
         line.tax_amount.currency = eur;
     }
-    let detail = map_sale_to_detail(sale, None, None, None, None, Default::default());
+    let detail = map_sale_to_detail(
+        sale,
+        None,
+        None,
+        None,
+        None,
+        std::collections::BTreeMap::default(),
+    );
     assert_eq!(detail.total.currency, usd(), "header keeps its currency");
     assert_eq!(
         detail.lines[0].line_total.currency, eur,

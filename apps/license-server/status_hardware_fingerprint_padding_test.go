@@ -9,7 +9,36 @@ import (
 	"time"
 
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tests"
 )
+
+func assertStatusVerified(t *testing.T, resp map[string]any, label string) {
+	t.Helper()
+	if resp["hardware_verified"] != true || resp["device_revoked"] != false {
+		t.Errorf("%s: verified=%v revoked=%v, want true/false", label, resp["hardware_verified"], resp["device_revoked"])
+	}
+}
+
+func storedHardwareFingerprint(t *testing.T, app *tests.TestApp, machineID string) string {
+	t.Helper()
+	stored, err := app.FindRecordById("tenant_machines", machineID)
+	if err != nil {
+		t.Fatalf("find machine: %v", err)
+	}
+	return stored.GetString("hardware_fingerprint")
+}
+
+func seedStoredHardwareFingerprint(t *testing.T, app *tests.TestApp, machineID, fingerprint string) {
+	t.Helper()
+	stored, err := app.FindRecordById("tenant_machines", machineID)
+	if err != nil {
+		t.Fatalf("find machine: %v", err)
+	}
+	stored.Set("hardware_fingerprint", fingerprint)
+	if err := app.Save(stored); err != nil {
+		t.Fatalf("seed padded stored fingerprint: %v", err)
+	}
+}
 
 // The hardware fingerprint is an identity the status endpoint binds on
 // first report and compares verbatim afterwards. A padded first report
@@ -65,46 +94,25 @@ func TestStatusHardware_PaddedFingerprintBindsTrimmedIdentity(t *testing.T) {
 
 	// Whitespace-only report binds nothing.
 	post(`{"machine_id":"machpad00000001","hardware_fingerprint":"   "}`)
-	stored, err := app.FindRecordById("tenant_machines", machine.Id)
-	if err != nil {
-		t.Fatalf("find machine: %v", err)
-	}
-	if got := stored.GetString("hardware_fingerprint"); got != "" {
+	if got := storedHardwareFingerprint(t, app, machine.Id); got != "" {
 		t.Errorf("whitespace-only fingerprint bound %q, want no binding", got)
 	}
 
 	// Padded report binds the trimmed identity.
 	resp := post(`{"machine_id":"machpad00000001","hardware_fingerprint":"  ` + hwFP + `  "}`)
-	if resp["hardware_verified"] != true || resp["device_revoked"] != false {
-		t.Errorf("padded report: verified=%v revoked=%v, want true/false", resp["hardware_verified"], resp["device_revoked"])
-	}
-	stored, err = app.FindRecordById("tenant_machines", machine.Id)
-	if err != nil {
-		t.Fatalf("find machine: %v", err)
-	}
-	if got := stored.GetString("hardware_fingerprint"); got != hwFP {
+	assertStatusVerified(t, resp, "padded report")
+	if got := storedHardwareFingerprint(t, app, machine.Id); got != hwFP {
 		t.Errorf("stored fingerprint %q, want trimmed %q", got, hwFP)
 	}
 
 	// The correctly spelled report afterwards is the same device,
 	// not a cloned-machine mismatch.
 	resp = post(`{"machine_id":"machpad00000001","hardware_fingerprint":"` + hwFP + `"}`)
-	if resp["hardware_verified"] != true || resp["device_revoked"] != false {
-		t.Errorf("unpadded report after padded bind: verified=%v revoked=%v, want true/false", resp["hardware_verified"], resp["device_revoked"])
-	}
+	assertStatusVerified(t, resp, "unpadded report after padded bind")
 
 	// A seat bound padded before canonicalization heals: the stored
 	// side is trimmed for comparison, so it does not mismatch forever.
-	stored, err = app.FindRecordById("tenant_machines", machine.Id)
-	if err != nil {
-		t.Fatalf("find machine: %v", err)
-	}
-	stored.Set("hardware_fingerprint", "  "+hwFP+"  ")
-	if err := app.Save(stored); err != nil {
-		t.Fatalf("seed padded stored fingerprint: %v", err)
-	}
+	seedStoredHardwareFingerprint(t, app, machine.Id, "  "+hwFP+"  ")
 	resp = post(`{"machine_id":"machpad00000001","hardware_fingerprint":"` + hwFP + `"}`)
-	if resp["hardware_verified"] != true || resp["device_revoked"] != false {
-		t.Errorf("unpadded report against legacy padded binding: verified=%v revoked=%v, want true/false", resp["hardware_verified"], resp["device_revoked"])
-	}
+	assertStatusVerified(t, resp, "unpadded report against legacy padded binding")
 }

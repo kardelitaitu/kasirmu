@@ -26,9 +26,9 @@ fn scale_device_info_serialize() {
 #[test]
 fn scale_device_info_empty_fields() {
     let info = ScaleDeviceInfo {
-        vendor_id: String::new(),
-        product_id: String::new(),
-        device_path: String::new(),
+        vendor_id: String::default(),
+        product_id: String::default(),
+        device_path: String::default(),
     };
     assert_eq!(info.vendor_id, "");
 }

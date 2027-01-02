@@ -9,7 +9,7 @@
 //! session resolution, the permission gate, store-DB opening, the
 //! `kds:orders-changed` / `kds:chit-printed` UI pushes through
 //! [`BridgeCtx::emitter`](crate::ctx::BridgeCtx::emitter) (`None` = silent
-//! no-op), and rebuilding the exact [`BridgeError`] arms from
+//! no-op), and rebuilding the exact [`BridgeError`](crate::error::BridgeError) arms from
 //! `modules_kitchen::KitchenError`.
 
 use std::sync::Arc;

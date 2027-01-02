@@ -33,7 +33,7 @@ func TestActivate_UnregistrableMachineIDRefused(t *testing.T) {
 		tenantID := fmt.Sprintf("activshape%05d", i)
 		key := fmt.Sprintf("OZ-SHAPE-MACH%02d", i)
 		seedTenant(t, app, tenantID, fmt.Sprintf("activshapekey%02d", i), "active")
-		seedLicenseKey(t, app, key, "free", "unused", "2099-12-31 23:59:59.000Z")
+		seedLicenseKey(t, app, key, "free", "unused", futureTestExpiryRFC3339())
 
 		body := fmt.Sprintf(
 			`{"key":%q,"email":%q,"machine_id":%q}`,
@@ -82,7 +82,7 @@ func TestActivate_UppercaseMachineIDRegistersLowercaseSeat(t *testing.T) {
 	defer app.Cleanup()
 
 	seedTenant(t, app, "activuppermach1", "activupperkey01", "active")
-	seedLicenseKey(t, app, "OZ-UPPER-MACH01", "free", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-UPPER-MACH01", "free", "unused", futureTestExpiryRFC3339())
 
 	rec := servePost(t, se, "/api/v1/license/activate", "Bearer activupperkey01", nil,
 		`{"key":"OZ-UPPER-MACH01","email":"activuppermach1@example.com","machine_id":"ABCDEF012345678"}`)

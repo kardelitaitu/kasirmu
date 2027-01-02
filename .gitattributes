@@ -1,20 +1,3 @@
-# Generated documentation (TypeDoc HTML output)
-# Belts-and-suspenders with .gitignore: prevents the historical 466 HTML files
-# from skewing GitHub's language stats.
-/docs/html/ linguist-vendored
-
-# Coverage reports (generated HTML/JSON)
-/coverage/ linguist-vendored
-/ui/coverage/ linguist-vendored
-/apps/license-server/coverage.html linguist-vendored
-
-# Rust build artifacts
-/target/ linguist-vendored
-
-# Node build output & dependencies
-/ui/dist/ linguist-vendored
-/ui/node_modules/ linguist-vendored
-
 # ── Line endings: LF everywhere ───────────────────────────────────────
 # The index already stores every text file as LF. This pins the WORKING
 # TREE to LF on every platform, overriding the system-level
@@ -23,9 +6,150 @@
 # git flags as "modified" with a zero content diff — the recurring
 # CRLF/LF noise in `git status` (and the "LF will be replaced by CRLF"
 # warning on every add/commit).
+# Later lines override earlier ones for the same attribute; a nested
+# .gitattributes (the fuzz corpus has several) overrides this file.
 * text=auto eol=lf
+
+# Shell and hooks must stay LF: a CRLF shebang or hook fails to exec on
+# Unix. Explicit, not left to text=auto detection.
+*.sh text eol=lf
+*.bats text eol=lf
+/.githooks/* text eol=lf
+gradlew text eol=lf
+/ops/packaging/linux/deb/* text eol=lf
+
+# PowerShell parses LF scripts fine (Windows PowerShell and pwsh both);
+# unlike batch files it has no label/goto CRLF requirement. Pin LF so a
+# Windows checkout does not churn against LF-writing tools.
+*.ps1 text eol=lf
+
+# SVG is XML text and diffs usefully; never let auto-detection treat a
+# long embedded-data line as binary.
+*.svg text eol=lf
 
 # Windows batch files: cmd.exe mis-parses labels/goto in LF-only batch
 # files, so check them out CRLF (the index still stores LF).
 *.bat text eol=crlf
 *.cmd text eol=crlf
+
+# ── Binary: byte-exact, no EOL conversion, no text diff/merge ─────────
+# `binary` is the macro for -diff -merge -text. These formats are
+# byte-exact by construction; text=auto detection alone is not a
+# guarantee (a file with no NUL in the probe window can be misread as
+# text and have its CR bytes rewritten).
+*.png binary !eol
+*.jpg binary !eol
+*.jpeg binary !eol
+*.gif binary !eol
+*.webp binary !eol
+*.bmp binary !eol
+*.tif binary !eol
+*.tiff binary !eol
+*.ico binary !eol
+*.icns binary !eol
+*.mp3 binary !eol
+*.wav binary !eol
+*.ogg binary !eol
+*.mp4 binary !eol
+*.mov binary !eol
+*.webm binary !eol
+*.pdf binary !eol
+*.ai binary !eol
+*.zip binary !eol
+*.gz binary !eol
+*.tgz binary !eol
+*.xz binary !eol
+*.bz2 binary !eol
+*.7z binary !eol
+*.woff binary !eol
+*.woff2 binary !eol
+*.ttf binary !eol
+*.otf binary !eol
+*.eot binary !eol
+*.jar binary !eol
+*.syso binary !eol
+*.wasm binary !eol
+*.exe binary !eol
+*.dll binary !eol
+*.dylib binary !eol
+*.so binary !eol
+*.db binary !eol
+*.sqlite binary !eol
+*.sqlite3 binary !eol
+
+# ── Byte-exact text: no EOL conversion, but diff/merge stay on ────────
+# Fuzz corpus seeds are exact fuzz inputs (controls, CR, CRLF padding,
+# invalid UTF-8, SQLite images); normalising them would change what is
+# being fuzzed. This root rule also covers corpus directories that have
+# no nested .gitattributes of their own. The nested files remain as a
+# second line of defence.
+tools/fuzz/corpus/** -text !eol
+tools/fuzz/corpus/*/.gitattributes text eol=lf
+
+# Signed updater fixture: the payload, signature, and public key are
+# verified byte-for-byte, so an EOL rewrite would break verification.
+scripts/updater-compat-check/fixtures/** -text !eol
+*.sig -text !eol
+
+# ── Generated: excluded from language stats, collapsed in PR diffs ────
+# tauri-specta IPC bindings (regenerate: scripts/dev/gen-ipc-bindings.sh).
+ui/src/api/generated/** linguist-generated
+# Anything carrying the .generated. infix (registration-gate debt,
+# hook-gates) is machine-written and says so in its header.
+*.generated.* linguist-generated
+# Docs index (scripts/dev/generate-docs-index.mjs).
+docs/index.json linguist-generated
+# Table-ownership copy generated from modules/ownership.json; the JSON
+# source stays fully visible for review.
+crates/kasirmu-core/src/db/ownership.rs linguist-generated
+# Tauri-generated capability schemas. The rest of apps/*/gen/ contains
+# hand-written code (Android keystore, notification listener) and is
+# deliberately NOT marked generated or vendored.
+apps/*/gen/schemas/** linguist-generated
+# Lockfiles: machine-maintained; go.mod is a hand-edited manifest and
+# is deliberately not listed.
+Cargo.lock linguist-generated
+package-lock.json linguist-generated
+go.sum linguist-generated
+
+# Build/report output, belt-and-suspenders with .gitignore so a
+# force-added artifact cannot skew language stats. Patterns must end
+# in /** : in .gitattributes a directory pattern does not recursively
+# match the files inside it.
+docs/html/** linguist-generated
+coverage/** linguist-generated
+ui/coverage/** linguist-generated
+apps/license-server/coverage.html linguist-generated
+target/** linguist-generated
+ui/dist/** linguist-generated
+website/dist/** linguist-generated
+
+# ── Vendored: third-party, not this project's code ────────────────────
+ui/node_modules/** linguist-vendored
+website/node_modules/** linguist-vendored
+# Gradle wrapper shipped by the Android scaffold.
+apps/mobile-tauri/gen/android/gradlew linguist-vendored
+apps/mobile-tauri/gen/android/gradlew.bat linguist-vendored
+apps/mobile-tauri/gen/android/gradle/wrapper/** linguist-vendored
+
+# ── Generated but kept visible ────────────────────────────────────────
+# The Tauri command shims are generated by scripts/dev/gen-shell-shims.py
+# from scripts/shell-shims/manifest.json, but their diffs carry the
+# permission-gate wiring, so they must not be collapsed in PR review.
+# Keep this list in step with the manifest domains.
+apps/*/src/commands/analytics.rs linguist-generated=false
+apps/*/src/commands/auth.rs linguist-generated=false
+apps/*/src/commands/edc.rs linguist-generated=false
+apps/*/src/commands/fiscal.rs linguist-generated=false
+apps/*/src/commands/inventory.rs linguist-generated=false
+apps/*/src/commands/ledger.rs linguist-generated=false
+apps/*/src/commands/legal_entities.rs linguist-generated=false
+apps/*/src/commands/locations.rs linguist-generated=false
+apps/*/src/commands/loyalty.rs linguist-generated=false
+apps/*/src/commands/promotions.rs linguist-generated=false
+apps/*/src/commands/purchasing.rs linguist-generated=false
+apps/*/src/commands/receivables.rs linguist-generated=false
+apps/*/src/commands/reports.rs linguist-generated=false
+apps/*/src/commands/shifts.rs linguist-generated=false
+apps/*/src/commands/staff.rs linguist-generated=false
+apps/*/src/commands/stock_transfers.rs linguist-generated=false

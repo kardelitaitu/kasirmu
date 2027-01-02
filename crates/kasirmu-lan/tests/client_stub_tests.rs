@@ -95,7 +95,7 @@ impl PlainStub {
                         tokio::spawn(async move {
                             let mut reader = BufReader::new(read_half);
                             loop {
-                                let mut line = String::new();
+                                let mut line = String::default();
                                 match reader.read_line(&mut line).await {
                                     Ok(0) | Err(_) => break,
                                     Ok(_) => {
@@ -198,7 +198,7 @@ fn client_stub_parse_matrix_typed_and_malformed_fallback() {
     // Valid CRDT delta demuxes typed; surrounding whitespace is trimmed.
     match LanEvent::parse(&format!("  {CRDT_EMPTY}\n")) {
         LanEvent::Crdt(CrdtSyncEvent::DeltaBroadcast(ev)) => {
-            assert!(ev.batch.is_empty());
+            assert_eq!(ev.batch, [] as [foundation::offline::OfflineQueueItem; 0]);
             assert_eq!(ev.origin_terminal_id, "tablet-a");
         }
         other => panic!("expected Crdt delta, got {other:?}"),

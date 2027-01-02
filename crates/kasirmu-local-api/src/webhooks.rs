@@ -186,7 +186,7 @@ impl From<DestinationError> for WebhookError {
 }
 
 /// Everything needed to register an endpoint. `now` is passed to
-/// [`create_on`] explicitly so the door layer owns the clock and
+/// `create_on` explicitly so the door layer owns the clock and
 /// tests are deterministic; `own_ports` are the desktop's own
 /// listener ports, refused as loopback destinations (ADR-89 D5).
 #[derive(Clone)]
@@ -297,11 +297,12 @@ pub struct WebhookEndpoint {
     pub consecutive_dead_letters: i64,
 }
 
+/// Manual `Debug`: `url` may carry a tokenised query and
+/// `secret_prefix` is secret material (the first characters of the
+/// signing secret), so neither may reach a log line through a
+/// stray `{:?}` (the secret-debug gate, Wave 5 precedent).
 impl fmt::Debug for WebhookEndpoint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Manual: `url` may carry a tokenised query and
-        // `secret_prefix` is secret material — neither may reach a
-        // log line through a stray `{:?}`.
         f.debug_struct("WebhookEndpoint")
             .field("id", &self.id)
             .field("store_id", &self.store_id)
@@ -382,7 +383,7 @@ impl WebhookStore {
         }
     }
 
-    /// Register an endpoint. See [`create_on`].
+    /// Register an endpoint. See `create_on`.
     pub fn create(
         &self,
         req: NewWebhook,
@@ -402,7 +403,7 @@ impl WebhookStore {
         get_on(&self.lock(), store_id, id)
     }
 
-    /// Edit an endpoint. See [`update_on`].
+    /// Edit an endpoint. See `update_on`.
     pub fn update(
         &self,
         store_id: &str,
@@ -413,7 +414,7 @@ impl WebhookStore {
         update_on(&self.lock(), store_id, id, update, now)
     }
 
-    /// Park or resume an endpoint. See [`set_active_on`].
+    /// Park or resume an endpoint. See `set_active_on`.
     pub fn set_active(
         &self,
         store_id: &str,
@@ -425,7 +426,7 @@ impl WebhookStore {
         set_active_on(&self.lock(), store_id, id, active, pause_reason, now)
     }
 
-    /// Rotate the signing secret. See [`rotate_on`].
+    /// Rotate the signing secret. See `rotate_on`.
     pub fn rotate(
         &self,
         store_id: &str,

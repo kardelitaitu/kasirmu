@@ -3,7 +3,7 @@ import { useToast } from '@/components/Toast';
 import { bootstrapOwner } from '@/api/staff';
 import { useAuth } from '@/contexts/AuthContext';
 import { Localized, useLocalization } from '@fluent/react';
-import { l10nErrorMessage } from '@/utils/app-error';
+import { l10nErrorMessage, rejectionText } from '@/utils/app-error';
 import { PIN_MAX_LENGTH, PIN_MIN_LENGTH } from '@/utils/pin-length';
 import './CreatePinScreen.css';
 
@@ -11,6 +11,64 @@ import './CreatePinScreen.css';
 export interface CreatePinScreenProps {
   /** Callback invoked after the first owner is created and auto-logged in. */
   onCreated: () => void;
+}
+
+type CreatePinValidation =
+  | { kind: 'empty'; empty: Set<string> }
+  | { kind: 'clean'; cleanPin: string; cleanConfirm: string }
+  | { kind: 'error'; badFields: Set<string>; messageId: string }
+  | { kind: 'ok' };
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function emptyCreatePinFields(
+  displayName: string,
+  username: string,
+  pin: string,
+): Set<string> | null {
+  if (displayName.trim() && username.trim() && pin.trim()) return null;
+  // Name the empty ones, so "All fields are required" is actionable: the
+  // blanket copy is kept (it is the translated message) but every offending
+  // input carries the mark.
+  const empty = new Set<string>();
+  if (!displayName.trim()) empty.add('displayName');
+  if (!username.trim()) empty.add('username');
+  if (!pin.trim()) empty.add('pin');
+  return empty;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function validateCreatePin(
+  displayName: string,
+  username: string,
+  pin: string,
+  confirmPin: string,
+): CreatePinValidation {
+  const empty = emptyCreatePinFields(displayName, username, pin);
+  if (empty) return { kind: 'empty', empty };
+  // Strip non-digits from PIN fields — paste may inject letters.
+  const digitsOnly = (s: string) => s.replace(/\D/g, '').slice(0, PIN_MAX_LENGTH);
+  const cleanPin = digitsOnly(pin);
+  const cleanConfirm = digitsOnly(confirmPin);
+  if (cleanPin !== pin || cleanConfirm !== confirmPin) {
+    return { kind: 'clean', cleanPin, cleanConfirm };
+  }
+  if (cleanPin.length < PIN_MIN_LENGTH) {
+    return {
+      kind: 'error',
+      badFields: new Set(['pin']),
+      messageId: 'auth-create-pin-error-pin-length',
+    };
+  }
+  if (pin !== confirmPin) {
+    // Both fields, because either could be the typo. Marking only the confirm
+    // field would assert a fact the screen does not have.
+    return {
+      kind: 'error',
+      badFields: new Set(['pin', 'confirmPin']),
+      messageId: 'auth-create-pin-error-pin-mismatch',
+    };
+  }
+  return { kind: 'ok' };
 }
 
 /** Create owner PIN screen — bootstraps the first owner account on a fresh installation. */
@@ -52,37 +110,20 @@ export default function CreatePinScreen({ onCreated }: CreatePinScreenProps) {
     setErrorMsg(null);
     setBadFields(new Set());
 
-    if (!displayName.trim() || !username.trim() || !pin.trim()) {
-      // Name the empty ones, so "All fields are required" is actionable: the
-      // blanket copy is kept (it is the translated message) but every offending
-      // input carries the mark.
-      const empty = new Set<string>();
-      if (!displayName.trim()) empty.add('displayName');
-      if (!username.trim()) empty.add('username');
-      if (!pin.trim()) empty.add('pin');
-      setBadFields(empty);
+    const validation = validateCreatePin(displayName, username, pin, confirmPin);
+    if (validation.kind === 'empty') {
+      setBadFields(validation.empty);
       setErrorMsg(l10n.getString('auth-create-pin-error-fields'));
       return;
     }
-    // Strip non-digits from PIN fields — paste may inject letters.
-    const digitsOnly = (s: string) => s.replace(/\D/g, '').slice(0, PIN_MAX_LENGTH);
-    const cleanPin = digitsOnly(pin);
-    const cleanConfirm = digitsOnly(confirmPin);
-    if (cleanPin !== pin || cleanConfirm !== confirmPin) {
-      setPin(cleanPin);
-      setConfirmPin(cleanConfirm);
+    if (validation.kind === 'clean') {
+      setPin(validation.cleanPin);
+      setConfirmPin(validation.cleanConfirm);
       return; // re-render with cleaned values; user sees digits-only
     }
-    if (cleanPin.length < PIN_MIN_LENGTH) {
-      setBadFields(new Set(['pin']));
-      setErrorMsg(l10n.getString('auth-create-pin-error-pin-length'));
-      return;
-    }
-    if (pin !== confirmPin) {
-      // Both fields, because either could be the typo. Marking only the confirm
-      // field would assert a fact the screen does not have.
-      setBadFields(new Set(['pin', 'confirmPin']));
-      setErrorMsg(l10n.getString('auth-create-pin-error-pin-mismatch'));
+    if (validation.kind === 'error') {
+      setBadFields(validation.badFields);
+      setErrorMsg(l10n.getString(validation.messageId));
       return;
     }
 
@@ -105,14 +146,7 @@ export default function CreatePinScreen({ onCreated }: CreatePinScreenProps) {
       } catch (err: unknown) {
         // The "already exists" redirect needs the raw backend text; everything
         // displayed goes through the localized user-safe mapper.
-        const rawMessage =
-          typeof err === 'string'
-            ? err
-            : err instanceof Error
-              ? err.message
-              : err && typeof err === 'object' && 'message' in err
-                ? String((err as Record<string, unknown>)['message'])
-                : '';
+        const rawMessage = rejectionText(err);
         // Users already exist — someone else set up already, go to login.
         if (rawMessage.toLowerCase().includes('already exist')) {
           onCreated();

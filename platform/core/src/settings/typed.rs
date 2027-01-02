@@ -484,21 +484,37 @@ impl Settings {
     }
 
     /// Printer paper size.
+    ///
+    /// Legacy rows spell the thermal widths `"58mm"` / `"80mm"` (the
+    /// pre-ADR-#22 settings vocabulary the hardware migration reads);
+    /// those normalise to the canonical `"58"` / `"80"` instead of
+    /// refusing, so a migrated terminal keeps its printer. Any other
+    /// malformed persisted value still refuses via `get_choice` rules.
     pub fn get_printer_paper_size(conn: &Connection) -> Result<String, PlatformError> {
-        Self::get_choice(
-            conn,
-            keys::PRINTER_PAPER_SIZE,
-            "80",
-            &["58", "80", "a4", "letter"],
-        )
+        match Self::get(conn, keys::PRINTER_PAPER_SIZE)?.as_deref() {
+            Some("58mm") => Ok("58".into()),
+            Some("80mm") => Ok("80".into()),
+            _ => Self::get_choice(
+                conn,
+                keys::PRINTER_PAPER_SIZE,
+                "80",
+                &["58", "80", "a4", "letter"],
+            ),
+        }
     }
 
-    /// Set printer paper size.
+    /// Set printer paper size. The legacy `"58mm"` / `"80mm"` spellings
+    /// are accepted and stored canonically; unknown values refuse.
     pub fn set_printer_paper_size(conn: &Connection, val: &str) -> Result<(), PlatformError> {
+        let canonical = match val {
+            "58mm" => "58",
+            "80mm" => "80",
+            other => other,
+        };
         Self::set_choice(
             conn,
             keys::PRINTER_PAPER_SIZE,
-            val,
+            canonical,
             &["58", "80", "a4", "letter"],
         )
     }

@@ -363,6 +363,8 @@ impl LruTracker {
             else {
                 break;
             };
+            // INVARIANT: index came from position() on this same entries
+            // collection, with no mutation between the search and here.
             let (hash, size) = self.entries.remove(index).expect("index from position");
             self.total_bytes = self.total_bytes.saturating_sub(size);
             to_delete.push((hash, size));
@@ -541,6 +543,11 @@ fn validated_download_config(config: &SyncConfig) -> Option<(String, String)> {
     Some((target.trim_end_matches('/').to_owned(), token))
 }
 
+/// What one download cycle may run on: the optional sync config
+/// (absent sits downloads out) plus the referenced image hashes
+/// with their sizes; `None` sits the whole cycle out.
+type CycleInputs = Option<(Option<SyncConfig>, Vec<(String, i32)>)>;
+
 /// Judge the two phase-1 store reads: the inputs a cycle may run
 /// on, or `None` to sit this cycle out entirely.
 ///
@@ -563,7 +570,7 @@ fn validated_download_config(config: &SyncConfig) -> Option<(String, String)> {
 fn cycle_inputs<E1: std::fmt::Display, E2: std::fmt::Display>(
     config: Result<Option<SyncConfig>, E1>,
     referenced: Result<Vec<(String, i32)>, E2>,
-) -> Option<(Option<SyncConfig>, Vec<(String, i32)>)> {
+) -> CycleInputs {
     let referenced = match referenced {
         Ok(referenced) => referenced,
         Err(e) => {
@@ -681,6 +688,29 @@ impl ImageDownloadManager {
         // is empty, so the cycle reaches the cycle-end eviction in
         // `download_missing` and the budget bound still holds.
 
+        let Some(present) = self.scan_present_images(cache_dir, &referenced_valid).await else {
+            return;
+        };
+        let missing = Self::missing_images(&referenced, &present);
+
+        // Download up to CYCLE_CAP, MAX_IN_FLIGHT at a time. Each task
+        // fetches one hash and returns its bytes; the caller writes the file
+        // atomically and updates the LRU (self-healing on failure — the
+        // missing set is recomputed every cycle).
+        self.download_missing(&missing, &base_url, &token, cache_dir)
+            .await;
+
+        // Phase 3: no persistence needed (missing set recomputed per cycle).
+    }
+
+    /// Scan the cache for referenced images whose bytes still verify.
+    /// `None` aborts the cycle: a scan that cannot prove what is
+    /// present must download and evict nothing (see below).
+    async fn scan_present_images(
+        &mut self,
+        cache_dir: &std::path::Path,
+        referenced_valid: &std::collections::HashSet<&str>,
+    ) -> Option<std::collections::HashSet<String>> {
         // Phase 2: compute missing set (referenced minus present on disk).
         // O-M33: Scan the images directory once with read_dir into a HashSet and diff
         // in memory, rather than issuing N sequential try_exists stat syscalls.
@@ -709,7 +739,7 @@ impl ImageDownloadManager {
                     error = %e,
                     "image download: present scan failed, retrying next cycle"
                 );
-                return;
+                return None;
             }
         };
         if let Some(dir) = dir.as_mut() {
@@ -722,78 +752,104 @@ impl ImageDownloadManager {
                             error = %e,
                             "image download: present scan failed mid-scan, retrying next cycle"
                         );
-                        return;
+                        return None;
                     }
                 };
-                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                    continue;
-                };
-                let Some(hash) = name.strip_suffix(".webp") else {
-                    continue;
-                };
-                if !referenced_valid.contains(hash) {
-                    continue;
-                }
-                // A per-entry error on a referenced hash is partial
-                // proof, like a mid-scan failure: abort, don't skip.
-                let ft = match entry.file_type().await {
-                    Ok(ft) => ft,
-                    Err(e) => {
-                        tracing::warn!(hash, error = %e, "image download: entry unreadable");
-                        return;
-                    }
-                };
-                if !ft.is_file() {
-                    // A directory (or other non-regular entry)
-                    // squatting on a referenced content-addressed
-                    // name wedged the cache forever: it read as
-                    // missing, the image was downloaded, and the
-                    // atomic rename onto a directory failed every
-                    // cycle. Nothing legitimate lives there, so
-                    // retire it and let the download land.
-                    tracing::warn!(
-                        hash,
-                        "image download: non-regular entry squatting on referenced hash, retiring it"
-                    );
-                    if ft.is_dir() {
-                        let _ = tokio::fs::remove_dir_all(entry.path()).await;
-                    } else {
-                        let _ = tokio::fs::remove_file(entry.path()).await;
-                    }
-                    self.lru.remove(hash);
-                    continue;
-                }
-                match cached_image_verifies(&entry.path(), hash).await {
-                    Ok(true) => {
-                        present.insert(hash.to_owned());
-                        // A verified present file is a cache hit: refresh
-                        // its recency, or a frequently referenced image
-                        // keeps its seed-time rank and is evicted ahead
-                        // of newer entries nothing references.
-                        if let Ok(meta) = tokio::fs::metadata(entry.path()).await {
-                            self.lru.touch(hash, meta.len());
-                        }
-                    }
-                    Ok(false) => {
-                        tracing::warn!(
-                            hash,
-                            "image download: cached file does not verify, re-downloading"
-                        );
-                        let _ = tokio::fs::remove_file(entry.path()).await;
-                        self.lru.remove(hash);
-                    }
-                    Err(e) => {
-                        // Unreadable is not corrupt; abort (see above).
-                        tracing::warn!(hash, error = %e, "image download: file unreadable");
-                        return;
-                    }
+                if !self
+                    .handle_present_entry(entry, referenced_valid, &mut present)
+                    .await
+                {
+                    return None;
                 }
             }
         }
+        Some(present)
+    }
 
+    /// Classify one cache entry during the present scan. Returns
+    /// `false` when the entry is partial proof and the cycle must
+    /// abort; `true` to keep scanning.
+    async fn handle_present_entry(
+        &mut self,
+        entry: tokio::fs::DirEntry,
+        referenced_valid: &std::collections::HashSet<&str>,
+        present: &mut std::collections::HashSet<String>,
+    ) -> bool {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            return true;
+        };
+        let Some(hash) = name.strip_suffix(".webp") else {
+            return true;
+        };
+        if !referenced_valid.contains(hash) {
+            return true;
+        }
+        // A per-entry error on a referenced hash is partial
+        // proof, like a mid-scan failure: abort, don't skip.
+        let ft = match entry.file_type().await {
+            Ok(ft) => ft,
+            Err(e) => {
+                tracing::warn!(hash, error = %e, "image download: entry unreadable");
+                return false;
+            }
+        };
+        if !ft.is_file() {
+            // A directory (or other non-regular entry)
+            // squatting on a referenced content-addressed
+            // name wedged the cache forever: it read as
+            // missing, the image was downloaded, and the
+            // atomic rename onto a directory failed every
+            // cycle. Nothing legitimate lives there, so
+            // retire it and let the download land.
+            tracing::warn!(
+                hash,
+                "image download: non-regular entry squatting on referenced hash, retiring it"
+            );
+            if ft.is_dir() {
+                let _ = tokio::fs::remove_dir_all(entry.path()).await;
+            } else {
+                let _ = tokio::fs::remove_file(entry.path()).await;
+            }
+            self.lru.remove(hash);
+            return true;
+        }
+        match cached_image_verifies(&entry.path(), hash).await {
+            Ok(true) => {
+                present.insert(hash.to_owned());
+                // A verified present file is a cache hit: refresh
+                // its recency, or a frequently referenced image
+                // keeps its seed-time rank and is evicted ahead
+                // of newer entries nothing references.
+                if let Ok(meta) = tokio::fs::metadata(entry.path()).await {
+                    self.lru.touch(hash, meta.len());
+                }
+            }
+            Ok(false) => {
+                tracing::warn!(
+                    hash,
+                    "image download: cached file does not verify, re-downloading"
+                );
+                let _ = tokio::fs::remove_file(entry.path()).await;
+                self.lru.remove(hash);
+            }
+            Err(e) => {
+                // Unreadable is not corrupt; abort (see above).
+                tracing::warn!(hash, error = %e, "image download: file unreadable");
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Referenced images not verified present, de-duplicated and
+    /// primary-first (stable sort by slot).
+    fn missing_images(
+        referenced: &[(String, i32)],
+        present: &std::collections::HashSet<String>,
+    ) -> Vec<(String, i32)> {
         let mut missing: Vec<(String, i32)> = Vec::new();
         let mut queued: std::collections::HashSet<&str> = std::collections::HashSet::new();
-        for (hash, slot) in &referenced {
+        for (hash, slot) in referenced {
             // Grammar first: an invalid hash never reaches a URL or a
             // filesystem path. De-duplicated so the same hash in
             // several slots is fetched once, not raced against itself.
@@ -812,15 +868,7 @@ impl ImageDownloadManager {
         // Primary-first: stable sort by slot (slot 1 before 2..5), keeping
         // the assignment order within the same slot.
         missing.sort_by_key(|(_, slot)| *slot);
-
-        // Download up to CYCLE_CAP, MAX_IN_FLIGHT at a time. Each task
-        // fetches one hash and returns its bytes; the caller writes the file
-        // atomically and updates the LRU (self-healing on failure — the
-        // missing set is recomputed every cycle).
-        self.download_missing(&missing, &base_url, &token, cache_dir)
-            .await;
-
-        // Phase 3: no persistence needed (missing set recomputed per cycle).
+        missing
     }
 
     /// Download up to `cycle_cap()` missing images, `max_in_flight()` at a
@@ -985,117 +1033,33 @@ impl ImageDownloadManager {
                 return false;
             }
         };
-        let mut files: Vec<(u128, String, u64)> = Vec::new();
-        let mut complete = true;
-        for entry in entries {
-            // `flatten()` dropped mid-scan entry errors silently:
-            // the scan then seeded whatever it happened to see and
-            // still reported complete.
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(e) => {
-                    tracing::warn!(
-                        error = %e,
-                        "image download: LRU seed scan failed mid-scan, retrying next cycle"
-                    );
-                    complete = false;
-                    continue;
-                }
-            };
-            let path = entry.path();
-            // A crash between the temp write and the rename leaves
-            // `.{hash}.dl-tmp` behind, and nothing else ever retired
-            // it: the scans skip non-`.webp` names and the LRU never
-            // counts it, so each abandoned hash leaked up to 48 KiB
-            // outside the cache budget. Seeding runs before this
-            // process's first download, so no live writer owns these;
-            // retire exactly this module's temp grammar, nothing else.
-            if entry
-                .file_name()
-                .to_str()
-                .and_then(|name| name.strip_prefix('.'))
-                .and_then(|name| name.strip_suffix(".dl-tmp"))
-                .is_some_and(is_valid_hash16)
-            {
-                let _ = std::fs::remove_file(&path);
-                continue;
-            }
-            // Only content-addressed cache files enter the LRU: a
-            // stray file under a foreign name must not be
-            // tracked — or later evicted — as if it were an image.
-            if path.extension().and_then(|e| e.to_str()) != Some("webp") {
-                continue;
-            }
-            let name = match path.file_stem().and_then(|s| s.to_str()) {
-                Some(n) if is_valid_hash16(n) => n.to_owned(),
-                _ => continue,
-            };
-            // `symlink_metadata`, not `metadata`: the latter follows
-            // links, so a hash-named symlink entered the LRU at its
-            // target's size/mtime and eviction deleted real images
-            // for bytes outside the cache. The present scan already
-            // refuses links via `file_type`; judge the entry itself.
-            let meta = match std::fs::symlink_metadata(&path) {
-                Ok(m) if m.is_file() => m,
-                // Proven foreign (symlink, directory, FIFO): not a
-                // cached image, and the present scan owns retiring
-                // a squatter on a referenced name.
-                Ok(_) => continue,
-                // Vanished between listing and stat: proven absent.
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(e) => {
-                    tracing::warn!(
-                        hash = %name,
-                        error = %e,
-                        "image download: LRU seed entry unreadable, retrying next cycle"
-                    );
-                    complete = false;
-                    continue;
-                }
-            };
-            // Never fabricate an mtime. `.unwrap_or(0)` stamped an
-            // unreadable mtime as 1970 -- the OLDEST possible -- so
-            // the sort just below put the file at the front of the
-            // LRU and `evict()` discarded it first. For an entry
-            // that was very likely just downloaded, that throws the
-            // download away over a metadata read. But skipping it in
-            // a scan that still marks seeded is the opposite error:
-            // its bytes stay outside the LRU, never evicted, for
-            // the life of the process. An unreadable mtime makes
-            // the scan partial instead -- rank nothing, retry next
-            // cycle.
-            // A readable pre-epoch mtime proves the file oldest,
-            // not unreadable: clamp to 0 and count it.
-            let mtime = match meta.modified() {
-                Ok(t) => t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis()),
-                Err(e) => {
-                    tracing::warn!(
-                        hash = %name,
-                        error = %e,
-                        "image download: LRU seed mtime unreadable, retrying next cycle"
-                    );
-                    complete = false;
-                    continue;
-                }
-            };
-            files.push((mtime, name, meta.len()));
-        }
-        if !complete {
+        let Some(files) = scan_seed_entries(entries) else {
             // Apply nothing from a partial scan: no touches, no
             // seed-time eviction on a subset. Crash-leftover temps
-            // retired above stay retired -- proven by name grammar
-            // alone, independent of scan completeness.
+            // retired during the scan stay retired -- proven by name
+            // grammar alone, independent of scan completeness.
             return false;
-        }
+        };
+        self.apply_seed_lru(&img_dir, files, protected);
+        true
+    }
+
+    /// Rank a complete seed scan into the LRU and enforce the budget.
+    fn apply_seed_lru(
+        &mut self,
+        img_dir: &std::path::Path,
+        mut files: Vec<(u128, String, u64)>,
+        protected: &std::collections::HashSet<&str>,
+    ) {
         // Oldest first (least-recently-used at the front).
         files.sort_by_key(|(mtime, _, _)| *mtime);
         for (_mtime, hash, size) in files {
             self.lru.touch(&hash, size);
         }
         // Evict anything already over budget, sparing referenced
-        // hashes (see the fn doc).
-        self.evict_over_budget_except(cache_dir, protected);
-        true
+        // hashes (see the `seed_lru` doc).
+        let failed_evictions = delete_seed_evictions(img_dir, self.lru.evict_except(protected));
+        self.lru.restore_failed_evictions(failed_evictions);
     }
 
     /// Evict tracked entries until within budget, sparing
@@ -1127,6 +1091,157 @@ impl ImageDownloadManager {
         }
         self.lru.restore_failed_evictions(failed_evictions);
     }
+}
+
+/// How one seed-scan entry is judged.
+enum SeedEntry {
+    /// Proven foreign (non-hash name, non-regular file), proven
+    /// absent, or a retired crash-leftover temp: skip it without
+    /// making the scan partial.
+    Skip,
+    /// A hash-named regular file: (mtime in epoch millis, hash, size).
+    File(u128, String, u64),
+    /// A hash-named file whose metadata/mtime cannot be read: the
+    /// scan is partial and the next cycle must retry it.
+    Incomplete,
+}
+
+/// Scan the seed directory entries into rankable files.
+///
+/// Returns `None` for a partial scan -- a mid-scan entry error, or
+/// an unreadable hash-named file -- so the caller applies nothing
+/// and retries next cycle (see the `seed_lru` doc). Crash-leftover
+/// download temps are retired as they are met, complete scan or
+/// not: their name grammar alone proves them.
+fn scan_seed_entries(entries: std::fs::ReadDir) -> Option<Vec<(u128, String, u64)>> {
+    let mut files: Vec<(u128, String, u64)> = Vec::new();
+    let mut complete = true;
+    for entry in entries {
+        // `flatten()` dropped mid-scan entry errors silently:
+        // the scan then seeded whatever it happened to see and
+        // still reported complete.
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "image download: LRU seed scan failed mid-scan, retrying next cycle"
+                );
+                complete = false;
+                continue;
+            }
+        };
+        match classify_seed_entry(&entry) {
+            SeedEntry::Skip => {}
+            SeedEntry::File(mtime, name, size) => files.push((mtime, name, size)),
+            SeedEntry::Incomplete => complete = false,
+        }
+    }
+    complete.then_some(files)
+}
+
+/// Judge one seed-scan entry (see [`SeedEntry`]).
+fn classify_seed_entry(entry: &std::fs::DirEntry) -> SeedEntry {
+    let path = entry.path();
+    // A crash between the temp write and the rename leaves
+    // `.{hash}.dl-tmp` behind, and nothing else ever retired
+    // it: the scans skip non-`.webp` names and the LRU never
+    // counts it, so each abandoned hash leaked up to 48 KiB
+    // outside the cache budget. Seeding runs before this
+    // process's first download, so no live writer owns these;
+    // retire exactly this module's temp grammar, nothing else.
+    if entry
+        .file_name()
+        .to_str()
+        .and_then(|name| name.strip_prefix('.'))
+        .and_then(|name| name.strip_suffix(".dl-tmp"))
+        .is_some_and(is_valid_hash16)
+    {
+        let _ = std::fs::remove_file(&path);
+        return SeedEntry::Skip;
+    }
+    // Only content-addressed cache files enter the LRU: a
+    // stray file under a foreign name must not be
+    // tracked -- or later evicted -- as if it were an image.
+    if path.extension().and_then(|e| e.to_str()) != Some("webp") {
+        return SeedEntry::Skip;
+    }
+    let name = match path.file_stem().and_then(|s| s.to_str()) {
+        Some(n) if is_valid_hash16(n) => n.to_owned(),
+        _ => return SeedEntry::Skip,
+    };
+    // `symlink_metadata`, not `metadata`: the latter follows
+    // links, so a hash-named symlink entered the LRU at its
+    // target's size/mtime and eviction deleted real images
+    // for bytes outside the cache. The present scan already
+    // refuses links via `file_type`; judge the entry itself.
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(m) if m.is_file() => m,
+        // Proven foreign (symlink, directory, FIFO): not a
+        // cached image, and the present scan owns retiring
+        // a squatter on a referenced name.
+        Ok(_) => return SeedEntry::Skip,
+        // Vanished between listing and stat: proven absent.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return SeedEntry::Skip,
+        Err(e) => {
+            tracing::warn!(
+                hash = %name,
+                error = %e,
+                "image download: LRU seed entry unreadable, retrying next cycle"
+            );
+            return SeedEntry::Incomplete;
+        }
+    };
+    // Never fabricate an mtime. `.unwrap_or(0)` stamped an
+    // unreadable mtime as 1970 -- the OLDEST possible -- so
+    // the sort put the file at the front of the
+    // LRU and `evict()` discarded it first. For an entry
+    // that was very likely just downloaded, that throws the
+    // download away over a metadata read. But skipping it in
+    // a scan that still marks seeded is the opposite error:
+    // its bytes stay outside the LRU, never evicted, for
+    // the life of the process. An unreadable mtime makes
+    // the scan partial instead -- rank nothing, retry next
+    // cycle.
+    // A readable pre-epoch mtime proves the file oldest,
+    // not unreadable: clamp to 0 and count it.
+    let mtime = match meta.modified() {
+        Ok(t) => t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis()),
+        Err(e) => {
+            tracing::warn!(
+                hash = %name,
+                error = %e,
+                "image download: LRU seed mtime unreadable, retrying next cycle"
+            );
+            return SeedEntry::Incomplete;
+        }
+    };
+    SeedEntry::File(mtime, name, meta.len())
+}
+
+/// Delete seed-evicted files, returning the victims whose delete
+/// failed so the caller can keep them tracked.
+fn delete_seed_evictions(
+    img_dir: &std::path::Path,
+    evictions: Vec<(String, u64)>,
+) -> Vec<(String, u64)> {
+    let mut failed_evictions = Vec::new();
+    for (hash, size) in evictions {
+        match std::fs::remove_file(img_dir.join(format!("{hash}.webp"))) {
+            Ok(()) => {}
+            // Proven absent: the tracking may retire.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                tracing::warn!(
+                    hash = %hash,
+                    error = %e,
+                    "image download: seed eviction delete failed, keeping the entry tracked"
+                );
+                failed_evictions.push((hash, size));
+            }
+        }
+    }
+    failed_evictions
 }
 
 #[cfg(test)]

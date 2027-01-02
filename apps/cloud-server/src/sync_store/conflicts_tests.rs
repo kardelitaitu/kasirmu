@@ -10,6 +10,8 @@
 use super::*;
 use crate::conflict_resolution::Severity;
 
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
+
 fn vv(json: &str) -> VersionVector {
     serde_json::from_str(json).unwrap()
 }
@@ -89,7 +91,7 @@ fn unique_entities_keeps_first_appearance_and_both_key_halves() {
         ],
         "first-appearance order is the statement order the queue sorts on"
     );
-    assert!(unique_entities(&[]).is_empty());
+    assert_eq!(unique_entities(&[]), []);
     assert_eq!(key_of("a", "b"), ("a".to_string(), "b".to_string()));
 }
 
@@ -937,12 +939,12 @@ async fn sqlite_insert_list_filters_order_and_resolve_refusals() {
         vec!["mid"],
         "both filters apply together"
     );
-    assert!(
+    assert_eq!(
         store
             .list_conflicts("tenant-a", Some("open"), Some("low"))
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
     assert_eq!(
         ids(store.list_conflicts("tenant-b", None, None).await.unwrap()),
@@ -1003,12 +1005,9 @@ async fn sqlite_detect_empty_page_and_single_item_identical_then_stale() {
         .await
         .unwrap();
     assert_eq!(again, Some(Decision::Identical));
-    assert!(
-        store
-            .list_conflicts("tenant-a", None, None)
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        store.list_conflicts("tenant-a", None, None).await.unwrap(),
+        []
     );
 
     let flagged = store
@@ -1125,7 +1124,7 @@ async fn pg_throwaway_store(
     String,
     deadpool_postgres::Pool,
 )> {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     // Admin connection is raw (apply_schema = false): it only sweeps
     // stale throwaways and creates this one, so it must not re-apply
@@ -1185,7 +1184,7 @@ async fn pg_throwaway_store(
         #[cfg(not(feature = "pg-tests"))]
         return None;
     }
-    drop(admin);
+    drop(admin); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let (base, query) = match url.split_once('?') {
         Some((b, q)) => (b, Some(q)),
         None => (url.as_str(), None),
@@ -1218,8 +1217,8 @@ async fn pg_drop_throwaway(
     db_name: &str,
     admin_pool: deadpool_postgres::Pool,
 ) {
-    drop(store);
-    drop(pool);
+    drop(store); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let admin = admin_pool.get().await.expect("admin client");
     admin
         .batch_execute(&format!("DROP DATABASE IF EXISTS {db_name} WITH (FORCE);"))
@@ -1312,12 +1311,12 @@ async fn pg_insert_list_filters_order_and_resolve_refusals() {
         vec!["mid"],
         "both filters apply together"
     );
-    assert!(
+    assert_eq!(
         store
             .list_conflicts("tenant-a", Some("open"), Some("low"))
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
     assert_eq!(
         ids(store.list_conflicts("tenant-b", None, None).await.unwrap()),
@@ -1430,12 +1429,9 @@ async fn pg_detect_single_item_apply_identical_flag_stale_tenant_scoped() {
         .await
         .unwrap();
     assert_eq!(again, Some(Decision::Identical));
-    assert!(
-        store
-            .list_conflicts("tenant-a", None, None)
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        store.list_conflicts("tenant-a", None, None).await.unwrap(),
+        []
     );
 
     let flagged = store

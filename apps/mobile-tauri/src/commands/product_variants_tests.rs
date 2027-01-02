@@ -20,7 +20,7 @@ fn list_product_variants_empty_db() {
     seed_product(&conn);
     let store = Store::new(&conn);
     let variants = store.list_product_variants("TEA").unwrap();
-    assert!(variants.is_empty());
+    assert_eq!(variants, []);
 }
 
 #[test]
@@ -359,14 +359,14 @@ async fn create_refuses_each_blank_field_before_it_touches_the_store() {
     ));
 
     let mut blank_name = create_args("TEA-L");
-    blank_name.name = String::new();
+    blank_name.name = String::default();
     assert!(matches!(
         create_product_variant_scoped(t.clone(), blank_name, app.state()).await,
         Err(AppError::Invalid(message)) if message.contains("name")
     ));
 
     let mut blank_sku = create_args("TEA-L");
-    blank_sku.sku = String::new();
+    blank_sku.sku = String::default();
     assert!(matches!(
         create_product_variant_scoped(t.clone(), blank_sku, app.state()).await,
         Err(AppError::Invalid(message)) if message.contains("sku")
@@ -486,7 +486,7 @@ async fn update_patches_only_the_supplied_fields_and_refuses_a_ghost() {
 
     // A blank SKU is refused before the lookup; a ghost is refused by it.
     let mut blank = update_args("TEA-L");
-    blank.sku = String::new();
+    blank.sku = String::default();
     assert!(matches!(
         update_product_variant_scoped(t.clone(), blank, app.state()).await,
         Err(AppError::Invalid(message)) if message.contains("sku")
@@ -498,7 +498,7 @@ async fn update_patches_only_the_supplied_fields_and_refuses_a_ghost() {
 
     // A blank NAME inside a patch is refused by the same validator.
     let mut blank_name = update_args("TEA-L");
-    blank_name.name = Some(String::new());
+    blank_name.name = Some(String::default());
     assert!(matches!(
         update_product_variant_scoped(t, blank_name, app.state()).await,
         Err(AppError::Invalid(message)) if message.contains("name")
