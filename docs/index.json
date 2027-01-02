@@ -2615,7 +2615,7 @@
     "3. Consequences",
     "4. Open questions"
    ],
-   "keywords": "announces apply apps cart claim desktop frame holder identity kds lease line mobile nothing peer penjualan psk refused release row sale setup snapshot src stamp status still store table tablet tauri terminal ticket toko v1 v2"
+   "keywords": "announces apply apps broadcast cart desktop frame holder identity kds lease likewise line mobile nothing peer psk refused release row setup snapshot src stamp status still store table tablet tauri terminal ticket toko v1 v2"
   },
   {
    "path": "docs/decisions/2026-12-26-adr86-tls-transport-policy.md",
