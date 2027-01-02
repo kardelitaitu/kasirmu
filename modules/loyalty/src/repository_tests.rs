@@ -2254,3 +2254,96 @@ fn numeric_affinity_identity_never_resolves_a_balance() {
     assert_eq!(card.current_balance_minor, 7_000);
     assert_eq!(card.initial_balance_minor, 7_000);
 }
+
+// ── Bug: a duplicated row id resolved as an unambiguous handle ─────────
+//
+// The duplicate-identity pin above covers two rows carrying one
+// customer_id/card_number. The mirror multiplicity was unguarded: two
+// rows carrying one `id` under different identities, the shape a
+// rebuilt/restored table that lost its PRIMARY KEY can hold. Each
+// identity is unique, so both doors resolved and handed the caller a
+// balance keyed by a handle that names two holders. Every downstream
+// id-keyed write then acts on both rows: core earn and refund-reversal
+// UPDATE loyalty_accounts WHERE id = ? with no row-count guard, so one
+// customer's earn credits the twin account too; gift-card freeze,
+// status flips and the transaction history/idempotency keys are all
+// id-keyed the same way. A balance whose handle is ambiguous must
+// refuse at the door that presents it, exactly like an ambiguous
+// identity; a single row on the same rebuilt schema still resolves.
+#[test]
+fn duplicate_row_id_refuses_at_both_balance_doors() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE loyalty_accounts;
+         CREATE TABLE loyalty_accounts (
+             id TEXT, customer_id TEXT,
+             points INTEGER NOT NULL DEFAULT 0,
+             lifetime_points INTEGER NOT NULL DEFAULT 0,
+             tier_id TEXT,
+             updated_at TEXT NOT NULL, created_at TEXT NOT NULL
+         );
+         INSERT INTO loyalty_accounts
+             (id, customer_id, points, lifetime_points, updated_at, created_at)
+         VALUES
+             ('acct-shared', 'cust-id-a', 500, 2000, '2025-01-01', '2025-01-01'),
+             ('acct-shared', 'cust-id-b', 999999, 999999, '2025-01-01', '2025-01-01'),
+             ('acct-lone', 'cust-id-lone', 700, 2100, '2025-01-01', '2025-01-01');
+         DROP TABLE gift_cards;
+         CREATE TABLE gift_cards (
+             id TEXT, card_number TEXT,
+             initial_balance_minor INTEGER NOT NULL DEFAULT 0,
+             current_balance_minor INTEGER NOT NULL DEFAULT 0,
+             currency TEXT NOT NULL DEFAULT 'IDR',
+             status TEXT NOT NULL DEFAULT 'active',
+             issued_to TEXT NOT NULL DEFAULT '',
+             issue_date TEXT NOT NULL, expiry_date TEXT,
+             created_by TEXT, updated_at TEXT NOT NULL
+         );
+         INSERT INTO gift_cards
+             (id, card_number, initial_balance_minor, current_balance_minor,
+              currency, status, issued_to, issue_date, updated_at)
+         VALUES
+             ('gc-shared', 'GC-ID-A', 5000, 5000, 'IDR', 'active', '', '2025-01-01', '2025-01-01'),
+             ('gc-shared', 'GC-ID-B', 999999, 999999, 'IDR', 'active', '', '2025-01-01', '2025-01-01'),
+             ('gc-lone', 'GC-ID-LONE', 7000, 7000, 'IDR', 'active', '', '2025-01-01', '2025-01-01');",
+    )
+    .unwrap();
+    let repo = LoyaltyRepository::new(&conn);
+
+    for customer_id in ["cust-id-a", "cust-id-b"] {
+        let err = repo.get_account_by_customer(customer_id).unwrap_err();
+        assert!(
+            matches!(err, LoyaltyError::Validation { field, .. } if field == "id"),
+            "{customer_id}: an account id shared with another holder must refuse, got {err:?}"
+        );
+    }
+    for card_number in ["GC-ID-A", "GC-ID-B"] {
+        let err = repo.get_gift_card_by_number(card_number).unwrap_err();
+        assert!(
+            matches!(err, LoyaltyError::Validation { field, .. } if field == "id"),
+            "{card_number}: a card id shared with another holder must refuse, got {err:?}"
+        );
+        // The id is itself accepted as a credential by the core spend
+        // door (id OR card_number), so the refusal must not echo it,
+        // and must not echo the presented number either.
+        assert!(
+            !format!("{err}").contains("gc-shared")
+                && !format!("{err:?}").contains("gc-shared")
+                && !format!("{err}").contains(card_number),
+            "duplicate-id refusal must echo neither credential, got {err:?}"
+        );
+    }
+
+    // A lone row on the same rebuilt schema still resolves, so the
+    // refusal is the multiplicity, not the schema.
+    let lone = repo
+        .get_account_by_customer("cust-id-lone")
+        .unwrap()
+        .unwrap();
+    assert_eq!(lone.id, "acct-lone");
+    assert_eq!(lone.points, 700);
+    let card = repo.get_gift_card_by_number("GC-ID-LONE").unwrap().unwrap();
+    assert_eq!(card.id, "gc-lone");
+    assert_eq!(card.current_balance_minor, 7_000);
+}
