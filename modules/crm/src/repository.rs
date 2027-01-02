@@ -240,6 +240,21 @@ impl<'a> CrmRepository<'a> {
     /// which can only turn an absent verdict into a refusal, never
     /// present a balance the first statement did not judge.
     ///
+    /// A stored id padded with whitespace is the same rendered
+    /// identity in a non-canonical text spelling: the create door
+    /// refuses a padded id, so the row is legacy/mirrored material,
+    /// yet it carries the same balances under a spelling no canonical
+    /// lookup names. It is judged exactly like a type variant above
+    /// — a live padded twin refuses, an erased padded twin beside a
+    /// live row retires the identity, an erased padded row alone
+    /// reads absent — or the exact door would read the padded row
+    /// as absent and invite a duplicate create under one rendered
+    /// id. The trim set is the Unicode whitespace the identity seam
+    /// trims, so a tab- or NBSP-padded twin cannot slip past a
+    /// space-only trim; a padded caller spelling still reads absent,
+    /// because the twin predicate trims the stored spelling to the
+    /// exact id presented, never the other way round.
+    ///
     /// More than one live row carrying the id refuses as an ambiguous
     /// identity, the twin of the terminal lookup: the id column is
     /// the primary key, so duplicates mean the table was
@@ -267,6 +282,14 @@ impl<'a> CrmRepository<'a> {
                              OR (typeof(id) = 'real'
                                  AND id = CAST(id AS INTEGER)
                                  AND CAST(CAST(id AS INTEGER) AS TEXT)
+                                     = ?1 COLLATE BINARY)
+                             OR (typeof(id) = 'text'
+                                 AND id <> ?1 COLLATE BINARY
+                                 AND TRIM(id, char(9, 10, 11, 12, 13, 32, 133, 160,
+                                                   5760, 8192, 8193, 8194, 8195,
+                                                   8196, 8197, 8198, 8199, 8200,
+                                                   8201, 8202, 8232, 8233, 8239,
+                                                   8287, 12288))
                                      = ?1 COLLATE BINARY))
                         AND erased_at IS NULL),
                     (SELECT COUNT(*) FROM customers
@@ -275,6 +298,14 @@ impl<'a> CrmRepository<'a> {
                              OR (typeof(id) = 'real'
                                  AND id = CAST(id AS INTEGER)
                                  AND CAST(CAST(id AS INTEGER) AS TEXT)
+                                     = ?1 COLLATE BINARY)
+                             OR (typeof(id) = 'text'
+                                 AND id <> ?1 COLLATE BINARY
+                                 AND TRIM(id, char(9, 10, 11, 12, 13, 32, 133, 160,
+                                                   5760, 8192, 8193, 8194, 8195,
+                                                   8196, 8197, 8198, 8199, 8200,
+                                                   8201, 8202, 8232, 8233, 8239,
+                                                   8287, 12288))
                                      = ?1 COLLATE BINARY))
                         AND erased_at IS NOT NULL)
              FROM customers WHERE id = ?1 COLLATE BINARY AND erased_at IS NULL LIMIT 1",
@@ -472,6 +503,14 @@ impl<'a> CrmRepository<'a> {
                          OR (typeof(id) = 'real'
                              AND id = CAST(id AS INTEGER)
                              AND CAST(CAST(id AS INTEGER) AS TEXT)
+                                 = ?1 COLLATE BINARY)
+                         OR (typeof(id) = 'text'
+                             AND id <> ?1 COLLATE BINARY
+                             AND TRIM(id, char(9, 10, 11, 12, 13, 32, 133, 160,
+                                               5760, 8192, 8193, 8194, 8195,
+                                               8196, 8197, 8198, 8199, 8200,
+                                               8201, 8202, 8232, 8233, 8239,
+                                               8287, 12288))
                                  = ?1 COLLATE BINARY))
                     AND erased_at IS NULL",
                 rusqlite::params![id],
@@ -480,7 +519,9 @@ impl<'a> CrmRepository<'a> {
             if variant_live.into_iter().next().unwrap_or(0) > 0 {
                 return Err(CrmError::validation(
                     "id",
-                    format!("customer id {id} is stored in a non-text form; identity is ambiguous"),
+                    format!(
+                        "customer id {id} is stored in a non-canonical form; identity is ambiguous"
+                    ),
                 ));
             }
             return Ok(None);
@@ -500,7 +541,9 @@ impl<'a> CrmRepository<'a> {
         if variant_live > 0 {
             return Err(CrmError::validation(
                 "id",
-                format!("customer id {id} is stored in a non-text form; identity is ambiguous"),
+                format!(
+                    "customer id {id} is stored in a non-canonical form; identity is ambiguous"
+                ),
             ));
         }
         Ok(Some(customer))
@@ -675,7 +718,11 @@ impl<'a> CrmRepository<'a> {
         // judged by its exact integer value for the same reason:
         // `1234.0` renders as text `1234.0`, never the canonical
         // `1234`, while a fractional REAL names a different
-        // identity and blocks nothing.
+        // identity and blocks nothing. A whitespace-padded text id
+        // is judged the same way for the same reason: it renders as
+        // the exact id, no canonical door can name it, and planting
+        // beside it (or reusing its erased spelling) would split or
+        // resurrect one rendered identity.
         let existing_rows = ns.own().query(
             "SELECT erased_at FROM customers
               WHERE id = ?1 COLLATE BINARY
@@ -684,6 +731,14 @@ impl<'a> CrmRepository<'a> {
                  OR (typeof(id) = 'real'
                      AND id = CAST(id AS INTEGER)
                      AND CAST(CAST(id AS INTEGER) AS TEXT)
+                         = ?1 COLLATE BINARY)
+                 OR (typeof(id) = 'text'
+                     AND id <> ?1 COLLATE BINARY
+                     AND TRIM(id, char(9, 10, 11, 12, 13, 32, 133, 160,
+                                       5760, 8192, 8193, 8194, 8195,
+                                       8196, 8197, 8198, 8199, 8200,
+                                       8201, 8202, 8232, 8233, 8239,
+                                       8287, 12288))
                          = ?1 COLLATE BINARY)",
             rusqlite::params![customer.id],
             |row| row.get::<_, rusqlite::types::Value>(0),
