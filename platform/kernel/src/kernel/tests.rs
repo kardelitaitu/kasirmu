@@ -2464,6 +2464,63 @@ fn stop_all_retries_a_service_that_failed_to_stop() {
 }
 
 #[test]
+fn stop_all_retries_a_module_that_failed_to_stop() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    #[derive(Debug)]
+    struct RetryModule {
+        fail_stop: Arc<AtomicBool>,
+        stops: Arc<AtomicUsize>,
+    }
+    impl Module for RetryModule {
+        fn id(&self) -> &'static str {
+            "retry-module"
+        }
+        fn on_stop(&mut self) -> ModuleResult {
+            self.stops.fetch_add(1, Ordering::SeqCst);
+            if self.fail_stop.load(Ordering::SeqCst) {
+                Err(anyhow::anyhow!("transient module stop failure"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let fail_stop = Arc::new(AtomicBool::new(true));
+    let stops = Arc::new(AtomicUsize::new(0));
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(RetryModule {
+            fail_stop: Arc::clone(&fail_stop),
+            stops: Arc::clone(&stops),
+        }))
+        .unwrap();
+    kernel.start_all().expect("start succeeds");
+
+    assert!(
+        kernel.stop_all().is_err(),
+        "first stop should surface failure"
+    );
+    assert_eq!(
+        kernel.module_status("retry-module"),
+        Some(ModuleStatus::Started),
+        "failed cleanup remains retryable"
+    );
+    fail_stop.store(false, Ordering::SeqCst);
+    kernel
+        .stop_all()
+        .expect("second stop retries incomplete module cleanup");
+    assert_eq!(stops.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        kernel.module_status("retry-module"),
+        Some(ModuleStatus::Stopped)
+    );
+}
+
+#[test]
 fn start_all_retry_skips_services_started_before_a_later_failure() {
     use std::sync::{
         Arc,

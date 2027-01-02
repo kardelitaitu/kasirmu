@@ -553,6 +553,7 @@ impl Kernel {
             .filter(|(_, status)| **status == ModuleStatus::Stopped)
             .map(|(id, _)| *id)
             .collect();
+        let mut stopped_modules = HashSet::new();
 
         // Modules that never loaded in this cycle (still Registered:
         // `stop_all` before any load, or left behind by a partial
@@ -590,6 +591,8 @@ impl Kernel {
                                 operation: "stop",
                                 source: e,
                             });
+                        } else {
+                            stopped_modules.insert(id);
                         }
                     }
                     // Remove this module's event-bus handlers so a stopped
@@ -621,6 +624,8 @@ impl Kernel {
                             operation: "stop",
                             source: stop_err,
                         });
+                    } else {
+                        stopped_modules.insert(*id);
                     }
                     // Remove handlers even in fallback shutdown so stopped
                     // modules don't keep receiving events.
@@ -629,9 +634,10 @@ impl Kernel {
             }
         }
 
-        // Update statuses to Stopped for any module that was Started or Loaded.
-        for status in self.statuses.values_mut() {
-            if *status == ModuleStatus::Started || *status == ModuleStatus::Loaded {
+        // Mark only modules whose on_stop completed successfully. Failed
+        // cleanup remains Started/Loaded so a later stop_all can retry it.
+        for (id, status) in &mut self.statuses {
+            if stopped_modules.contains(id) {
                 *status = ModuleStatus::Stopped;
             }
         }
