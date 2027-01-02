@@ -929,7 +929,17 @@ impl Settings {
         conn: &Connection,
         currency: &str,
     ) -> Result<(), PlatformError> {
-        Self::set(conn, keys::RATE_SYNC_BASE_CURRENCY, currency)
+        let canonical = currency
+            .trim()
+            .parse::<foundation::Currency>()
+            .map(|parsed| parsed.to_string())
+            .map_err(|_| PlatformError::Validation {
+                field: "currency",
+                message: format!(
+                    "currency must be a three-letter ISO-4217 currency code; got {currency:?}"
+                ),
+            })?;
+        Self::set(conn, keys::RATE_SYNC_BASE_CURRENCY, &canonical)
     }
 
     // ── Global Currency display settings ───────────────────────────

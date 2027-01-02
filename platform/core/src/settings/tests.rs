@@ -1,5 +1,6 @@
 use super::test_helpers::fresh;
 use super::*;
+use crate::error::PlatformError;
 use rusqlite::{Connection, params};
 
 // ── Raw get / set / remove ───────────────────────────────────
@@ -616,6 +617,26 @@ fn set_rate_sync_base_currency() {
     let conn = fresh();
     Settings::set_rate_sync_base_currency(&conn, "EUR").unwrap();
     assert_eq!(Settings::get_rate_sync_base_currency(&conn).unwrap(), "EUR");
+}
+
+#[test]
+fn set_rate_sync_base_currency_rejects_malformed_and_preserves_existing() {
+    let conn = fresh();
+    Settings::set_rate_sync_base_currency(&conn, "EUR").unwrap();
+
+    let err = Settings::set_rate_sync_base_currency(&conn, "US")
+        .expect_err("malformed currency must be rejected");
+    assert!(matches!(
+        err,
+        PlatformError::Validation {
+            field: "currency",
+            ..
+        }
+    ));
+    assert_eq!(Settings::get_rate_sync_base_currency(&conn).unwrap(), "EUR");
+
+    Settings::set_rate_sync_base_currency(&conn, "  jpy  ").unwrap();
+    assert_eq!(Settings::get_rate_sync_base_currency(&conn).unwrap(), "JPY");
 }
 
 #[test]
