@@ -108,8 +108,7 @@ edge carries a baseline entry and a grant marker (§4).
 
 The declaration side of Rule 3 has a runtime half. A module's `capabilities` list
 (`modules/<id>/manifest.json`) uses the plan's vocabulary (`todo-modular-scaffolding.md` §11.4):
-`read:<module>`, `write:<module>`, `subscribe:<event>`, `use:reporting_facade`,
-`use:lua_hook:<name>`. The kernel parses each entry as `<namespace>:<action>` and, at boot,
+`read:<module>`, `write:<module>`, `subscribe:<event>`, `use:reporting_facade`. A three-segment spelling such as `use:lua_hook:<name>` is not a valid capability — exactly one separator is allowed. The kernel parses each entry as `<namespace>:<action>` with no extra `:` and, at boot,
 `load_all` **fails fast** with `KernelError::MissingCapability` when a required capability was not
 granted (`platform/kernel/src/kernel/lifecycle.rs`).
 

@@ -147,10 +147,7 @@ The gate has three outcomes:
    warning names the module (the legacy path, §7).
 
 The capability vocabulary (`namespace:action`) is the plan's: `read:<module>`,
-`write:<module>`, `subscribe:<event>`, `use:reporting_facade`,
-`use:lua_hook:<name>`. `Capability::parse`
-(`platform/kernel/src/capability.rs:29`) rejects anything that is not
-`<namespace>:<action>` with non-empty parts;
+`write:<module>`, `subscribe:<event>`, `use:reporting_facade`. A three-segment spelling such as `use:lua_hook:<name>` is not a valid capability — exactly one separator is allowed. `Capability::parse` (`platform/kernel/src/capability.rs:29`) rejects anything that is not `<namespace>:<action>` with non-empty parts and no extra `:`;
 `CapabilityRegistry::verify_all`
 (`platform/kernel/src/capability.rs:164`) reports the first unsatisfied module in
 id order.

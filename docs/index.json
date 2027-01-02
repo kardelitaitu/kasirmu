@@ -78,7 +78,7 @@
    "path": "docs/architecture/module-boot-sequence.md",
    "class": "claims",
    "title": "Module Boot Sequence",
-   "lines": 216,
+   "lines": 213,
    "headings": [
     "Module Boot Sequence",
     "1. The sequence at a glance",
@@ -118,7 +118,7 @@
    "path": "docs/architecture/module-namespace-governance.md",
    "class": "claims",
    "title": "Module Namespace Governance (Phase 1 — now strict)",
-   "lines": 247,
+   "lines": 246,
    "headings": [
     "Module Namespace Governance (Phase 1 — now strict)",
     "1. Why this document exists",
@@ -2987,7 +2987,7 @@
     "Testing Plugins",
     "Troubleshooting"
    ],
-   "keywords": "any bindings budget bytes call cart case cashier diskon doors entry error every fail file function host kasirmu key line load log lua must name naming never pajak pos read refused refuses script signature string tax v1 write",
+   "keywords": "any bindings budget bytes call cart case cashier diskon doors entry error every fail file function host kasirmu key load log lua must name naming never pajak pos read refused refuses script signature statement string tax v1 write",
    "audited": "2026-10-11"
   },
   {
