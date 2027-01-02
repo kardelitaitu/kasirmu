@@ -74,6 +74,7 @@ import {
   type Table,
 } from '@/api/tables';
 import { useTableConflict } from './useTableConflict';
+import { useTableDetailViewModel } from './useTableDetailViewModel';
 import { buildTableBillReceipt } from './tableBillReceipt';
 import { mergePriceConflict, MERGE_PRICE_CONFLICT_IDS, readHeldCartPriceSettings } from './heldCartMergePricing';
 import { combinedIncludedTaxMinor, heldCartCurrency, deductionLocationField } from './tableReceiptAmounts';
@@ -208,6 +209,12 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     getTableBill,
     l10n,
     addToast,
+  });
+  const selectedDetail = useTableDetailViewModel({
+    selected,
+    selectedReservation,
+    getTableBill,
+    getTableReservation,
   });
 
   // TBL-07: localized label for a raw status value, with unknown fallback.
@@ -1402,13 +1409,10 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         />
       </div>
 
-      {selected && (() => {
-        const activeBill = getTableBill(selected.name);
-        const reservation = selected.status === 'reserved' ? (selectedReservation ?? getTableReservation(selected.name)) : null;
-        return <TableDetailOverlay
+      {selected && selectedDetail && <TableDetailOverlay
           table={selected}
-          activeBill={activeBill}
-          reservation={reservation}
+          activeBill={selectedDetail.activeBill}
+          reservation={selectedDetail.reservation}
           statusLabel={statusLabel(selected.status)}
           l10n={l10n}
           selectedConflict={selectedConflict}
@@ -1427,7 +1431,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           onCancelDelete={() => setShowDeleteConfirm(false)}
           onSelectTable={() => { onSelectTable?.(selected.name); closeDetail(); }}
           onSeatReservedGuests={() => void handleSeatReservedGuests(selected)}
-          onActivateStatus={() => { if (selected.status === 'occupied' && activeBill) setShowReleaseConfirm(true); else void statusAction(selected); }}
+          onActivateStatus={() => { if (selected.status === 'occupied' && selectedDetail.activeBill) setShowReleaseConfirm(true); else void statusAction(selected); }}
           onReserve={() => openReservation(selected)}
           onMarkCleaned={() => void handleQuickMarkCleaned(selected)}
           onQuickSeat={(size) => void handleQuickSeatWalkin(selected, size)}
@@ -1436,8 +1440,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           onMergeTable={() => handleOpenMergeTable(selected)}
           onEditTable={() => openEditTableModal(selected)}
           onClose={closeDetail}
-        />;
-      })()}
+        />}
 
       <TableSectionManagerOverlay
         visible={showManageSections}
