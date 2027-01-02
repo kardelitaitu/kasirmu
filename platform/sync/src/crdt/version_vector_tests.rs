@@ -208,6 +208,15 @@ fn iter_yields_str_references_in_terminal_order() {
 /// comparing against a half-parsed causality claim. The u64
 /// ceiling itself is a legitimate counter.
 #[test]
+fn blank_terminal_identity_is_rejected() {
+    let result: Result<VersionVector, _> = serde_json::from_str(r#"{"":1}"#);
+    assert!(
+        result.is_err(),
+        "blank terminal identities must not enter causal state"
+    );
+}
+
+#[test]
 fn malformed_counters_fail_the_whole_vector() {
     for raw in [
         r#"{"a":"5"}"#,

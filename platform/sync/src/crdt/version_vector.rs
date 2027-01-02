@@ -74,11 +74,19 @@ impl<'de> Deserialize<'de> for VersionVector {
         D: serde::Deserializer<'de>,
     {
         let counters = BTreeMap::<String, Counter>::deserialize(deserializer)?;
+        let mut normalized = BTreeMap::new();
+        for (terminal_id, counter) in counters {
+            if terminal_id.trim().is_empty() {
+                return Err(serde::de::Error::custom(
+                    "version vector terminal identity must not be blank",
+                ));
+            }
+            if counter > 0 {
+                normalized.insert(terminal_id, counter);
+            }
+        }
         Ok(Self {
-            counters: counters
-                .into_iter()
-                .filter(|(_, counter)| *counter > 0)
-                .collect(),
+            counters: normalized,
         })
     }
 }
