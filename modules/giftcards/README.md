@@ -68,6 +68,8 @@ Known hazard, pinned not fixed: the sale-scope door checks the store stamp only 
 
 Known hazard, pinned not fixed: the issue door judges the card number by `trim().is_empty()` alone, so an invisible-only (e.g. U+200B) or control-only (ESC) number mints stored value behind an effectively blank bearer credential, a visible number carrying an invisible or control character mints a second visually identical card beside the plain spelling (core stores the trimmed spelling verbatim and the UNIQUE constraint is exact), an interior newline/tab makes the number practically untypeable at the exact, untrimmed lookup, and an ESC-bearing number carries terminal/printer escape material into surfaces that echo it. The barcode twin refuses control characters outright; the durable fix runs the trimmed card number through foundation's identity classifiers (`classify_identity_allowing_whitespace`, `is_blank_identity`) in `validate_issue_input`, refusing `Validation` on `card_number`. Pinned by `issue_door_admits_control_and_invisible_bearing_card_numbers`.
 
+Known hazard, pinned not fixed: unfreeze judges the status string alone (no expiry), so a frozen card past expiry — or with unparseable expiry, which money doors read as expired — reactivates to `active` while redemption and top-up still refuse it; no value moves, but `active` presents as spendable. The durable fix gives the unfreeze rule the card/expiry and refuses `expiry_date` as top-up does. Pinned by `unfreeze_reactivates_expired_card_the_top_up_door_refuses_to_reactivate`.
+
 ## Promotion Checklist
 
 - [x] Domain surface in `models.rs` — the six `GiftCard*` types and the pure
