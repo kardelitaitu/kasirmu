@@ -113,10 +113,16 @@ fn carried_optional_identity(value: &Option<String>) -> Option<Option<String>> {
 
 /// Build the status frame for a committed transition, or `None`
 /// when a carried identity is blank/garbled (see
-/// [`carried_identity`]). The caller only asks for
-/// ready/preparing/pending; ready gets its own event, the other
-/// two are recalls. The ready frame's informational fields get
-/// the believability judgement the placed/discovered doors apply:
+/// [`carried_identity`]) or the resulting status has no frame:
+/// ready gets its own event, preparing/pending are recalls, and
+/// every other spelling (served/cancelled, which publish nothing
+/// by contract, or an unknown/blank/padded legacy spelling)
+/// publishes nothing rather than a recall carrying it as
+/// `recall_to` -- a frame every gated peer refuses whole, and an
+/// ungated peer would cancel or serve a live ticket on. The seam
+/// judges itself, like the mobile status uplink, instead of
+/// relying on the caller to pre-filter. The ready frame's
+/// informational fields get the believability judgement the placed/discovered doors apply:
 /// a non-positive `display_number` (daily counter from 1, or
 /// `None` legacy) and a blank, garbled, pre-floor, or far-future
 /// `ready_at` publish as absent rather than verbatim -- shapes
@@ -135,8 +141,8 @@ fn kds_status_event(
     let kds_order_id = carried_identity(&order.id)?;
     let sale_id = carried_identity(&order.sale_id)?;
     let stations = carried_stations(stations)?;
-    Some(if order.status == "ready" {
-        KdsSyncEvent::OrderReady(KdsOrderReady {
+    Some(match order.status.as_str() {
+        "ready" => KdsSyncEvent::OrderReady(KdsOrderReady {
             kds_order_id,
             sale_id,
             stations,
@@ -148,9 +154,8 @@ fn kds_status_event(
                 .and_then(|stamp| foundation::timestamp::bounded_stamp(stamp).ok()),
             bumped_by,
             occurred_at,
-        })
-    } else {
-        KdsSyncEvent::Recalled(KdsOrderRecalled {
+        }),
+        "preparing" | "pending" => KdsSyncEvent::Recalled(KdsOrderRecalled {
             kds_order_id,
             sale_id,
             line_item_id: None,
@@ -158,7 +163,8 @@ fn kds_status_event(
             recall_to: order.status.clone(),
             reason: None,
             occurred_at,
-        })
+        }),
+        _ => return None,
     })
 }
 

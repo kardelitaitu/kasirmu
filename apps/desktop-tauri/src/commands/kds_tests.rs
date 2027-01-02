@@ -1763,3 +1763,46 @@ fn ready_frame_unbelievable_display_and_stamp_publish_as_absent() {
         other => panic!("ready transition publishes: {other:?}"),
     }
 }
+
+/// Only ready/preparing/pending have a status frame: ready is its
+/// own event and the other two are recalls. Every other resulting
+/// status publishes nothing -- served/cancelled are silent by
+/// contract and an unknown, blank, padded, or garbled spelling is
+/// wire drift. The builder used to fold every non-ready status
+/// into a recall carrying that spelling as `recall_to`, a frame
+/// every gated peer refuses whole (and an ungated peer would
+/// cancel or serve a live ticket on), relying on the one caller
+/// to pre-filter. The seam judges itself now, like the mobile
+/// status uplink.
+#[test]
+fn non_frame_status_publishes_no_status_frame() {
+    let at = "2027-01-01T01:16:00Z".to_string();
+    for status in [
+        "served",
+        "cancelled",
+        "bogus",
+        "",
+        "   ",
+        " ready",
+        "preparing ",
+        "READY",
+        "ready\u{7}",
+    ] {
+        assert!(
+            kds_status_event(&carried_order(status), Some(vec![]), None, at.clone()).is_none(),
+            "status {status:?} must publish no status frame"
+        );
+    }
+    // Controls: the three frame statuses still publish, recalls
+    // carrying their exact target.
+    assert!(matches!(
+        kds_status_event(&carried_order("ready"), Some(vec![]), None, at.clone()),
+        Some(KdsSyncEvent::OrderReady(_))
+    ));
+    for status in ["preparing", "pending"] {
+        match kds_status_event(&carried_order(status), Some(vec![]), None, at.clone()) {
+            Some(KdsSyncEvent::Recalled(e)) => assert_eq!(e.recall_to, status),
+            other => panic!("{status} still publishes a recall: {other:?}"),
+        }
+    }
+}
