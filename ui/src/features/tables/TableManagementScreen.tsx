@@ -907,11 +907,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         //
         // Re-reading and closing makes the screen describe what the backend holds, so a
         // retry is a deliberate act against a truthful plan rather than a blind repeat.
-        try {
-          await loadTables();
-        } catch {
-          // Best-effort; the toast below already reports the failure.
-        }
+        await refreshTablesBestEffort(loadTables);
         setReserveModal(null);
         addToast({
           message: l10nErrorMessage(err, l10n, 'tables-action-error'),
@@ -971,7 +967,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
             // Refresh the plan for the same reason the catch below does: the operator
             // has just been told the screen could not read the reservation, and the
             // plan they are looking at may be stale in the same way.
-            await loadTables();
+            await refreshTablesBestEffort(loadTables);
             return;
           }
           const data = parseHeldCartRecord(resFull.cart_data);
@@ -984,7 +980,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
               message: l10n.getString('tables-toast-reservation-unreadable'),
               type: 'error',
             });
-            await loadTables();
+            await refreshTablesBestEffort(loadTables);
             return;
           }
           const resLines: unknown[] = heldCartLines(data);
@@ -1042,11 +1038,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         // with the reservation already gone and the seated bill in its place while the
         // table still reads `reserved` on an unrefreshed plan. The party is then neither
         // booked nor visibly seated, and the operator has no way to see which.
-        try {
-          await loadTables();
-        } catch {
-          // Best-effort; the toast below already reports the failure.
-        }
+        await refreshTablesBestEffort(loadTables);
         addToast({
           message: l10nErrorMessage(err, l10n, 'tables-action-error'),
           type: 'error',
