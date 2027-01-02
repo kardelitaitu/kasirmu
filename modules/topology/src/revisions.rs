@@ -529,6 +529,19 @@ pub fn set_topology_revision_pinned(
 /// work is a few hundred bytes per branch, which does not justify holding the
 /// global write lock across all of it.
 ///
+/// # One corrupt branch never wedges the others
+///
+/// A branch whose stored `branch_id` no longer converts to text
+/// (a BLOB or invalid-UTF-8 spelling, only possible in a
+/// rebuilt/restored table) is refused the same way: the fault
+/// surfaces as the sweep error and that branch keeps its
+/// snapshots, but every readable branch still sweeps. Faulting
+/// the branch enumeration whole would let one corrupt row grow
+/// every branch's snapshots forever behind an error that names
+/// no branch. Per-branch faults below (a corrupt revision
+/// spelling at the cutoff, a faulting deflation UPDATE) isolate
+/// identically: first refusal wins, remaining branches sweep.
+///
 /// # A branch with duplicate revision rows is refused, not ranked
 ///
 /// Two rows carrying one (branch_id, revision) identity — possible only
@@ -549,46 +562,101 @@ pub fn cleanup_old_topology_revisions(
 ) -> Result<usize, TopologyError> {
     // Only branches with something left to deflate are visited, so a steady
     // state costs one cheap indexed scan rather than a loop over every branch
-    // that has ever Applied.
-    let branches: Vec<String> = {
+    // that has ever Applied. The branch identity is read as raw bytes plus
+    // its stored type, BEFORE any TEXT decode: decoding in the enumeration
+    // would fault the whole sweep on one corrupt branch_id and wedge
+    // retention for every healthy branch behind it (see the doc above).
+    // A missing table still faults here, whole: that is not one corrupt
+    // branch, it is no history at all.
+    let raw_branches: Vec<(Vec<u8>, String)> = {
         let mut stmt = conn.prepare(
-            "SELECT DISTINCT branch_id COLLATE BINARY FROM topology_revisions
+            "SELECT DISTINCT COALESCE(CAST(branch_id AS BLOB), X''), typeof(branch_id)
+             FROM topology_revisions
              WHERE diagram IS NOT NULL AND pinned = 0",
         )?;
-        stmt.query_map([], |r| r.get::<_, String>(0))?
-            .collect::<Result<_, _>>()?
+        stmt.query_map([], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<Result<_, _>>()?
     };
 
     let mut deflated = 0usize;
     let mut first_refusal: Option<TopologyError> = None;
-    for branch_id in branches {
-        // Duplicate-identity refusal, per branch, before any ranking
-        // or write for that branch (see the doc above), through the
-        // same probe the pin prediction consults.
-        let duplicate_revision = branch_duplicate_revision(conn, &branch_id)?;
-        if let Some(revision) = duplicate_revision {
-            if first_refusal.is_none() {
-                first_refusal = Some(TopologyError::Invalid(format!(
+    let record_refusal = |first: &mut Option<TopologyError>, err: TopologyError| {
+        if first.is_none() {
+            *first = Some(err);
+        }
+    };
+    for (branch_bytes, branch_type) in raw_branches {
+        // A branch_id that is not stored TEXT, or does not decode as
+        // UTF-8, names no branch this sweep can rank: refuse that
+        // branch alone (its snapshots stay), surface the fault, and
+        // keep sweeping the readable branches.
+        let branch_id = match (branch_type.as_str(), std::str::from_utf8(&branch_bytes)) {
+            ("text", Ok(branch_id)) => branch_id.to_owned(),
+            ("text", Err(e)) => {
+                record_refusal(
+                    &mut first_refusal,
+                    TopologyError::Db(rusqlite::Error::ToSqlConversionFailure(
+                        std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()).into(),
+                    )),
+                );
+                continue;
+            }
+            (stored, _) => {
+                let stored_type = match stored {
+                    "blob" => rusqlite::types::Type::Blob,
+                    "integer" => rusqlite::types::Type::Integer,
+                    "real" => rusqlite::types::Type::Real,
+                    _ => rusqlite::types::Type::Null,
+                };
+                record_refusal(
+                    &mut first_refusal,
+                    TopologyError::Db(rusqlite::Error::InvalidColumnType(
+                        0,
+                        "branch_id".to_string(),
+                        stored_type,
+                    )),
+                );
+                continue;
+            }
+        };
+
+        // One branch's sweep as a single fallible step, so any fault
+        // in it (duplicate identity, corrupt cutoff spelling,
+        // faulting deflation UPDATE) isolates to that branch: the
+        // first refusal surfaces after the remaining branches have
+        // swept, exactly like the duplicate-identity refusal.
+        let sweep_branch = |branch_id: &str| -> Result<usize, TopologyError> {
+            // Duplicate-identity refusal, per branch, before any ranking
+            // or write for that branch (see the doc above), through the
+            // same probe the pin prediction consults.
+            if let Some(revision) = branch_duplicate_revision(conn, branch_id)? {
+                return Err(TopologyError::Invalid(format!(
                     "topology revision {revision} for branch {branch_id} matches more than one row; identity is ambiguous"
                 )));
             }
-            continue;
-        }
 
-        // The (keep+1)-th newest UNPINNED revision is the oldest one that must
-        // survive; everything at or below it goes. `None` means the branch is
-        // still inside its budget, which is the common case.
-        let Some(cutoff) = unpinned_cutoff_revision(conn, &branch_id, keep_restorable)? else {
-            continue;
+            // The (keep+1)-th newest UNPINNED revision is the oldest one
+            // that must survive; everything at or below it goes. `None`
+            // means the branch is still inside its budget, which is the
+            // common case.
+            let Some(cutoff) = unpinned_cutoff_revision(conn, branch_id, keep_restorable)? else {
+                return Ok(0);
+            };
+
+            Ok(conn.execute(
+                "UPDATE topology_revisions
+                 SET diagram = NULL
+                 WHERE branch_id = ?1 COLLATE BINARY AND pinned = 0
+                   AND diagram IS NOT NULL AND revision <= ?2",
+                params![branch_id, cutoff],
+            )?)
         };
-
-        deflated += conn.execute(
-            "UPDATE topology_revisions
-             SET diagram = NULL
-             WHERE branch_id = ?1 COLLATE BINARY AND pinned = 0
-               AND diagram IS NOT NULL AND revision <= ?2",
-            params![branch_id, cutoff],
-        )?;
+        match sweep_branch(&branch_id) {
+            Ok(count) => deflated += count,
+            Err(err) => record_refusal(&mut first_refusal, err),
+        }
     }
     // Clean branches have swept; an ambiguous branch still reports
     // its refusal instead of a deflated count that would read as
