@@ -30,7 +30,17 @@ use kasirmu_core::{KdsLineItem, KdsOrder, Table};
 /// exactly, so a padded spelling names no bound terminal while a
 /// blank/garbled one is absent (desktop parity). `occurred_at` is
 /// the transition instant, both supplied by the caller so the frame is
-/// deterministic under test. The carried ticket/sale identities get
+/// deterministic under test; it is judged with the required-stamp
+/// outcome, like the desktop status builder and the line-bump
+/// builder below: it has no absent spelling on either arm, desktop
+/// and mobile recall receivers refuse an unbelievable stamp whole
+/// (and the desktop defers its re-broadcast), and reconnect
+/// consumers order replayed events against the snapshot
+/// `generated_at` as text, so a blank, padded, garbled, pre-floor,
+/// or far-future stamp publishes nothing on the ready arm or the
+/// recall arm and a believable one publishes canonical, not an
+/// offset spelling that sorts on the wrong side. The carried
+/// ticket/sale identities get
 /// the same normalisation: peers apply the frame by exact
 /// `kds_order_id` match, so a legacy row holding padded spellings
 /// published a frame no peer could match while the local transition
@@ -51,6 +61,7 @@ pub(crate) fn kds_status_uplink(
     terminal_id: Option<String>,
     occurred_at: String,
 ) -> Option<String> {
+    let occurred_at = foundation::timestamp::bounded_stamp(&occurred_at).ok()?;
     let kds_order_id =
         foundation::identity::trimmed_identity_strict_control(Some(order.id.clone()))?;
     let sale_id =

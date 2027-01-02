@@ -55,7 +55,7 @@ fn ready_publishes_order_ready_frame() {
     assert_eq!(v["display_number"], 42);
     assert_eq!(v["ready_at"], "2026-12-30T05:05:00.000Z");
     assert_eq!(v["bumped_by"], "tablet-7");
-    assert_eq!(v["occurred_at"], "2026-12-30T05:05:01Z");
+    assert_eq!(v["occurred_at"], "2026-12-30T05:05:01.000Z");
 }
 
 /// A ticket with no display number or ready stamp still publishes, with
@@ -87,7 +87,7 @@ fn recall_publishes_order_recalled_frame() {
         assert_eq!(v["stations"], serde_json::json!([]));
         assert_eq!(v["recall_to"], status);
         assert_eq!(v["reason"], serde_json::Value::Null);
-        assert_eq!(v["occurred_at"], "2026-12-30T05:05:01Z");
+        assert_eq!(v["occurred_at"], "2026-12-30T05:05:01.000Z");
     }
 }
 
@@ -863,5 +863,54 @@ fn line_bump_occurred_at_is_judged_in_the_builder() {
             .is_none(),
             "line bump occurred_at {occurred_at:?} must publish no frame"
         );
+    }
+}
+
+/// The status builder judges `occurred_at` itself, like the desktop
+/// status builder and the line-bump builder below: it is a required
+/// stamp with no absent spelling on either arm. Desktop and mobile
+/// recall receivers refuse an unbelievable stamp whole (and the
+/// desktop defers its re-broadcast), and reconnect consumers order
+/// replayed KDS events against the snapshot `generated_at` as text,
+/// so a blank, padded, garbled, pre-floor, or far-future stamp must
+/// publish nothing on the ready arm or the recall arm rather than a
+/// frame every peer refuses -- or replays on the wrong side -- while
+/// the local transition answers Ok. A believable stamp publishes in
+/// the canonical spelling, not an offset spelling that sorts on the
+/// wrong side. The caller minting `Utc::now` first does not excuse
+/// the seam.
+#[test]
+fn status_occurred_at_is_judged_in_the_builder() {
+    for status in ["ready", "preparing", "pending"] {
+        let json = kds_status_uplink(
+            &order(status),
+            Some("tablet-7".to_string()),
+            "2026-12-30T12:05:01+07:00".to_string(),
+        )
+        .unwrap_or_else(|| panic!("status {status} with a believable stamp still publishes"));
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            v["occurred_at"], "2026-12-30T05:05:01.000Z",
+            "status {status}"
+        );
+        for occurred_at in [
+            "",
+            "   ",
+            "not-a-timestamp",
+            " 2026-12-30T05:05:01Z ",
+            "2026-12-30T05:05:01Z\u{7}",
+            "1970-01-01T00:00:00Z",
+            "2999-01-01T00:00:00Z",
+        ] {
+            assert!(
+                kds_status_uplink(
+                    &order(status),
+                    Some("tablet-7".to_string()),
+                    occurred_at.to_string(),
+                )
+                .is_none(),
+                "status {status} occurred_at {occurred_at:?} must publish no frame"
+            );
+        }
     }
 }
