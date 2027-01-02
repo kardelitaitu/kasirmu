@@ -347,9 +347,7 @@ Key requirements:
 1. Implement the trait methods (`connect`, `poll`, `cancel`, `device_info`)
 2. Return `kasirmu_hal::HalError` for all error paths
 
-> **Note:** Native driver loading from `plugin.toml` is not yet wired into the
-> Lua runtime. Drivers are implemented in Rust against the `kasirmu-hal` traits; the
-> `capabilities.drivers` manifest field is currently informational.
+> **Note:** Native driver loading from `plugin.toml` is not wired into the host, and declaring one refuses the plugin: a non-empty `capabilities.drivers` fails manifest validation (`PluginError::Manifest`, naming the declared drivers) instead of being ignored, since nothing loads it and the signature digest does not cover the declaration. Drivers are implemented in Rust against the `kasirmu-hal` traits; remove `drivers` from `[capabilities]` until a loader exists.
 
 ## Security
 
