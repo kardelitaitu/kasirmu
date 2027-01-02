@@ -19,6 +19,7 @@ import { QuickSeatSelector } from './QuickSeatSelector';
 import { ReserveTableAction } from './ReserveTableAction';
 import { AssignTableToOrderAction } from './AssignTableToOrderAction';
 import { SeatReservedGuestsAction } from './SeatReservedGuestsAction';
+import { MarkTableCleanedAction } from './MarkTableCleanedAction';
 import { useSectionListState } from './useSectionListState';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -2329,20 +2330,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
                   </Button>
                   {selected.status === 'available' && <ReserveTableAction onOpen={() => setReserveModal({ table: selected, guestName: '', phone: '', partySize: selected.capacity || 4, time: '', notes: '' })} />}
 
-                  {selected.status === 'cleaning' && (
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      className="tables-mark-cleaned-btn"
-                      data-testid="tables-mark-cleaned-btn"
-                      state={pendingId === selected.id ? 'processing' : 'ready'}
-                      onClick={() => void handleQuickMarkCleaned(selected)}
-                    >
-                      <Localized id="tables-mark-cleaned-quick">
-                        <span>Mark Cleaned (Available)</span>
-                      </Localized>
-                    </Button>
-                  )}
+                  {selected.status === 'cleaning' && <MarkTableCleanedAction pending={pendingId === selected.id} onMarkCleaned={() => void handleQuickMarkCleaned(selected)} />}
+
                     <QuickSeatSelector pending={pendingId === selected.id} onSeat={(size) => void handleQuickSeatWalkin(selected, size)} />
 
                   {activeBill && printBillEnabled !== false && (
