@@ -23,6 +23,7 @@ import { MarkTableCleanedAction } from './MarkTableCleanedAction';
 import { TableStatusAction } from './TableStatusAction';
 import { PrintTableBillAction } from './PrintTableBillAction';
 import { TableTransferActions } from './TableTransferActions';
+import { TableEditDeleteActions } from './TableEditDeleteActions';
 import { useSectionListState } from './useSectionListState';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -2327,29 +2328,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
                   {activeBill && tableTransferEnabled !== false && <TableTransferActions onMove={() => handleOpenMoveTable(selected)} onMerge={() => handleOpenMergeTable(selected)} />}
 
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    data-testid="tables-edit-table-btn"
-                    onClick={() => {
-                      openEditTableModal(selected);
-                    }}
-                  >
-                    <Localized id="tables-edit-table">
-                      <span>Edit Table</span>
-                    </Localized>
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    data-testid="tables-delete-table-btn"
-                    disabled={Boolean(activeBill || selected.status === 'occupied')}
-                    onClick={() => setShowDeleteConfirm(true)}
-                  >
-                    <Localized id="tables-delete-table">
-                      <span>Delete Table</span>
-                    </Localized>
-                  </Button>
+                  <TableEditDeleteActions canDelete={!activeBill && selected.status !== 'occupied'} onEdit={() => openEditTableModal(selected)} onDelete={() => setShowDeleteConfirm(true)} />
                 </>
               )}
               <Button variant="ghost" size="sm" className="tables-close-btn" onClick={closeDetail}>
