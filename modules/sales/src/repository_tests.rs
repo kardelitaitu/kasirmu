@@ -2545,3 +2545,80 @@ fn duplicate_or_variant_sale_identity_refuses_at_read_and_status_doors() {
         "no refused identity may write status or version"
     );
 }
+
+/// Stored line identity is unique at the read door, as sale identity
+/// already is: a rebuilt/restored `sale_lines` table can lose its
+/// primary key and the `(sale_id, line_position)` uniqueness, and
+/// `get_sale` then presented both twins -- one line id carrying two
+/// amounts, or two lines claiming one position -- so a consumer
+/// iterating the lines (refund proration, stock reversal) credits
+/// the duplicated goods twice while the header total counts them
+/// once. The write door already refuses both shapes; the read door
+/// must refuse them instead of presenting an ambiguous sale, while
+/// unique lines keep resolving.
+#[test]
+fn duplicate_stored_line_identity_refuses_at_read_door() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE sale_lines;
+         CREATE TABLE sale_lines (
+             id TEXT, sale_id TEXT NOT NULL, sku TEXT NOT NULL,
+             qty INTEGER NOT NULL, unit_minor INTEGER NOT NULL,
+             line_minor INTEGER NOT NULL,
+             line_position INTEGER NOT NULL,
+             tax_minor INTEGER NOT NULL DEFAULT 0,
+             tax_rate_id TEXT, tax_breakdown_json TEXT,
+             serial_number TEXT, course TEXT, modifiers_json TEXT,
+             currency TEXT NOT NULL
+         );
+         INSERT INTO sales
+             (id, status, total_minor, line_count, currency, created_at, updated_at, subtotal_minor)
+         VALUES
+             ('sale-lines-dup-id', 'completed', 700, 1, 'USD',
+              '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 700),
+             ('sale-lines-dup-pos', 'completed', 1200, 2, 'USD',
+              '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 1200),
+             ('sale-lines-ok', 'completed', 1200, 2, 'USD',
+              '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 1200);
+         INSERT INTO sale_lines
+             (id, sale_id, sku, qty, unit_minor, line_minor, line_position, currency)
+         VALUES
+             ('line-1', 'sale-lines-dup-id', 'COFFEE', 2, 350, 700, 1, 'USD'),
+             ('line-1', 'sale-lines-dup-id', 'COFFEE', 2, 350, 700, 2, 'USD'),
+             ('line-2', 'sale-lines-dup-pos', 'COFFEE', 2, 350, 700, 1, 'USD'),
+             ('line-3', 'sale-lines-dup-pos', 'CAKE', 1, 500, 500, 1, 'USD'),
+             ('line-4', 'sale-lines-ok', 'COFFEE', 2, 350, 700, 1, 'USD'),
+             ('line-5', 'sale-lines-ok', 'CAKE', 1, 500, 500, 2, 'USD');",
+    )
+    .unwrap();
+    let repo = SalesRepository::new(&conn);
+
+    let ok = repo
+        .get_sale("sale-lines-ok")
+        .unwrap()
+        .expect("unique lines resolve");
+    assert_eq!(ok.lines.len(), 2);
+
+    let err = repo
+        .get_sale("sale-lines-dup-id")
+        .expect_err("duplicate stored line id must refuse");
+    assert!(
+        matches!(err, SalesError::Validation { field: "id", .. }),
+        "expected Validation on `id`, got {err:?}"
+    );
+
+    let err = repo
+        .get_sale("sale-lines-dup-pos")
+        .expect_err("duplicate stored line position must refuse");
+    assert!(
+        matches!(
+            err,
+            SalesError::Validation {
+                field: "line_position",
+                ..
+            }
+        ),
+        "expected Validation on `line_position`, got {err:?}"
+    );
+}

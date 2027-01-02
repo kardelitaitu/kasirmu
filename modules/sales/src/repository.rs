@@ -169,8 +169,17 @@ impl<'a> SalesRepository<'a> {
     /// refuses on write. A stored line currency that is unparseable
     /// or disagrees with the header is therefore refused, the same
     /// fail-closed standard `get_sale` applies to a corrupt status.
+    /// Stored line identity is unique here too, as sale identity is
+    /// at [`get_sale`](Self::get_sale): a rebuilt/restored
+    /// `sale_lines` table can lose its primary key and the
+    /// `(sale_id, line_position)` uniqueness, and presenting both
+    /// twins would let a consumer iterating the lines (refund
+    /// proration, stock reversal) credit the duplicated goods twice
+    /// while the header total counts them once. The write door
+    /// refuses both shapes; the read door refuses them rather than
+    /// presenting an ambiguous sale.
     fn load_lines(&self, id: &str, currency: Currency) -> Result<Vec<SaleLine>, SalesError> {
-        self.ns.own().query_try(
+        let lines = self.ns.own().query_try(
             "SELECT id, sale_id, sku, qty, unit_minor, line_minor, line_position, tax_minor, tax_rate_id, tax_breakdown_json, serial_number, course, modifiers_json, currency
              FROM sale_lines WHERE sale_id = ?1 COLLATE BINARY ORDER BY line_position ASC",
             rusqlite::params![id],
@@ -219,7 +228,32 @@ impl<'a> SalesRepository<'a> {
                     modifiers_json: r.get(12)?,
                 })
             },
-        )
+        )?;
+        let mut seen_ids: Vec<&str> = Vec::with_capacity(lines.len());
+        let mut seen_positions: Vec<i64> = Vec::with_capacity(lines.len());
+        for line in &lines {
+            if seen_ids.contains(&line.id.as_str()) {
+                return Err(SalesError::validation(
+                    "id",
+                    format!(
+                        "duplicate sale line rows carry id {:?} under sale {id:?}: identity is ambiguous",
+                        line.id
+                    ),
+                ));
+            }
+            seen_ids.push(&line.id);
+            if seen_positions.contains(&line.line_position) {
+                return Err(SalesError::validation(
+                    "line_position",
+                    format!(
+                        "duplicate sale line position {} under sale {id:?}",
+                        line.line_position
+                    ),
+                ));
+            }
+            seen_positions.push(line.line_position);
+        }
+        Ok(lines)
     }
 
     /// Refuse a sale whose parts disagree with each other, before any row
