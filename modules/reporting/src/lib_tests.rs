@@ -814,8 +814,8 @@ fn reporting_shell_impl_derive_and_fn_census_stays_closed() {
             }
             continue;
         }
-        if line.starts_with("/*") {
-            if !line[2..].contains("*/") {
+        if let Some(rest) = line.strip_prefix("/*") {
+            if !rest.contains("*/") {
                 in_block_comment = true;
             }
             continue;

@@ -143,6 +143,10 @@ const DECLARED: string[] = [
   // arrives. The addSection mutation in the same file has no bare guard --
   // its caller gates on the token before calling it.
   'features/tables/useSectionListState.ts',
+  // LOAD: the feature-settings fetch effect extracted from
+  // TableManagementScreen; tokenless it defers both setting reads until a
+  // token arrives and the optional actions stay hidden, not silently denied.
+  'features/tables/useTableFeatureSettings.ts',
   // LOAD: the SMTP-config fetch effect; a tokenless mount shows the default config
   // and an empty form rather than pretending a save happened.
   'features/settings/EmailReportSettings.tsx',

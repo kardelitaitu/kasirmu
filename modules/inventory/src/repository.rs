@@ -216,14 +216,13 @@ fn stored_barcode(row: &rusqlite::Row<'_>) -> Result<Option<Barcode>, InventoryE
     // invisible-only spelling. Whitespace-only already read
     // as absent above; a visible character alongside format
     // characters stays legitimate.
-    if let Some(barcode) = &barcode {
-        if foundation::identity::is_blank_identity(barcode.as_str()) {
+    if let Some(barcode) = &barcode
+        && foundation::identity::is_blank_identity(barcode.as_str()) {
             return Err(InventoryError::validation(
                 "barcode",
                 "stored barcode must not contain only invisible characters; refusing to forward a blank-rendering scanner identity",
             ));
         }
-    }
     Ok(barcode)
 }
 

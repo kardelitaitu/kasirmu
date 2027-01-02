@@ -318,16 +318,15 @@ fn product_dto(
     // input) can carry any of these; refuse by field name
     // without echoing the value. A visible character alongside
     // format characters stays legitimate.
-    if let Some(category_name) = &pwd.category_name {
-        if foundation::identity::is_blank_identity(category_name)
-            || category_name.chars().any(char::is_control)
+    if let Some(category_name) = &pwd.category_name
+        && (foundation::identity::is_blank_identity(category_name)
+            || category_name.chars().any(char::is_control))
         {
             return Err(CoreError::Validation {
                 field: "category",
                 message: "product category name must not be blank, control-bearing, or only invisible characters; refusing to forward a catalog entry whose displayed category renders blank or forged".to_string(),
             });
         }
-    }
     // Control-bearing display-field guard, twin of the
     // category-name guard above: `brand`, `rack_location`, and
     // `unit` are single-line display text forwarded to the wire
@@ -394,14 +393,13 @@ fn product_dto(
             message: "product SKU must not contain only invisible characters; refusing to forward a blank-rendering stock identity".to_string(),
         });
     }
-    if let Some(barcode) = &pwd.product.barcode {
-        if foundation::identity::is_blank_identity(barcode.as_str()) {
+    if let Some(barcode) = &pwd.product.barcode
+        && foundation::identity::is_blank_identity(barcode.as_str()) {
             return Err(CoreError::Validation {
                 field: "barcode",
                 message: "product barcode must not contain only invisible characters; refusing to forward a blank-rendering scanner identity".to_string(),
             });
         }
-    }
     // Stored-name guard, same fail-closed shape as the money
     // guards below: every producer door (create, update,
     // snapshot sync-apply, PG create) refuses a blank name and

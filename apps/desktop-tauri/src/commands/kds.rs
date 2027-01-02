@@ -291,9 +291,7 @@ fn kds_line_bumped_event(
     bumped_by: Option<String>,
     occurred_at: String,
 ) -> Option<KdsSyncEvent> {
-    if kasirmu_core::KdsStatus::from_str(&item.item_status).is_none() {
-        return None;
-    }
+    kasirmu_core::KdsStatus::from_str(&item.item_status)?;
     Some(KdsSyncEvent::LineItemBumped(KdsLineItemBumped {
         kds_order_id: carried_identity(&item.kds_order_id)?,
         sale_id: carried_identity(sale_id)?,
