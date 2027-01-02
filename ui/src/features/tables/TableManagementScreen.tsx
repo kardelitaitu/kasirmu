@@ -80,6 +80,7 @@ import {
 import { useTableConflict } from './useTableConflict';
 import { useTableDetailViewModel } from './useTableDetailViewModel';
 import { buildTableBillReceipt } from './tableBillReceipt';
+import { persistOptimisticTableEdit } from './persistOptimisticTableEdit';
 import { mergePriceConflict, MERGE_PRICE_CONFLICT_IDS, readHeldCartPriceSettings } from './heldCartMergePricing';
 import { combinedIncludedTaxMinor, heldCartCurrency } from './tableReceiptAmounts';
 import { buildTableTransferHoldArgs } from './tableTransferPayload';
@@ -1055,31 +1056,20 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     const currentTable = tablesRef.current.find((item) => item.id === t.id);
     if (currentTable && sessionToken) {
       try {
-        await updateTableScoped(sessionToken, currentTable);
+        await persistOptimisticTableEdit({
+          sessionToken,
+          table: currentTable,
+          rollback: () => {
+            const origin = dragOriginPos.current;
+            if (!origin) return;
+            const restore = (item: Table): Table =>
+              restoreTablePositionIfUnchanged(item, currentTable, origin);
+            setTables((prev) => prev.map(restore));
+            setTablePool((prev) => prev.map(restore));
+            tablesRef.current = tablesRef.current.map(restore);
+          },
+        });
       } catch (err) {
-        // PUT THE TABLE BACK. The move was written optimistically on every pointermove
-        // (`handlePointerMoveTable`) and only persisted here, so a refused write left the
-        // table VISUALLY at the dropped position with the server holding the old one —
-        // and `tablesRef` still carrying the refused coordinates, so a retry re-sent the payload
-        // that was just rejected. Restoring both lists and the ref makes the floor plan
-        // describe reality again and makes a retry send the ORIGINAL position.
-        const origin = dragOriginPos.current;
-        if (origin) {
-          // Restore the position ONLY while the row still carries this
-          // drag's geometry. A newer arrange edit that landed while the
-          // drag write was in flight wrote the WHOLE row (dropped position
-          // included) and the backend accepted it, so rolling back over it
-          // would resurrect the pre-drag row over a landed edit and make
-          // the plan disagree with the server -- the same guard
-          // rollbackArrangeGeometry applies to inspector edits. Spreading
-          // the CURRENT item also keeps any status/name change that
-          // arrived meanwhile.
-          const restore = (item: Table): Table =>
-            restoreTablePositionIfUnchanged(item, currentTable, origin);
-          setTables((prev) => prev.map(restore));
-          setTablePool((prev) => prev.map(restore));
-          tablesRef.current = tablesRef.current.map(restore);
-        }
         addToast({
           message: l10nErrorMessage(err, l10n, 'tables-action-error'),
           type: 'error',
@@ -1147,19 +1137,20 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     const currentTable = tablesRef.current.find((item) => item.id === t.id);
     if (currentTable && sessionToken) {
       try {
-        await updateTableScoped(sessionToken, currentTable);
+        await persistOptimisticTableEdit({
+          sessionToken,
+          table: currentTable,
+          rollback: () => {
+            const origin = resizeOriginDim.current;
+            if (!origin) return;
+            const restore = (item: Table): Table =>
+              restoreTableDimensionsIfUnchanged(item, currentTable, origin);
+            setTables((prev) => prev.map(restore));
+            setTablePool((prev) => prev.map(restore));
+            tablesRef.current = tablesRef.current.map(restore);
+          },
+        });
       } catch (err) {
-        const origin = resizeOriginDim.current;
-        if (origin) {
-          // Same guard as the drag rollback above: restore the size only
-          // while the row still carries this resize's geometry, so a
-          // newer landed edit is never rolled back over.
-          const restore = (item: Table): Table =>
-            restoreTableDimensionsIfUnchanged(item, currentTable, origin);
-          setTables((prev) => prev.map(restore));
-          setTablePool((prev) => prev.map(restore));
-          tablesRef.current = tablesRef.current.map(restore);
-        }
         addToast({
           message: l10nErrorMessage(err, l10n, 'tables-action-error'),
           type: 'error',
