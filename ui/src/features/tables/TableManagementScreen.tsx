@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { requiredLocalized } from '@/components';
 import { SectionDeleteConfirmation } from './SectionDeleteConfirmation';
 import { SectionTabs } from './SectionTabs';
@@ -14,8 +14,6 @@ import {
 } from './sectionListOperations';
 import { geometryForNewTable, geometryForTableEdit, tablePositionForIndex } from './tableModalGeometry';
 import { tableStatusMutation } from './tableStatusMutation';
-import { tablesForSection } from './tableVisibility';
-import { activeTables } from './tablePoolSelection';
 import { findTableById } from './tableLookup';
 import { findTableBill, tableBillLabel, tableCustomerName } from './tableBillLookup';
 import {
@@ -58,6 +56,7 @@ import { useTableDetailPanel } from './useTableDetailPanel';
 import { useTableEditorModal } from './useTableEditorModal';
 import { useTableReservationModal } from './useTableReservationModal';
 import { useTableTransferModals } from './useTableTransferModals';
+import { useTableViewData } from './useTableViewData';
 import type { TableModalState, TableReservationModalState } from './tableModalState';
 import { useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -471,12 +470,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   // Two further consequences the raw list hid: `showEmpty` keyed on `tables.length`, so the
   // "no tables in this section" branch was unreachable while any table existed, and a section
   // whose every table was deleted would have shown the wrong empty message.
-  const visibleTables = useMemo(
-    () => tablesForSection(tables, section),
-    [tables, section],
-  );
-  const showEmpty = !loading && !error && visibleTables.length === 0;
-  const activeTableList = activeTables(tablePool, tables);
+  const { visibleTables, activeTableList, showEmpty } = useTableViewData(tables, tablePool, section, loading, error);
   const { allTotal, allOccupied, getSectionCounts } = useTableSectionCounts(activeTableList);
   const { openMoveTable: handleOpenMoveTable, openMergeTable: handleOpenMergeTable } = useTableTransferModals({
     activeTables: activeTableList,
