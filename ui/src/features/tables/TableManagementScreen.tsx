@@ -35,6 +35,7 @@ import { useTableDataLoader } from './useTableDataLoader';
 import {
   adjustTableSizeFromRecord,
   moveTableFromPointer,
+  hasPositiveBounds,
   pointerDeltaPercent,
   resizeTableFromPointer,
   tableSizeForShape,
@@ -1017,7 +1018,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     if (!arrangeMode || draggingTableId !== t.id || !dragStartPos.current || !floorplanRef.current) return;
     e.preventDefault();
     const rect = floorplanRef.current.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
+    if (!hasPositiveBounds(rect)) return;
 
     const { x: deltaXPercent, y: deltaYPercent } = pointerDeltaPercent(
       { x: dragStartPos.current.pointerX, y: dragStartPos.current.pointerY },
@@ -1109,7 +1110,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     if (resizingTableId !== t.id || !resizeStartPos.current || !floorplanRef.current) return;
     e.preventDefault();
     const rect = floorplanRef.current.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
+    if (!hasPositiveBounds(rect)) return;
 
     const { x: deltaXPercent, y: deltaYPercent } = pointerDeltaPercent(
       { x: resizeStartPos.current.pointerX, y: resizeStartPos.current.pointerY },

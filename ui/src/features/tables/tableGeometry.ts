@@ -18,6 +18,10 @@ export function pointerDeltaPercent(
   };
 }
 
+export function hasPositiveBounds(bounds: { width: number; height: number }): boolean {
+  return bounds.width > 0 && bounds.height > 0;
+}
+
 /** Applies the floorplan's even-step and footprint bounds to a resized table. */
 export function resizeTableFromPointer(
   start: TableSize,
