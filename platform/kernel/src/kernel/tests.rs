@@ -2410,7 +2410,59 @@ fn failed_restart_start_leaves_module_loaded_so_retry_does_not_reload() {
     );
 }
 
-/// A service retry after a later service failure must preserve successful starts.
+/// A failed service stop remains retryable on a later shutdown attempt.
+#[test]
+fn stop_all_retries_a_service_that_failed_to_stop() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    #[derive(Debug)]
+    struct RetryStopService {
+        fail_stop: Arc<AtomicBool>,
+        stops: Arc<AtomicUsize>,
+    }
+    impl Service for RetryStopService {
+        fn id(&self) -> &'static str {
+            "retry-stop"
+        }
+        fn start(&mut self) -> ModuleResult {
+            Ok(())
+        }
+        fn stop(&mut self) -> ModuleResult {
+            self.stops.fetch_add(1, Ordering::SeqCst);
+            if self.fail_stop.load(Ordering::SeqCst) {
+                Err(anyhow::anyhow!("transient service stop failure"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let fail_stop = Arc::new(AtomicBool::new(true));
+    let stops = Arc::new(AtomicUsize::new(0));
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(TestModule::new("module")))
+        .unwrap();
+    kernel.register_service(Box::new(RetryStopService {
+        fail_stop: Arc::clone(&fail_stop),
+        stops: Arc::clone(&stops),
+    }));
+    kernel.start_all().expect("start succeeds");
+
+    assert!(
+        kernel.stop_all().is_err(),
+        "first stop should surface failure"
+    );
+    fail_stop.store(false, Ordering::SeqCst);
+    kernel
+        .stop_all()
+        .expect("second stop retries incomplete service cleanup");
+    assert_eq!(stops.load(Ordering::SeqCst), 2);
+}
+
 #[test]
 fn start_all_retry_skips_services_started_before_a_later_failure() {
     use std::sync::{

@@ -525,6 +525,7 @@ impl Kernel {
         // can panic/misbehave for services that allocate stop() resources
         // in start().
         let started: HashSet<usize> = self.started_service_indices.iter().copied().collect();
+        let mut stopped_service_indices = HashSet::new();
         for (index, service) in self.services.iter_mut().enumerate().rev() {
             let id = service.id();
             if !started.contains(&index) {
@@ -539,8 +540,12 @@ impl Kernel {
                     operation: "stop",
                     source: e,
                 });
+            } else {
+                stopped_service_indices.insert(index);
             }
         }
+        self.started_service_indices
+            .retain(|index| !stopped_service_indices.contains(index));
 
         let already_stopped: HashSet<&'static str> = self
             .statuses
@@ -633,9 +638,10 @@ impl Kernel {
 
         self.started = false;
         self.loaded = false;
-        // Clear the started-service tracking so a subsequent start_all
-        // records a fresh set (no stale ids from the prior run).
-        self.started_service_indices.clear();
+        // Successful service stops were removed above. Any index left here
+        // identifies an incomplete stop and remains retryable on the next
+        // stop_all call; a subsequent start_all also preserves it until the
+        // service eventually stops successfully.
 
         match first_error {
             Some(e) => Err(e),
