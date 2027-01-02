@@ -25,6 +25,7 @@ import { TableTransferActions } from './TableTransferActions';
 import { TableEditDeleteActions } from './TableEditDeleteActions';
 import { CloseTableDetailAction } from './CloseTableDetailAction';
 import { TableActionError } from './TableActionError';
+import { TableArrangeInspector } from './TableArrangeInspector';
 import { useSectionListState } from './useSectionListState';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -2205,82 +2206,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         {arrangeMode && arrangeSelectedTableId && (() => {
           const arrangeTable = tables.find((t) => t.id === arrangeSelectedTableId);
           if (!arrangeTable) return null;
-          return (
-            <div className="tables-arrange-inspector" data-testid="tables-arrange-inspector">
-              <div className="tables-arrange-inspector-lead">
-                <span className="tables-arrange-inspector-title">
-                  <Localized id="tables-arrange-selected" vars={{ table: arrangeTable.name }}>
-                    <span>Editing: Table {arrangeTable.name}</span>
-                  </Localized>
-                </span>
-              </div>
-              <div className="tables-arrange-inspector-group">
-                <span className="tables-arrange-inspector-label">
-                  <Localized id="tables-arrange-shape"><span>Shape:</span></Localized>
-                </span>
-                {(['circle', 'square', 'rectangle', 'booth'] as const).map((s) => (
-                  <Button
-                    key={s}
-                    variant="ghost"
-                    size="sm"
-                    className={`tables-arrange-shape-btn ${arrangeTable.shape === s ? 'active' : ''}`}
-                    data-testid={`tables-arrange-shape-${s}`}
-                    onClick={() => void handleUpdateArrangeShape(s)}
-                  >
-                    {s === 'circle' ? '⚪' : s === 'square' ? '⬛' : s === 'rectangle' ? '▬' : '🛋️'}{' '}
-                    <Localized id={`tables-shape-${s}`}><span>{s}</span></Localized>
-                  </Button>
-                ))}
-              </div>
-              <div className="tables-arrange-inspector-group">
-                <span className="tables-arrange-inspector-label">
-                  <Localized id="tables-arrange-size"><span>Size:</span></Localized>
-                </span>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="tables-arrange-step-btn"
-                  data-testid="tables-arrange-width-dec"
-                  onClick={() => void handleAdjustArrangeSize(-2, 0)}
-                  title={l10n.getString('tables-arrange-decrease-width')}
-                >
-                  <Localized id="tables-arrange-width-short"><span>W -</span></Localized>
-                </Button>
-                <span className="tables-arrange-dim">{arrangeTable.width}%</span>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="tables-arrange-step-btn"
-                  data-testid="tables-arrange-width-inc"
-                  onClick={() => void handleAdjustArrangeSize(2, 0)}
-                  title={l10n.getString('tables-arrange-increase-width')}
-                >
-                  <Localized id="tables-arrange-width-short"><span>W +</span></Localized>
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="tables-arrange-step-btn"
-                  data-testid="tables-arrange-height-dec"
-                  onClick={() => void handleAdjustArrangeSize(0, -2)}
-                  title={l10n.getString('tables-arrange-decrease-height')}
-                >
-                  <Localized id="tables-arrange-height-short"><span>H -</span></Localized>
-                </Button>
-                <span className="tables-arrange-dim">{arrangeTable.height}%</span>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="tables-arrange-step-btn"
-                  data-testid="tables-arrange-height-inc"
-                  onClick={() => void handleAdjustArrangeSize(0, 2)}
-                  title={l10n.getString('tables-arrange-increase-height')}
-                >
-                  <Localized id="tables-arrange-height-short"><span>H +</span></Localized>
-                </Button>
-              </div>
-            </div>
-          );
+          return <TableArrangeInspector table={arrangeTable} l10n={l10n} onShapeChange={(shape) => void handleUpdateArrangeShape(shape)} onSizeAdjust={(deltaW, deltaH) => void handleAdjustArrangeSize(deltaW, deltaH)} />;
         })()}
       </div>
 
