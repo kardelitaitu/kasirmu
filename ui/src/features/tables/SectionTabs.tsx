@@ -1,5 +1,6 @@
 import { Localized } from '@fluent/react';
 import { Button } from '@/components/Button';
+import { sectionBadgeLabel } from './sectionBadgeLabel';
 
 interface SectionCounts {
   total: number;
@@ -43,7 +44,7 @@ export function SectionTabs({
             className={`tables-section-badge${allOccupied > 0 ? ' tables-section-badge--occupied' : ''}`}
             data-testid="tables-section-badge-all"
           >
-            {allOccupied > 0 ? `${allOccupied}/${allTotal}` : allTotal}
+            {sectionBadgeLabel(allTotal, allOccupied)}
           </span>
         )}
       </Button>
@@ -63,7 +64,7 @@ export function SectionTabs({
                 className={`tables-section-badge${counts.occupied > 0 ? ' tables-section-badge--occupied' : ''}`}
                 data-testid={`tables-section-badge-${section}`}
               >
-                {counts.occupied > 0 ? `${counts.occupied}/${counts.total}` : counts.total}
+                {sectionBadgeLabel(counts.total, counts.occupied)}
               </span>
             )}
           </Button>
