@@ -423,7 +423,7 @@ fn process_checkout_subtotal_is_the_sum_of_line_totals() {
 fn process_checkout_stamps_canonical_payment_method_and_refuses_unusable() {
     for (wire, canonical) in [
         (" Cash ", "cash"),
-        ("PAY_LATER", "pay_later"),
+        (" QRIS ", "qris"),
         ("bank transfer", "bank transfer"),
     ] {
         let mut conn = fresh_conn();
@@ -458,5 +458,60 @@ fn process_checkout_stamps_canonical_payment_method_and_refuses_unusable() {
             .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
             .unwrap();
         assert_eq!(rows, 0, "{wire:?}: sale written despite refusal");
+    }
+}
+
+/// Deferred-tender invariant: `open_bill` / `pay_later` / `credit`
+/// are promises to pay, not collected tenders -- the runtime
+/// settlement door raises a kasbon receivable for them in the sale
+/// transaction, keyed to the customer who owes it, because a
+/// completed deferred sale with no receivable is a debt nobody
+/// owes: absent from the kasbon screen and uncollectable. This
+/// door takes no customer and writes no payment or receivable row,
+/// so it cannot honour a deferred tender; persisting one as a
+/// Completed sale (as it did, canonical stamp and all) loses the
+/// debt exactly that way. Refuse it like the reserved `split`
+/// marker, whose legs this single-tender door likewise never
+/// records. Spelling is judged after the same trim/lowercase
+/// canonicalisation, so a padded or cased deferred name cannot
+/// slip past as a custom rail.
+#[test]
+fn process_checkout_refuses_deferred_tender_it_cannot_raise_receivable_for() {
+    for wire in [
+        "pay_later",
+        " PAY_LATER ",
+        "credit",
+        "Credit",
+        "open_bill",
+        " Open_Bill ",
+    ] {
+        let mut conn = fresh_conn();
+        let err =
+            SalesService::process_checkout(&mut conn, &cart_with_line(), None, wire.to_string())
+                .expect_err("a deferred tender must be refused by this door");
+        assert!(
+            matches!(
+                &err,
+                SalesError::Validation {
+                    field: "payment_method",
+                    ..
+                }
+            ),
+            "{wire:?}: expected a Validation error on `payment_method`, got {err:?}"
+        );
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "{wire:?}: sale written despite refusal");
+    }
+
+    // Controls: collected tenders and a custom rail still settle.
+    for wire in ["cash", "card", "qris", "bank transfer"] {
+        let mut conn = fresh_conn();
+        let sale =
+            SalesService::process_checkout(&mut conn, &cart_with_line(), None, wire.to_string())
+                .unwrap_or_else(|e| panic!("method {wire:?} must settle: {e:?}"));
+        assert_eq!(sale.status, SaleStatus::Completed, "{wire:?}");
+        assert_eq!(sale.payment_method.as_deref(), Some(wire), "{wire:?}");
     }
 }
