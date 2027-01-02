@@ -17,6 +17,7 @@ import { tableStatusMutation } from './tableStatusMutation';
 import { findTableById } from './tableLookup';
 import { findTableBill, tableBillLabel, tableCustomerName } from './tableBillLookup';
 import { tablesForSection } from './tableVisibility';
+import { cartLinesMinorUnits } from './tableReceiptAmounts';
 import {
   appendTableToCollections,
   removeTableFromCollections,
@@ -523,10 +524,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       const currency = full.currency || storeCurrency;
       const storedTotal: Money = { minor_units: full.total_minor, currency };
       const settings = readHeldCartPriceSettings(full.cart_data);
-      const linesMinor = cartLines.reduce(
-        (sum, line) => sum + (line.unit_price?.minor_units ?? 0) * (line.qty ?? 0),
-        0,
-      );
+      const linesMinor = cartLinesMinorUnits(cartLines);
       const linesMoney: Money = { minor_units: linesMinor, currency };
       const discounted = discountedTotal(linesMoney, settings.discountPercent);
       const charges = cartChargeAmounts(discounted, settings);
