@@ -46,18 +46,17 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # DOCKER-02: base images pinned to immutable digests (refreshed 2026-08-03).
 FROM rust:1.100-slim@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS builder
 
-# Prefer the regional mirror, but a mirror caught mid-sync serves index
-# files whose hashes disagree with its Release file and apt-get update
-# fails whole (measured 2027-01-02: bookworm-security Packages.xz size
-# mismatch killed the cloud image build, so the Trivy scan had no image
-# and no SARIF). Fall back to deb.debian.org instead of failing the build.
-RUN sed -i 's|deb.debian.org|kartolo.sby.datautama.net.id|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null \
-    || sed -i 's|deb.debian.org|kartolo.sby.datautama.net.id|g' /etc/apt/sources.list; \
-    apt-get update \
-    || { sed -i 's|kartolo.sby.datautama.net.id|deb.debian.org|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null \
-         || sed -i 's|kartolo.sby.datautama.net.id|deb.debian.org|g' /etc/apt/sources.list; \
-         apt-get update; } \
-    && \
+# The kartolo mirror is a speed preference, never a single point of
+# failure: when its index is mid-sync apt refuses the whole update
+# (measured 2027-01-02, Packages.xz size mismatch), so fall back to
+# deb.debian.org and retry instead of failing the image build.
+RUN sed -i 's|deb.debian.org|kartolo.sby.datautama.net.id|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null; \
+    sed -i 's|deb.debian.org|kartolo.sby.datautama.net.id|g' /etc/apt/sources.list 2>/dev/null; \
+    (apt-get update || { \
+        sed -i 's|kartolo.sby.datautama.net.id|deb.debian.org|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null; \
+        sed -i 's|kartolo.sby.datautama.net.id|deb.debian.org|g' /etc/apt/sources.list 2>/dev/null; \
+        apt-get update; \
+    }) && \
     apt-get install -y --no-install-recommends \
         pkg-config \
         libc-dev \
@@ -229,18 +228,17 @@ FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0
 # explicitly; that is belt-and-braces rather than a requirement. Do not
 # "restore parity" by adding it here -- the real asymmetry that mattered was
 # the BUILDER-stage libudev-dev (DOCKER-13), not this.
-# Prefer the regional mirror, but a mirror caught mid-sync serves index
-# files whose hashes disagree with its Release file and apt-get update
-# fails whole (measured 2027-01-02: bookworm-security Packages.xz size
-# mismatch killed the cloud image build, so the Trivy scan had no image
-# and no SARIF). Fall back to deb.debian.org instead of failing the build.
-RUN sed -i 's|deb.debian.org|kartolo.sby.datautama.net.id|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null \
-    || sed -i 's|deb.debian.org|kartolo.sby.datautama.net.id|g' /etc/apt/sources.list; \
-    apt-get update \
-    || { sed -i 's|kartolo.sby.datautama.net.id|deb.debian.org|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null \
-         || sed -i 's|kartolo.sby.datautama.net.id|deb.debian.org|g' /etc/apt/sources.list; \
-         apt-get update; } \
-    && \
+# The kartolo mirror is a speed preference, never a single point of
+# failure: when its index is mid-sync apt refuses the whole update
+# (measured 2027-01-02, Packages.xz size mismatch), so fall back to
+# deb.debian.org and retry instead of failing the image build.
+RUN sed -i 's|deb.debian.org|kartolo.sby.datautama.net.id|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null; \
+    sed -i 's|deb.debian.org|kartolo.sby.datautama.net.id|g' /etc/apt/sources.list 2>/dev/null; \
+    (apt-get update || { \
+        sed -i 's|kartolo.sby.datautama.net.id|deb.debian.org|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null; \
+        sed -i 's|kartolo.sby.datautama.net.id|deb.debian.org|g' /etc/apt/sources.list 2>/dev/null; \
+        apt-get update; \
+    }) && \
     apt-get install -y --no-install-recommends \
         ca-certificates \
         libc6 \
