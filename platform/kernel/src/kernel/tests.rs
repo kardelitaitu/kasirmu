@@ -870,6 +870,76 @@ fn stop_module_unsubscribes_that_modules_handlers() {
 /// `stop_all` already re-runs `load_all` → `on_load` (because
 /// `stop_all` clears `self.loaded`).
 #[test]
+fn failed_start_all_reload_removes_owned_handlers() {
+    use foundation::contracts::{DomainEvent, EventHandler};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicI32;
+
+    #[derive(Debug, Clone)]
+    struct ReloadEvent;
+    impl DomainEvent for ReloadEvent {
+        fn event_name(&self) -> &'static str {
+            "test.reload-failure"
+        }
+    }
+    struct ReloadHandler(Arc<AtomicI32>);
+    impl EventHandler<ReloadEvent> for ReloadHandler {
+        fn handle(&self, _event: &ReloadEvent) -> ModuleResult {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[derive(Debug)]
+    struct ReloadFailure {
+        fail_load: Arc<AtomicBool>,
+    }
+    impl Module for ReloadFailure {
+        fn id(&self) -> &'static str {
+            "reload-failure"
+        }
+        fn on_load(&mut self) -> ModuleResult {
+            if self.fail_load.load(Ordering::SeqCst) {
+                Err(anyhow::anyhow!("reload failed"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let fail_load = Arc::new(AtomicBool::new(false));
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(ReloadFailure {
+            fail_load: Arc::clone(&fail_load),
+        }))
+        .unwrap();
+    kernel.start_all().unwrap();
+    kernel.stop_module("reload-failure").unwrap();
+
+    kernel.event_bus().subscribe_for_module(
+        "reload-failure",
+        "test.reload-failure",
+        Box::new(ReloadHandler(Arc::new(AtomicI32::new(0)))),
+    );
+    assert_eq!(
+        kernel
+            .event_bus()
+            .handler_count_for_module("reload-failure"),
+        1
+    );
+    fail_load.store(true, Ordering::SeqCst);
+
+    assert!(kernel.start_all().is_err());
+    assert_eq!(
+        kernel
+            .event_bus()
+            .handler_count_for_module("reload-failure"),
+        0
+    );
+}
+
+#[test]
 fn restart_via_start_all_re_runs_on_load_after_stop_module() {
     use std::sync::Arc;
     use std::sync::atomic::AtomicI32;

@@ -465,11 +465,14 @@ impl Kernel {
             }
             if current_status == ModuleStatus::Stopped {
                 debug!(module = id, "re-loading stopped module before start");
-                module.on_load().map_err(|e| KernelError::LifecycleError {
-                    module: id,
-                    operation: "load",
-                    source: e,
-                })?;
+                if let Err(source) = module.on_load() {
+                    self.event_bus.unsubscribe_module(id);
+                    return Err(KernelError::LifecycleError {
+                        module: id,
+                        operation: "load",
+                        source,
+                    });
+                }
                 let ctx = KernelContext::new(id, &self.capabilities);
                 module.on_context(&ctx);
                 self.statuses.insert(id, ModuleStatus::Loaded);
