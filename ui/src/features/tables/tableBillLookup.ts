@@ -22,3 +22,7 @@ export function appendJoinedTableTag(customerName: string, sourceTableName: stri
   const tag = `[+T${bareTableNumber(sourceTableName)}]`;
   return customerName.includes(tag) ? customerName : `${customerName} ${tag}`.trim();
 }
+
+export function reservationBillLabel(tableName: string, guestName: string, time: string, partySize: number): string {
+  return `${tableName} · Res: ${guestName}${time ? ` (${time})` : ''}${partySize ? ` [${partySize}p]` : ''}`;
+}

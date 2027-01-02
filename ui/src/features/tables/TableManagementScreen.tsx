@@ -15,7 +15,7 @@ import {
 import { geometryForNewTable, geometryForTableEdit, tablePositionForIndex } from './tableModalGeometry';
 import { tableStatusMutation } from './tableStatusMutation';
 import { findTableById } from './tableLookup';
-import { appendJoinedTableTag, findTableBill, tableBillLabel, tableCustomerName } from './tableBillLookup';
+import { appendJoinedTableTag, findTableBill, reservationBillLabel, tableBillLabel, tableCustomerName } from './tableBillLookup';
 import { tablesForSection } from './tableVisibility';
 import {
   appendTableToCollections,
@@ -876,7 +876,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           tableNumber: table.name,
         };
 
-        const label = `${table.name} · Res: ${guestName}${time ? ` (${time})` : ''}${partySize ? ` [${partySize}p]` : ''}`;
+        const label = reservationBillLabel(table.name, guestName, time, partySize);
 
         await holdCartScoped(sessionToken, {
           label,
