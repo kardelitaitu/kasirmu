@@ -436,7 +436,12 @@ const BLOCKED_KEYWORDS: &[&str] = &[
 /// SQL functions that reach outside the database, refused as calls.
 ///
 /// `load_extension` loads native code, `readfile`/`writefile` read and
-/// write arbitrary files. None of them names a table, so the prefix
+/// write arbitrary files, and `fts3_tokenizer` — where the engine was
+/// built with `SQLITE_ENABLE_FTS3_TOKENIZER` — registers a tokenizer
+/// module from a blob the engine interprets as a raw pointer (and
+/// reads one back), so a crafted blob is an arbitrary-pointer
+/// dereference inside the host process. None of them names a table,
+/// so the prefix
 /// scan below has nothing to refuse, and they are absent or disabled
 /// on a default SQLite connection — which is the only reason passing
 /// them was latent rather than live. [`PluginDb::new`] takes a
@@ -444,7 +449,7 @@ const BLOCKED_KEYWORDS: &[&str] = &[
 /// registered the file functions as several SQLite embeddings do,
 /// would hand every plugin those doors with its SQL. The call itself
 /// refuses, whatever the connection happens to provide.
-const BLOCKED_FUNCTIONS: &[&str] = &["load_extension", "readfile", "writefile"];
+const BLOCKED_FUNCTIONS: &[&str] = &["load_extension", "readfile", "writefile", "fts3_tokenizer"];
 
 // ── Static SQL-validation regexes ──────────────────────────────────────
 // The ten pattern literals below are compiled once into `static` `OnceLock`s

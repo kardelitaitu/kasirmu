@@ -1960,8 +1960,11 @@ fn statement_over_vm_budget_aborts_and_connection_recovers() {
 
 // ── Host-reaching SQL functions: a call names no table ─────────────
 
-/// `load_extension`, `readfile` and `writefile` reach outside the
-/// database — native code, arbitrary file read, arbitrary file write —
+/// `load_extension`, `readfile`, `writefile` and `fts3_tokenizer`
+/// reach outside the database — native code, arbitrary file read,
+/// arbitrary file write, and (where the engine was built with
+/// `SQLITE_ENABLE_FTS3_TOKENIZER`) registration of a tokenizer module
+/// from a blob the engine interprets as a raw pointer —
 /// yet name no table, so the prefix scan has nothing to refuse and the
 /// call validated clean. They are absent or disabled on a default
 /// SQLite connection, which is the only reason this was latent:
@@ -1982,6 +1985,9 @@ fn validate_sql_rejects_host_reaching_function_calls() {
         "INSERT INTO plugin_4_test_items (note) VALUES (writefile('/tmp/x', 'y'))",
         "SELECT WriteFile('/tmp/x', note) FROM plugin_4_test_items",
         "CREATE TABLE plugin_4_test_items (note TEXT DEFAULT (readfile('/etc/passwd')))",
+        "SELECT fts3_tokenizer('evil', x'0000000000000000')",
+        "SELECT FTS3_TOKENIZER ('evil') FROM plugin_4_test_items",
+        "INSERT INTO plugin_4_test_items (note) VALUES (fts3_tokenizer/**/('evil'))",
     ] {
         let err = validate_sql(sql, prefix).unwrap_err();
         assert!(
@@ -1998,10 +2004,12 @@ fn validate_sql_rejects_host_reaching_function_calls() {
 fn validate_sql_still_accepts_blocked_function_names_as_data() {
     let prefix = "plugin_4_test_";
     for sql in [
-        "SELECT readfile, writefile, load_extension FROM plugin_4_test_items",
+        "SELECT readfile, writefile, load_extension, fts3_tokenizer FROM plugin_4_test_items",
         "SELECT count(readfile) AS n FROM plugin_4_test_items",
         "SELECT note AS readfile FROM plugin_4_test_items",
         "SELECT xload_extension(note), readfile2(note) FROM plugin_4_test_items",
+        "SELECT xfts3_tokenizer(note), fts3_tokenizer2(note) FROM plugin_4_test_items",
+        "INSERT INTO plugin_4_test_items (note) VALUES ('fts3_tokenizer(')",
         "INSERT INTO plugin_4_test_items (note) VALUES ('load_extension(')",
         "SELECT note FROM plugin_4_test_items -- readfile('/etc/passwd')\n",
     ] {
@@ -2028,6 +2036,8 @@ fn host_reaching_function_calls_refuse_at_every_door() {
         db.query("SELECT load_extension('/tmp/evil.so') AS x")
             .unwrap_err(),
         db.execute("SELECT writefile('/tmp/x', 'y')").unwrap_err(),
+        db.query("SELECT fts3_tokenizer('evil', x'0000000000000000') AS x")
+            .unwrap_err(),
     ] {
         assert!(
             matches!(err, PluginError::PermissionDenied(_)),
