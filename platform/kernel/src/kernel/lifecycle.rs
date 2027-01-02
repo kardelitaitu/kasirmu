@@ -429,7 +429,18 @@ impl Kernel {
                 debug!(module = id, "module already started — skipping on retry");
                 continue;
             }
-            if current_status != ModuleStatus::Loaded && current_status != ModuleStatus::Stopped {
+            if current_status == ModuleStatus::Stopped {
+                debug!(module = id, "re-loading stopped module before start");
+                module.on_load().map_err(|e| KernelError::LifecycleError {
+                    module: id,
+                    operation: "load",
+                    source: e,
+                })?;
+                let ctx = KernelContext::new(id, &self.capabilities);
+                module.on_context(&ctx);
+                self.statuses.insert(id, ModuleStatus::Loaded);
+            }
+            if self.statuses.get(id).copied() != Some(ModuleStatus::Loaded) {
                 let msg = format!(
                     "module '{id}' is in state {current_status:?}, expected Loaded or Stopped"
                 );

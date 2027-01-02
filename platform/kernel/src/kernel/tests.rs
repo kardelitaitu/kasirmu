@@ -807,6 +807,45 @@ fn stop_module_unsubscribes_that_modules_handlers() {
 /// `stop_all` already re-runs `load_all` → `on_load` (because
 /// `stop_all` clears `self.loaded`).
 #[test]
+fn restart_via_start_all_re_runs_on_load_after_stop_module() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicI32;
+
+    #[derive(Debug)]
+    struct CountingModule {
+        loads: Arc<AtomicI32>,
+    }
+    impl Module for CountingModule {
+        fn id(&self) -> &'static str {
+            "restartable"
+        }
+        fn on_load(&mut self) -> ModuleResult {
+            self.loads.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    let loads = Arc::new(AtomicI32::new(0));
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(CountingModule {
+            loads: Arc::clone(&loads),
+        }))
+        .unwrap();
+    kernel.start_all().expect("initial start succeeds");
+    assert_eq!(loads.load(Ordering::SeqCst), 1);
+    kernel.stop_module("restartable").expect("module stops");
+    kernel
+        .start_all()
+        .expect("start_all restarts stopped module");
+    assert_eq!(
+        loads.load(Ordering::SeqCst),
+        2,
+        "start_all must re-run on_load after stop_module"
+    );
+}
+
+#[test]
 fn restart_via_start_module_re_runs_on_load_to_restore_handlers() {
     use std::sync::Arc;
     use std::sync::atomic::AtomicI32;
