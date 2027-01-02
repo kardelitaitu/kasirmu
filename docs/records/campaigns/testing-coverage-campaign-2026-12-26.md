@@ -21456,3 +21456,11 @@ Extended `list_currencies_scoped_requires_sales_process_or_settings_read` in `ap
 Clean archive pair filtered to `commands::currencies::shim_tests` passed 3 tests before and 3 after. `apps/mobile-tauri/src/commands/currencies.rs` moved from 37/53 lines (69.81%) to 41/53 (77.36%), identical denominator, +4 covered lines; covered functions rose 6/15 to 8/15. Reports: `/Volumes/External/kasirmu-tmp/currency150-before.json` and `/Volumes/External/kasirmu-tmp/currency150-after.json`.
 
 Open objectives: continue improving test coverage.
+
+## Round 151 — feature command wrappers execute through the tablet door (2027-01-02, mobile)
+
+Extended `list_all_features_scoped_refuses_bogus_and_agrees_for_live_session` in `apps/mobile-tauri/src/commands/features_tests.rs` to call the ambient `list_all_features` wrapper and the session-scoped `set_features_bulk` wrapper with an empty key list, asserting both return the same feature catalogue. This covers the two previously untouched executable wrapper bodies without changing feature state.
+
+Clean archive pair filtered to `commands::features::tests` passed 14 tests before and 14 after. `apps/mobile-tauri/src/commands/features.rs` moved from 30/45 lines (66.67%) to 41/45 (91.11%), identical denominator, +11 covered lines; covered functions rose 6/12 to 8/12. Reports: `/Volumes/External/kasirmu-tmp/features151-before.json` and `/Volumes/External/kasirmu-tmp/features151-after.json`.
+
+Open objectives: continue improving test coverage.
