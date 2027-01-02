@@ -15,7 +15,6 @@ import {
 import { geometryForNewTable, geometryForTableEdit, tablePositionForIndex } from './tableModalGeometry';
 import { availableMoveDestinations, mergeDestinations } from './tableTransferCandidates';
 import { tableStatusMutation } from './tableStatusMutation';
-import { aggregateTables } from './tableAggregation';
 import { tablesForSection } from './tableVisibility';
 import { activeTables } from './tablePoolSelection';
 import { findTableById } from './tableLookup';
@@ -54,6 +53,7 @@ import {
 import { useTableFeatureSettings } from './useTableFeatureSettings';
 import { useTableBillLookup } from './useTableBillLookup';
 import { useTableStatusLabel } from './useTableStatusLabel';
+import { useTableSectionCounts } from './useTableSectionCounts';
 import { createReservationModalState, normalizeReservationModalState, type TableModalState, type TableReservationModalState } from './tableModalState';
 import { useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -496,14 +496,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   );
   const showEmpty = !loading && !error && visibleTables.length === 0;
   const activeTableList = activeTables(tablePool, tables);
-  const { allTotal, allOccupied, sectionCounts } = useMemo(
-    () => aggregateTables(activeTableList),
-    [activeTableList],
-  );
-  const getSectionCounts = useCallback(
-    (secName: string) => sectionCounts.get(secName) ?? { total: 0, occupied: 0 },
-    [sectionCounts],
-  );
+  const { allTotal, allOccupied, getSectionCounts } = useTableSectionCounts(activeTableList);
 
   const handlePrintBillForTable = useCallback(async (t: Table) => {
     const activeBill = getTableBill(t.name);
