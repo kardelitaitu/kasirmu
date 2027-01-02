@@ -2612,7 +2612,7 @@ fn concurrent_duplicate_apply_skips_instead_of_unique_constraint_error() {
         get_local_topology_watermark(&conn_a, "branch-main").unwrap(),
         1
     );
-    drop(conn_a);
+    drop(conn_a); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let _ = std::fs::remove_dir_all(&dir);
 }
 

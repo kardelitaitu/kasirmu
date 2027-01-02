@@ -72,7 +72,7 @@ pub fn normalize_topology_change_note(raw: Option<&str>) -> Result<String, Topol
     let note = foundation::topology_revision::normalize_topology_change_note(raw)
         .map_err(TopologyError::from)?;
     if renders_as_blank(&note) {
-        Ok(String::new())
+        Ok(String::default())
     } else {
         Ok(note)
     }

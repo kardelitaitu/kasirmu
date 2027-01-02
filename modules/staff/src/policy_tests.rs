@@ -2601,8 +2601,8 @@ fn staff_dto_renders_the_effective_assignment_role_not_the_users_spelling() {
         display_name: "Alice".into(),
         role_id: role_id.into(),
         is_active: true,
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     };
 
     // Assignment promotes past the users spelling: DTO says Owner.
