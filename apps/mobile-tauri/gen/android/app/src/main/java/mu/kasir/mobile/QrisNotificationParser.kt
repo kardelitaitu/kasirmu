@@ -403,6 +403,27 @@ object QrisNotificationParser {
         """\b(?:top[\s\p{Z}-]?up|isi[\s\p{Z}]+saldo)\b"""
     )
 
+    // Payment-request phrasing ("permintaan pembayaran/dana/uang/
+    // transfer", "meminta pembayaran/.../Rp", "payment request"):
+    // e-wallet and bank apps push requests to pay with the same
+    // qris/pembayaran keywords and a round Rp figure as a settled
+    // payment, but the request is still unpaid -- no money has
+    // moved, so reading it as money arriving could auto-confirm a
+    // pending sale of that amount. The verb/noun must name the
+    // money directly, so a settled text where someone merely
+    // asks for something else ("meminta struk, pembayaran QRIS
+    // Rp 50.000 diterima") still parses. A pattern, not
+    // REJECT_KEYWORDS entries, for the same parity reason as
+    // TOP_UP_REGEX; porting this pattern to the Rust twin is
+    // owed, as with the direction window above. Refusing is
+    // fail-safe -- a settled payment whose text also mentions a
+    // request falls back to manual confirmation.
+    private val PAYMENT_REQUEST_REGEX = Regex(
+        """\b(?:permintaan\s+(?:pembayaran|dana|uang|transfer)""" +
+            """|meminta\s+(?:pembayaran|dana|uang|transfer|rp\.?|idr)""" +
+            """|payment\s+request|request(?:ed|s)?\s+payment)\b"""
+    )
+
     // Outgoing direction without an anda/kamu subject: the reject
     // phrases above are subject-anchored ("anda membayar", "kamu
     // kirim") so sender-subject incoming text still parses, but a
@@ -625,6 +646,9 @@ object QrisNotificationParser {
         }
         if (hasRejectKeyword) return null
         if (refusalTexts.any { TOP_UP_REGEX.containsMatchIn(it) }) return null
+        if (refusalTexts.any { PAYMENT_REQUEST_REGEX.containsMatchIn(it) }) {
+            return null
+        }
         if (refusalTexts.any { OUTGOING_DIRECTION_REGEX.containsMatchIn(it) }) {
             return null
         }

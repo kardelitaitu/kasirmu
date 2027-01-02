@@ -2066,4 +2066,47 @@ class QrisNotificationParserTest {
         }
     }
 
+    @Test
+    fun paymentRequestNeverParsesAsPayment() {
+        // E-wallet and bank apps push payment requests with the
+        // same qris/pembayaran keywords and a round Rp figure as a
+        // settled payment, but no money has moved: the request is
+        // still unpaid, so reading it as money arriving could
+        // auto-confirm a pending sale of that amount. Refusing is
+        // fail-safe: a settled text that also mentions a request
+        // falls back to manual confirmation, while plain settled
+        // forms below still parse.
+        for ((pkg, text) in listOf(
+            "id.dana" to
+                "Permintaan pembayaran QRIS sebesar Rp 50.000 dari BUDI",
+            "com.gojek.app" to
+                "BUDI meminta pembayaran Rp 50.000, selesaikan sekarang",
+            "id.dana" to
+                "BUDI meminta Rp 50.000 untuk pembayaran QRIS",
+            "ovo.id" to "Payment request Rp 50.000 via QRIS",
+            "com.bca" to
+                "Permintaan transfer masuk Rp 50.000 dari BUDI"
+        )) {
+            assertNull(text, QrisNotificationParser.parse(
+                packageName = pkg,
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        for (text in listOf(
+            "Pembayaran QRIS Rp 50.000 berhasil diterima dari BUDI",
+            "Dana masuk Rp 50.000 dari BUDI"
+        )) {
+            val settled = QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            )
+            assertNotNull(text, settled)
+            assertEquals(text, 50000L, settled!!.amountMinor)
+        }
+    }
+
 }
