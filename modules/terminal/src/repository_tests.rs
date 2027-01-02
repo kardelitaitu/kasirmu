@@ -1567,3 +1567,79 @@ fn get_terminal_device_claimant_match_ignores_column_collation() {
     let single = repo.get_terminal("t-single").unwrap().unwrap();
     assert_eq!(single.terminal_secret.as_deref(), Some("only-secret"));
 }
+
+/// A second claimant stored under a different SQLite type still
+/// claims the device: text equality never matches a BLOB twin
+/// carrying the same device bytes, nor an integer/real twin whose
+/// cast spelling is the device identity, so a claimant check that
+/// only compares text presents the secret for a device two rows
+/// claim — the duplicate-`device_id` refusal above, bypassed by
+/// storage type alone. Rebuilt/restored tables are exactly where
+/// the UNIQUE declaration that would have prevented the twin is
+/// gone and a no-affinity `device_id` column can hold the variant.
+/// A type-variant row claiming a different device is no claimant,
+/// and a singly-claimed register on the same schema still resolves.
+#[test]
+fn get_terminal_refuses_type_variant_device_claimants() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE terminals;
+         CREATE TABLE terminals (
+             id TEXT, name TEXT, device_id,
+             terminal_secret TEXT, is_active INTEGER,
+             last_seen_at TEXT, metadata TEXT,
+             created_at TEXT, updated_at TEXT
+         );
+         INSERT INTO terminals VALUES
+             ('t-blob-main', 'POS', 'dev-blob', 'blob-live-secret', 1, NULL, NULL, 'c', 'u'),
+             ('t-blob-twin', 'POS', x'6465762d626c6f62', 'blob-dead-secret', 0, NULL, NULL, 'c', 'u'),
+             ('t-num-main', 'POS', '12345', 'num-live-secret', 1, NULL, NULL, 'c', 'u'),
+             ('t-num-twin', 'POS', 12345, 'num-dead-secret', 0, NULL, NULL, 'c', 'u'),
+             ('t-real-main', 'POS', '678.0', 'real-live-secret', 1, NULL, NULL, 'c', 'u'),
+             ('t-real-twin', 'POS', 678.0, 'real-dead-secret', 0, NULL, NULL, 'c', 'u'),
+             ('t-single', 'POS', 'dev-only', 'only-secret', 1, NULL, NULL, 'c', 'u'),
+             ('t-decoy-blob', 'POS', x'6465762d6f74686572', 'decoy-secret', 1, NULL, NULL, 'c', 'u'),
+             ('t-decoy-num', 'POS', 99999, 'decoy-secret', 1, NULL, NULL, 'c', 'u');",
+    )
+    .unwrap();
+    // Setup proof, so the test cannot pass vacuously: the twins
+    // really are stored under other types, and plain text equality
+    // really does miss every one of them.
+    for (id, stored_type) in [
+        ("t-blob-twin", "blob"),
+        ("t-num-twin", "integer"),
+        ("t-real-twin", "real"),
+    ] {
+        let got: String = conn
+            .query_row(
+                "SELECT typeof(device_id) FROM terminals WHERE id = ?1",
+                rusqlite::params![id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(got, stored_type, "{id} must be stored as {stored_type}");
+    }
+    let repo = TerminalRepository::new(&conn);
+
+    for (id, secrets) in [
+        ("t-blob-main", ["blob-live-secret", "blob-dead-secret"]),
+        ("t-num-main", ["num-live-secret", "num-dead-secret"]),
+        ("t-real-main", ["real-live-secret", "real-dead-secret"]),
+    ] {
+        let err = repo.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Validation { field, .. } if field == "device_id"),
+            "{id}: a type-variant second claimant must refuse as ambiguous binding, got {err:?}"
+        );
+        for secret in secrets {
+            assert!(
+                !format!("{err} {err:?}").contains(secret),
+                "{id}: refusal must not disclose {secret}, got {err:?}"
+            );
+        }
+    }
+
+    let single = repo.get_terminal("t-single").unwrap().unwrap();
+    assert_eq!(single.terminal_secret.as_deref(), Some("only-secret"));
+}

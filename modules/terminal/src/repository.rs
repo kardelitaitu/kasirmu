@@ -143,7 +143,13 @@ impl<'a> TerminalRepository<'a> {
     /// is exact-match (`COLLATE BINARY`) like the id lookup: a
     /// case-variant `device_id` is a distinct identity under the
     /// schema's unique index and still resolves. At most two rows
-    /// are read, which is all the verdict needs.
+    /// are read, which is all the verdict needs. The claimant count
+    /// also names the type-variant spellings of the same claim — a
+    /// BLOB twin carrying the device bytes, an integer/real twin
+    /// whose cast spelling is the device identity — because text
+    /// equality alone never matches those rows, and a rebuilt table
+    /// without the UNIQUE declaration is exactly where such a twin
+    /// can sit beside the text row it ambiguously binds.
     ///
     /// A refusal never carries the stored secret: every error this
     /// door returns names the field, column, or stored flag value
@@ -196,7 +202,12 @@ impl<'a> TerminalRepository<'a> {
             )
         })?;
         let claimants: Vec<()> = self.ns.own().query(
-            "SELECT id FROM terminals WHERE device_id = ?1 COLLATE BINARY LIMIT 2",
+            "SELECT id FROM terminals
+             WHERE device_id = ?1 COLLATE BINARY
+                OR device_id = CAST(?1 AS BLOB)
+                OR (typeof(device_id) IN ('integer', 'real')
+                    AND CAST(device_id AS TEXT) = ?1 COLLATE BINARY)
+             LIMIT 2",
             rusqlite::params![terminal.device_id],
             |_row| Ok(()),
         )?;
