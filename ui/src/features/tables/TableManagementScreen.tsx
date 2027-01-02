@@ -121,7 +121,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const numLocale = Array.from((l10n.bundles ?? []) as Iterable<{ locales?: string[] }>)[0]?.locales?.[0] ?? 'en-US';
   const [tables, setTables] = useState<Table[]>([]);
   const [tablePool, setTablePool] = useState<Table[]>([]);
-  const { sections, setSections, sectionsRef, sectionListWriteSeqRef, persistSectionList } = useSectionListState(sessionToken);
+  const { sections, setSections, sectionsRef, sectionListWriteSeqRef, persistSectionList, addSection } = useSectionListState(sessionToken);
   const [openBills, setOpenBills] = useState<HeldCartRow[]>([]);
   /** The open-bill/tab read failed, so `openBills` is NOT authoritative.
    *
@@ -167,16 +167,6 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
    *  Keyed so a deliberate rename of another section mid-flight is not
    *  swallowed; released in `finally` so a refused rename can be retried. */
   const renamingSectionRef = useRef<Set<string>>(new Set());
-  /** In-flight section adds, keyed by the trimmed name. The add form has
-   *  no busy/disabled state and the input clears only after the settings
-   *  write resolves, so a double tap re-ran the add: before a re-render
-   *  both submits persisted (and toasted) the same list, and after the
-   *  optimistic re-render the second tap hit the duplicate-name branch and
-   *  cleared the input -- so a then-refused write rolled the section back
-   *  with the retry text already gone. Keyed so adding a different
-   *  section mid-flight is not swallowed; released in `finally` so a
-   *  refused add can be retried. */
-  const addingSectionRef = useRef<Set<string>>(new Set());
   // Section list writes are serialized by useSectionListState.
   const [arrangeMode, setArrangeMode] = useState(false);
   const [draggingTableId, setDraggingTableId] = useState<string | null>(null);
@@ -1699,62 +1689,23 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       e.preventDefault();
       const trimmed = newSectionInput.trim();
       if (!trimmed || !sessionToken) return;
-      // Re-entry guard BEFORE the duplicate check: the optimistic entry
-      // below makes an in-flight add look like a duplicate, and that
-      // branch clears the input the operator retries with on a refusal.
-      // See addingSectionRef.
-      if (addingSectionRef.current.has(trimmed)) return;
       if (sectionsRef.current.includes(trimmed)) {
         setSection(trimmed);
         setNewSectionInput('');
         return;
       }
-      addingSectionRef.current.add(trimmed);
-      // From the live mirror, not the render closure, like rename/delete:
-      // a section list change that landed after this render must not be
-      // dropped from the persisted array.
-      const updated = Array.from(new Set([...sectionsRef.current, trimmed]));
-      setSections(updated);
-      const writeSeq = sectionListWriteSeqRef.current + 1;
-      try {
-        await persistSectionList(sessionToken, updated);
-        addToast({
-          message: l10n.getString('tables-toast-section-added', { section: trimmed }),
-          type: 'success',
-        });
+      const result = await addSection(trimmed);
+      if (result.ok) {
+        addToast({ message: l10n.getString('tables-toast-section-added', { section: trimmed }), type: 'success' });
         setSection(trimmed);
         setNewSectionInput('');
-      } catch (err) {
-        // TAKE THE SECTION BACK OUT. It was added optimistically above, so a
-        // refused write left a phantom section in local state — and the
-        // retry the kept input text invites then hit the duplicate-name
-        // branch, selecting the section WITHOUT ever persisting it. Filter
-        // functionally rather than restoring the pre-await array, so a
-        // section added while this write was in flight survives the rollback.
-        setSections((prev) => prev.filter((s) => s !== trimmed));
-        // A later mutation may already have queued a snapshot naming this
-        // section; without a corrective write that snapshot lands after
-        // the rollback and the refused section survives in the setting
-        // while absent from the screen. Computed from the live mirror
-        // minus the refused name (the functional rollback above may not
-        // have rendered yet), queued behind everything already in flight.
-        // Best-effort: the original refusal is the error reported below.
-        if (sectionListWriteSeqRef.current > writeSeq) {
-          await persistSectionList(
-            sessionToken,
-            sectionsRef.current.filter((s) => s !== trimmed),
-          ).catch(() => undefined);
-        }
-        addToast({
-          message: l10nErrorMessage(err, l10n, 'tables-action-error'),
-          type: 'error',
-        });
-      } finally {
-        addingSectionRef.current.delete(trimmed);
+      } else {
+        addToast({ message: l10nErrorMessage(result.error, l10n, 'tables-action-error'), type: 'error' });
       }
     },
-    [newSectionInput, sessionToken, addToast, l10n, persistSectionList, sectionsRef, sectionListWriteSeqRef, setSections],
+    [newSectionInput, sessionToken, addSection, addToast, l10n, sectionsRef],
   );
+
 
   const handleRenameSection = useCallback(
     async (oldName: string, newName: string) => {

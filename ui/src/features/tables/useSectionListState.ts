@@ -61,5 +61,31 @@ export function useSectionListState(sessionToken: string) {
     return run;
   }, []);
 
-  return { sections, setSections, sectionsRef, sectionListWriteSeqRef, persistSectionList, loadSections };
+  const addingSectionRef = useRef<Set<string>>(new Set());
+
+  /** Add a section optimistically and roll it back if persistence refuses it. */
+  const addSection = useCallback(async (name: string): Promise<{ ok: true } | { ok: false; error: unknown }> => {
+    const trimmed = name.trim();
+    if (!trimmed) return { ok: false, error: new Error('empty section name') };
+    if (addingSectionRef.current.has(trimmed)) return { ok: false, error: new Error('section add already in flight') };
+    if (sectionsRef.current.includes(trimmed)) return { ok: true };
+    addingSectionRef.current.add(trimmed);
+    const updated = Array.from(new Set([...sectionsRef.current, trimmed]));
+    setSections(updated);
+    const writeSeq = sectionListWriteSeqRef.current + 1;
+    try {
+      await persistSectionList(sessionToken, updated);
+      return { ok: true };
+    } catch (error) {
+      setSections((prev) => prev.filter((section) => section !== trimmed));
+      if (sectionListWriteSeqRef.current > writeSeq) {
+        await persistSectionList(sessionToken, sectionsRef.current.filter((section) => section !== trimmed)).catch(() => undefined);
+      }
+      return { ok: false, error };
+    } finally {
+      addingSectionRef.current.delete(trimmed);
+    }
+  }, [persistSectionList, sessionToken]);
+
+  return { sections, setSections, sectionsRef, sectionListWriteSeqRef, persistSectionList, loadSections, addSection };
 }
