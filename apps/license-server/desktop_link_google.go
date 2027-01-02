@@ -135,10 +135,23 @@ func desktopLinkCallbackURI(e *core.RequestEvent) string {
 	return "https://" + e.Request.Host + linkPath
 }
 
+// foldedMachineID folds a claimed machine identity to the spelling
+// its seat is stored under: activate canonicalizes machine_id (trim +
+// lowercase, canonicalMachineID) and /status folds before lookup, so
+// no stored seat can carry an uppercase or padded id and folding
+// cannot merge two seats. Fold only, no shape rejection -- a garbled
+// id still misses the lookup and refuses, exactly as /status treats
+// it. Every link door must judge this spelling, or the same device
+// respelling its own id reads as a different, unregistered machine.
+func foldedMachineID(machineID string) string {
+	return strings.ToLower(strings.TrimSpace(machineID))
+}
+
 // authenticateDevice resolves the tenant from the device's own api_key and confirms the
 // machine is registered to it. Both facts come from the device.
 func authenticateDevice(app core.App, e *core.RequestEvent, machineID string) (*core.Record, bool) {
-	if strings.TrimSpace(machineID) == "" {
+	machineID = foldedMachineID(machineID)
+	if machineID == "" {
 		e.JSON(http.StatusBadRequest, map[string]any{"error": "machine_id is required"})
 		return nil, false
 	}
@@ -190,6 +203,7 @@ func handleDesktopLinkStart(app core.App) func(e *core.RequestEvent) error {
 		if !decodeStrictJSONBody(e.Request.Body, &req, "machine_id", "code_verifier", "state", "redirect_uri", "pre_activation") {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}
+		req.MachineID = foldedMachineID(req.MachineID)
 		var tenantID string
 		var tenant *core.Record
 		if req.PreActivation {
@@ -405,6 +419,7 @@ func handleDesktopLinkConsume(app core.App) func(e *core.RequestEvent) error {
 		if !decodeStrictJSONBody(e.Request.Body, &req, "link_code", "machine_id", "pre_activation") {
 			return e.JSON(http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 		}
+		req.MachineID = foldedMachineID(req.MachineID)
 		var tenant *core.Record
 		if !req.PreActivation {
 			var ok bool

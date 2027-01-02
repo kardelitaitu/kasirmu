@@ -578,3 +578,59 @@ func TestDesktopLinkConsume_ConcurrentDoubleSpendSucceedsOnce(t *testing.T) {
 		t.Errorf("concurrent consume: %d succeeded, %d refused; want exactly 1 and %d", ok, refused, racers-1)
 	}
 }
+
+// Machine identity is case-folded where it names a seat: activate
+// canonicalizes machine_id (trim + lowercase, canonicalMachineID) and
+// /status folds before lookup, so the tenant_machines row is stored
+// under the lowercase spelling (seeded here as mach-1).
+// authenticateDevice looked the raw spelling up, so the same device
+// presenting an uppercase spelling of its own id at link start was
+// refused 403 as not registered, and the pending/code binding
+// compared raw spellings too. Folding cannot merge two seats: no
+// stored seat can carry an uppercase or padded id. A genuinely
+// different id must still refuse, and blank stays a 400.
+func TestDesktopLinkMachineIDCaseFolding(t *testing.T) {
+	t.Setenv("OZ_GOOGLE_CLIENT_ID", "client-abc")
+	t.Setenv("OZ_GOOGLE_CLIENT_SECRET", "secret")
+	restore := fakeGoogleToken(t, validClaims("client-abc"))
+	defer restore()
+	app, mux := dashboardMux(t)
+	defer app.Cleanup()
+	_, apiKey := seedLinkDevice(t, app)
+
+	start := doJSON(mux, http.MethodPost, "/api/v1/desktop/link/google/start", "Bearer "+apiKey,
+		`{"machine_id":"MACH-1","state":"casefoldstate001","code_verifier":"`+testVerifier+`","redirect_uri":"http://127.0.0.1:49152"}`)
+	if start.Code != http.StatusOK {
+		t.Fatalf("uppercase spelling of the registered id must authenticate, got %d: %s", start.Code, start.Body.String())
+	}
+	cb := doJSON(mux, http.MethodGet, "/api/v1/desktop/link/google/callback?state=casefoldstate001&code=auth-code", "", "")
+	if cb.Code != http.StatusFound {
+		t.Fatalf("callback: %d %s", cb.Code, cb.Body.String())
+	}
+	location := cb.Header().Get("Location")
+	marker := "link_code="
+	idx := strings.Index(location, marker)
+	if idx < 0 {
+		t.Fatalf("Location %q carries no link_code", location)
+	}
+	code := location[idx+len(marker):]
+	if amp := strings.Index(code, "&"); amp >= 0 {
+		code = code[:amp]
+	}
+	consumed := doJSON(mux, http.MethodPost, "/api/v1/desktop/link/consume", "Bearer "+apiKey,
+		`{"link_code":"`+code+`","machine_id":" mach-1 "}`)
+	if consumed.Code != http.StatusOK {
+		t.Fatalf("padded lowercase spelling must consume its own code, got %d: %s", consumed.Code, consumed.Body.String())
+	}
+
+	wrong := doJSON(mux, http.MethodPost, "/api/v1/desktop/link/google/start", "Bearer "+apiKey,
+		`{"machine_id":"MACH-2","state":"casefoldstate002","code_verifier":"`+testVerifier+`","redirect_uri":"http://127.0.0.1:49152"}`)
+	if wrong.Code != http.StatusForbidden {
+		t.Errorf("a different machine id must still refuse, got %d: %s", wrong.Code, wrong.Body.String())
+	}
+	blank := doJSON(mux, http.MethodPost, "/api/v1/desktop/link/google/start", "Bearer "+apiKey,
+		`{"machine_id":"   ","state":"casefoldstate003","code_verifier":"`+testVerifier+`","redirect_uri":"http://127.0.0.1:49152"}`)
+	if blank.Code != http.StatusBadRequest {
+		t.Errorf("a blank machine id must stay a 400, got %d: %s", blank.Code, blank.Body.String())
+	}
+}
