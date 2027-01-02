@@ -255,3 +255,69 @@ fn configure_without_managed_state_fails_loudly_at_boot() {
         .expect("build a mock runtime app");
     let _ = configure(&mut app);
 }
+
+/// The trash purge daemon's first tick is Immediate, unlike the
+/// session/memo/audit-retention sweeps: a tablet that was off past
+/// the 90-day erasure deadline must erase on boot, not an hour
+/// later. The generic interval tests pin `FirstTick` in isolation
+/// and core pins `purge_expired_trash` itself; nothing pinned that
+/// `configure` wires this daemon to sweep at startup, so flipping
+/// it to `AfterPeriod` (or dropping the spawn) would have passed
+/// every existing test while expired trash survived another hour
+/// on a tablet-only deployment. nextest process isolation keeps
+/// the process-global daemon registry private to this test.
+#[tokio::test]
+async fn configure_purges_expired_trash_at_startup_not_after_an_hour() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    let expired = (chrono::Utc::now() - chrono::Duration::days(91))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let in_window = (chrono::Utc::now() - chrono::Duration::days(1))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    conn.execute_batch(&format!(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at, deleted_at) VALUES
+            ('role-expired-trash', 'Expired', 'past the window', '[]',
+             '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', '{expired}'),
+            ('role-in-window-trash', 'In window', 'still restorable', '[]',
+             '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', '{in_window}');"
+    ))
+    .expect("seed trashed roles");
+
+    let state = AppState::for_test_with_conn(conn);
+    let db = state.db.clone();
+    let mut app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("build a mock runtime app");
+    configure(&mut app).expect("configure spawns every daemon");
+
+    // The startup sweep runs detached; poll briefly for the erasure
+    // rather than sleeping a fixed span. An AfterPeriod wiring would
+    // not sweep for an hour, so any deadline well under that proves
+    // the Immediate first tick.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let (expired_left, in_window_left): (i64, i64) = {
+            let conn = db.lock().await;
+            conn.query_row(
+                "SELECT
+                    (SELECT COUNT(*) FROM roles WHERE id = 'role-expired-trash'),
+                    (SELECT COUNT(*) FROM roles WHERE id = 'role-in-window-trash')",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("count seeded roles")
+        };
+        if expired_left == 0 {
+            assert_eq!(
+                in_window_left, 1,
+                "the startup sweep must leave in-window trash restorable"
+            );
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "expired trash must be erased at startup, not after the hourly period"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+}
