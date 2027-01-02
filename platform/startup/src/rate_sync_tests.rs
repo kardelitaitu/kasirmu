@@ -719,6 +719,37 @@ async fn enabled_tick_refuses_a_response_for_a_different_base() {
 }
 
 #[tokio::test]
+async fn stop_and_start_concurrently_leave_a_running_worker() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    let db = Arc::new(std::sync::Mutex::new(conn));
+    let daemon = Arc::new(RateSyncDaemon::new());
+    daemon.start(Arc::clone(&db)).await;
+    assert!(daemon.is_running().await);
+
+    // `stop` signals the worker and then waits for it without holding the
+    // start gate. A restart arriving in that window must not be swallowed by
+    // the old worker still reporting `running`.
+    let stopping = {
+        let daemon = Arc::clone(&daemon);
+        tokio::spawn(async move { daemon.stop().await })
+    };
+    let restarting = {
+        let daemon = Arc::clone(&daemon);
+        let db = Arc::clone(&db);
+        tokio::spawn(async move { daemon.start(db).await })
+    };
+    stopping.await.expect("stop task");
+    restarting.await.expect("restart task");
+
+    assert!(
+        daemon.is_running().await,
+        "a concurrent restart must not be lost while the old worker shuts down"
+    );
+    daemon.stop().await;
+    wait_stopped(&daemon).await;
+}
+
+#[tokio::test]
 async fn daemon_restarts_after_stopping_during_the_disabled_sleep() {
     // The disabled cycle sleeps for DISABLED_POLL_INTERVAL (5 min); stop
     // must wake it via the watch channel, and a later start must spawn a

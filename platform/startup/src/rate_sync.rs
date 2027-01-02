@@ -40,7 +40,10 @@ next: none | perf: blocking DB work off the async runtime
 //! fourteen test functions together.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 
 use modules_currency::repository::CurrencyRepository;
@@ -169,6 +172,7 @@ pub struct RateSyncDaemon {
     status: Arc<RwLock<RateSyncStatus>>,
     shutdown_tx: Arc<Mutex<Option<watch::Sender<bool>>>>,
     start_gate: Arc<Mutex<()>>,
+    stopping: Arc<AtomicBool>,
 }
 
 impl RateSyncDaemon {
@@ -179,6 +183,7 @@ impl RateSyncDaemon {
             status: Arc::new(RwLock::new(RateSyncStatus::default())),
             shutdown_tx: Arc::new(Mutex::new(None)),
             start_gate: Arc::new(Mutex::new(())),
+            stopping: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -189,6 +194,7 @@ impl RateSyncDaemon {
             status: Arc::new(RwLock::new(RateSyncStatus::default())),
             shutdown_tx: Arc::new(Mutex::new(None)),
             start_gate: Arc::new(Mutex::new(())),
+            stopping: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -201,6 +207,14 @@ impl RateSyncDaemon {
     ///
     /// If the daemon is already running, this is a no-op.
     pub async fn start(&self, db: DbConnection) {
+        loop {
+            let _start_guard = self.start_gate.lock().await;
+            if !self.stopping.load(Ordering::Acquire) {
+                break;
+            }
+            drop(_start_guard);
+            tokio::task::yield_now().await;
+        }
         let _start_guard = self.start_gate.lock().await;
         if self.is_running().await {
             tracing::warn!("rate sync daemon is already running");
@@ -609,11 +623,14 @@ impl RateSyncDaemon {
 
     /// Gracefully stop the background rate sync daemon.
     pub async fn stop(&self) {
+        self.stopping.store(true, Ordering::Release);
+        let _start_guard = self.start_gate.lock().await;
         let tx = self.shutdown_tx.lock().await.take();
         if let Some(tx) = tx {
             let _ = tx.send(true);
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        self.stopping.store(false, Ordering::Release);
     }
 
     /// Check if the daemon is currently running.
