@@ -61,7 +61,8 @@ impl<'a> InventoryRepository<'a> {
     /// `image_hash` outside the 16-lowercase-hex Hash16 grammar,
     /// or a blank/padded/control-bearing/invisible-only
     /// `category_id` /
-    /// `default_supplier_id` reference)
+    /// `default_supplier_id` reference, or a control-bearing
+    /// `brand` / `rack_location` / `unit` display field)
     /// likewise refuses rather than reading back as a sellable
     /// product. The id comparison pins `COLLATE BINARY`
     /// explicitly, the twin of the CRM customer lookup: the match
@@ -386,6 +387,35 @@ impl<'a> InventoryRepository<'a> {
             ));
         }
 
+        // Stored display-field guard, twin of the DTO door:
+        // `brand`, `rack_location`, and `unit` are single-line
+        // display text in unconstrained TEXT columns. No producer
+        // door mints a control character in them -- the UI inputs
+        // are single-line -- but a restored/imported row (or a
+        // sync-pulled payload written verbatim) can carry an ESC
+        // or newline, and forwarding it hands back a sellable
+        // product whose grid/rack/unit display is forged. Refuse
+        // by field name without echoing the stored value; `notes`
+        // is free text where newlines stay legitimate, as do
+        // absent and ordinary values.
+        let brand: Option<String> = row.get(14)?;
+        let rack_location: Option<String> = row.get(15)?;
+        let unit: Option<String> = row.get(17)?;
+        for (field, value) in [
+            ("brand", brand.as_deref()),
+            ("rack_location", rack_location.as_deref()),
+            ("unit", unit.as_deref()),
+        ] {
+            if value.is_some_and(|v| v.chars().any(char::is_control)) {
+                return Err(InventoryError::validation(
+                    field,
+                    format!(
+                        "stored {field} must not contain control characters; refusing to forward a forged display field"
+                    ),
+                ));
+            }
+        }
+
         Ok(Product {
             id: row.get(0)?,
             sku,
@@ -489,10 +519,10 @@ impl<'a> InventoryRepository<'a> {
                 }
                 cost => cost,
             },
-            brand: row.get(14)?,
-            rack_location: row.get(15)?,
+            brand,
+            rack_location,
             notes: row.get(16)?,
-            unit: row.get(17)?,
+            unit,
             // `image_hash` is index 21, NOT 20: the SELECT puts `popularity_score`
             // at 20 and `image_hash` LAST. The pre-fix `row.get(20)` therefore read
             // the popularity score into this field and never touched the real

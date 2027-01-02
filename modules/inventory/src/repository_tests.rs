@@ -1427,3 +1427,64 @@ fn get_product_refuses_invisible_only_stored_name() {
         .expect("a name with a visible character must still resolve");
     assert_eq!(p.name, "Wid\u{200b}get");
 }
+
+/// Control-bearing display fields laundered through the repository
+/// door, twin of the DTO guard: `brand`, `rack_location`, and
+/// `unit` are single-line display text stored in unconstrained
+/// TEXT columns. A restored/imported row (or a sync-pulled payload
+/// written verbatim) can carry an ESC or newline no single-line UI
+/// input mints, and forwarding it hands the caller a sellable
+/// product whose grid/rack/unit display is forged. Refuse by
+/// field name without echoing the stored value; `notes` is free
+/// text where newlines stay legitimate.
+#[test]
+fn get_product_refuses_control_bearing_stored_brand_rack_location_and_unit() {
+    let conn = fresh();
+    let repo = InventoryRepository::new(&conn);
+
+    for (field, bad) in [
+        ("brand", "Acme\u{1b}p"),
+        ("brand", "Acme\nForged"),
+        ("rack_location", "A-01\u{1b}p"),
+        ("rack_location", "A-01\nForged"),
+        ("unit", "pcs\u{7}"),
+        ("unit", "kg\nForged"),
+    ] {
+        let id = format!("p-ctl-{field}-{}", bad.len());
+        seed_product(
+            &conn,
+            &id,
+            &format!("CTL-{field}-{}", bad.len()),
+            "Widget",
+            1500,
+            "USD",
+        );
+        conn.execute(
+            &format!("UPDATE products SET {field} = ?1 WHERE id = ?2"),
+            rusqlite::params![bad, id],
+        )
+        .unwrap();
+        let err = repo
+            .get_product(&id)
+            .expect_err("a stored control-bearing display field must refuse");
+        assert!(
+            matches!(&err, InventoryError::Validation { field: f, .. } if *f == field),
+            "{field}={bad:?}: refusal must name {field}, got: {err:?}"
+        );
+    }
+
+    seed_product(&conn, "p-display-ok", "DISPLAY-OK-1", "Widget", 1500, "USD");
+    conn.execute(
+        "UPDATE products SET brand = 'Café', rack_location = 'A-01-03', unit = 'kg', notes = ?1 WHERE id = 'p-display-ok'",
+        rusqlite::params!["line one\nline two"],
+    )
+    .unwrap();
+    let p = repo
+        .get_product("p-display-ok")
+        .unwrap()
+        .expect("ordinary display fields and multiline notes must still resolve");
+    assert_eq!(p.brand.as_deref(), Some("Café"));
+    assert_eq!(p.rack_location.as_deref(), Some("A-01-03"));
+    assert_eq!(p.unit.as_deref(), Some("kg"));
+    assert_eq!(p.notes.as_deref(), Some("line one\nline two"));
+}

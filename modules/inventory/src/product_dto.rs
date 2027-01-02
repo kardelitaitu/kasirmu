@@ -179,7 +179,8 @@ pub fn map_pwd_to_dto(
 /// characters, naming `category` when the
 /// category id and joined category name disagree or the joined
 /// name is blank, control-bearing, or only invisible
-/// characters, and naming
+/// characters, naming `brand` / `rack_location` / `unit` when a
+/// single-line display field is control-bearing, and naming
 /// `currency`
 /// when the price currency bytes are not a valid currency code.
 /// The
@@ -324,6 +325,32 @@ fn product_dto(
             return Err(CoreError::Validation {
                 field: "category",
                 message: "product category name must not be blank, control-bearing, or only invisible characters; refusing to forward a catalog entry whose displayed category renders blank or forged".to_string(),
+            });
+        }
+    }
+    // Control-bearing display-field guard, twin of the
+    // category-name guard above: `brand`, `rack_location`, and
+    // `unit` are single-line display text forwarded to the wire
+    // verbatim (grid brand cell, rack code, unit of measure). No
+    // producer door mints a control character in them -- the UI
+    // inputs are single-line -- but a restored/imported row, a
+    // sync-pulled payload written verbatim, or a caller-constructed
+    // input can carry an ESC or newline that forges grid rows and
+    // reaches display surfaces verbatim. Refuse by field name
+    // without echoing the value. `notes` is free text where
+    // newlines are legitimate and is deliberately not guarded;
+    // absent and ordinary values stay legitimate.
+    for (field, value) in [
+        ("brand", pwd.product.brand.as_deref()),
+        ("rack_location", pwd.product.rack_location.as_deref()),
+        ("unit", pwd.product.unit.as_deref()),
+    ] {
+        if value.is_some_and(|v| v.chars().any(char::is_control)) {
+            return Err(CoreError::Validation {
+                field,
+                message: format!(
+                    "product {field} must not contain control characters; refusing to forward a forged display field"
+                ),
             });
         }
     }
