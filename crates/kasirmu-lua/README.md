@@ -105,17 +105,17 @@ below is the 2026-12-09 one.
 
 **Repaired (1 minor).** The Sandboxing list named eleven globals set to nil; the sandbox sets
 **thirteen** (fifteen since `print`/`warn` were added). The two missing ones are `rawequal` and `rawlen`, both in the removal array at
-`crates/kasirmu-lua/src/lib.rs:1038` and `:1039`, between `rawset` and `collectgarbage`. A reader
+`crates/kasirmu-lua/src/lib.rs:1058` and `:1059`, between `rawset` and `collectgarbage`. A reader
 auditing this sandbox from the page would have concluded that the raw-comparison and raw-length
 builtins were reachable from a merchant's script.
 
 **Re-verified, unchanged:** the `mlua` dependency is still 0.9 with `lua54` + `vendored` + `send`
 (`mlua` at `Cargo.toml:180`, consumed at `crates/kasirmu-lua/Cargo.toml:20`); the memory cap is still
 `MEMORY_LIMIT: usize = 10 * 1024 * 1024` at `crates/kasirmu-lua/src/lib.rs:919`, applied via
-`lua.set_memory_limit` at `crates/kasirmu-lua/src/lib.rs:1017`; the instruction cap is still
+`lua.set_memory_limit` at `crates/kasirmu-lua/src/lib.rs:1037`; the instruction cap is still
 `INSTRUCTION_LIMIT: u64 = 100_000` at `crates/kasirmu-lua/src/lib.rs:190`, applied through
 `lua.set_hook` at `crates/kasirmu-lua/src/lib.rs:278`; the three hook names are still
-`LEGACY_HOOK_NAMES` at `crates/kasirmu-lua/src/lib.rs:1448`, and the signature table still matches the
+`LEGACY_HOOK_NAMES` at `crates/kasirmu-lua/src/lib.rs:1403`, and the signature table still matches the
 `apply_discount` row of the hook table at `crates/kasirmu-lua/src/lib.rs:163`; the seven example
 scripts are still
 directly under `scripts/examples/` (`buy_x_get_y.lua`, `discount_bulk.lua`, `happy_hour.lua`,
