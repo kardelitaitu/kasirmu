@@ -24,6 +24,7 @@ import { TableStatusAction } from './TableStatusAction';
 import { PrintTableBillAction } from './PrintTableBillAction';
 import { TableTransferActions } from './TableTransferActions';
 import { TableEditDeleteActions } from './TableEditDeleteActions';
+import { CloseTableDetailAction } from './CloseTableDetailAction';
 import { useSectionListState } from './useSectionListState';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -2331,9 +2332,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
                   <TableEditDeleteActions canDelete={!activeBill && selected.status !== 'occupied'} onEdit={() => openEditTableModal(selected)} onDelete={() => setShowDeleteConfirm(true)} />
                 </>
               )}
-              <Button variant="ghost" size="sm" className="tables-close-btn" onClick={closeDetail}>
-                <Localized id="close">Close</Localized>
-              </Button>
+              <CloseTableDetailAction onClose={closeDetail} />
             </div>
           </div>
         );
