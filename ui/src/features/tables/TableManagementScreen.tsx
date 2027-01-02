@@ -17,6 +17,7 @@ import { availableMoveDestinations, mergeDestinations } from './tableTransferCan
 import { tableStatusMutation } from './tableStatusMutation';
 import { aggregateTables } from './tableAggregation';
 import { tablesForSection } from './tableVisibility';
+import { activeTables } from './tablePoolSelection';
 import { TableEditorModal } from './TableEditorModal';
 import { MoveTableModal } from './MoveTableModal';
 import { MergeTableModal } from './MergeTableModal';
@@ -504,7 +505,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     [tables, section],
   );
   const showEmpty = !loading && !error && visibleTables.length === 0;
-  const activeTableList = tablePool.length > 0 ? tablePool : tables;
+  const activeTableList = activeTables(tablePool, tables);
   const { allTotal, allOccupied, sectionCounts } = useMemo(
     () => aggregateTables(activeTableList),
     [activeTableList],
