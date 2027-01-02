@@ -249,3 +249,144 @@ async fn pg_legacy_same_currency_and_noncanonical_date_rates_are_never_returned(
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
 }
+
+/// Twin of the modules-currency garbage-magnitude fix (9a8df0098):
+/// rate-sync refuses a real rate at or above 1e10 (1e16 millionths)
+/// before it reaches the local repository, and that repository now
+/// refuses the same magnitude at its write doors and stored-row
+/// predicate. The PG/REST door still checked only `> 0`, so a REST
+/// create could persist up to `i64::MAX` millionths (a ~9.2e12 rate,
+/// past the JS safe-integer range) and every PG read then offered it
+/// as the current conversion.
+#[test]
+fn garbage_magnitude_rates_are_refused_by_the_pg_validator() {
+    for huge in [10_000_000_000_000_000_i64, i64::MAX] {
+        let err = validate_exchange_rate_request("USD", "IDR", huge, None).unwrap_err();
+        assert!(
+            matches!(&err, PgError::Validation(msg) if msg.contains("rate_millionths")),
+            "validator must refuse {huge} naming rate_millionths, got {err:?}"
+        );
+    }
+    // Just inside the rate-sync bound still validates: the cap
+    // refuses garbage magnitude, not merely large legitimate rates.
+    assert!(
+        validate_exchange_rate_request("USD", "IDR", 9_999_999_999_999_999, None).is_ok(),
+        "rate just below the ceiling must stay valid"
+    );
+}
+
+#[test]
+fn usable_stored_rate_predicate_excludes_garbage_magnitude() {
+    // The stored-row predicate is the seam every PG read path shares;
+    // pin the ceiling in both alias forms the read paths use.
+    assert!(
+        usable_stored_rate("").contains("rate_millionths < 10000000000000000"),
+        "unaliased predicate must cap stored magnitude: {}",
+        usable_stored_rate("")
+    );
+    assert!(
+        usable_stored_rate("e2.").contains("e2.rate_millionths < 10000000000000000"),
+        "aliased predicate must cap stored magnitude: {}",
+        usable_stored_rate("e2.")
+    );
+}
+
+/// Stored garbage-magnitude rows (legacy/foreign writer, or a REST
+/// create from before the ceiling) must read as absent on every PG
+/// read path, never shadowing the newest usable rate; and the create
+/// door itself must refuse the magnitude even if a caller skipped
+/// the request validator.
+#[cfg_attr(not(feature = "pg-tests"), ignore)]
+#[tokio::test]
+async fn pg_garbage_magnitude_rates_are_refused_and_never_returned() {
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
+        .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
+    let Some((pool, db_name, admin_pool)) =
+        crate::pg::tests::throwaway_test_pool(&url, "oz_exchhuge").await
+    else {
+        eprintln!("pg_garbage_magnitude_rates skipped: no throwaway DB ({url})");
+        #[cfg(not(feature = "pg-tests"))]
+        return;
+        #[cfg(feature = "pg-tests")]
+        panic!("PG test enabled but the resource is unreachable - see the skip message above");
+    };
+
+    let valid = create_exchange_rate_pg(&pool, "USD", "IDR", 16_000_000, "pgtest", "2026-01-01")
+        .await
+        .expect("create valid rate");
+
+    // The create door refuses garbage magnitude directly.
+    for huge in [10_000_000_000_000_000_i64, i64::MAX] {
+        let err = create_exchange_rate_pg(&pool, "USD", "IDR", huge, "pgtest", "2026-02-01")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, PgError::Validation(msg) if msg.contains("rate_millionths")),
+            "create must refuse {huge} naming rate_millionths, got {err:?}"
+        );
+    }
+
+    // A stored garbage-magnitude row newer than the valid rate, plus
+    // a reverse pair whose only row is garbage magnitude.
+    {
+        let client = pool.get().await.expect("pool client");
+        for (id, from, to, rate, date) in [
+            ("stored-huge", "USD", "IDR", i64::MAX, "2026-02-01"),
+            (
+                "stored-huge-reverse",
+                "IDR",
+                "USD",
+                10_000_000_000_000_000_i64,
+                "2026-02-01",
+            ),
+        ] {
+            client
+                .execute(
+                    "INSERT INTO exchange_rates \
+                     (id, from_currency, to_currency, rate_millionths, source, effective_date, created_at) \
+                     VALUES ($1, $2, $3, $4, 'legacy', $5, '2026-02-01T00:00:00.000Z')",
+                    &[&id, &from, &to, &rate, &date],
+                )
+                .await
+                .expect("seed stored huge row");
+        }
+    }
+
+    let history = list_exchange_rates_pg(&pool).await.expect("history");
+    assert!(
+        history
+            .iter()
+            .all(|r| r.rate_millionths < 10_000_000_000_000_000),
+        "history must never return a garbage-magnitude rate: {history:?}"
+    );
+    assert!(history.iter().any(|r| r.id == valid.id));
+
+    let latest = list_latest_exchange_rates_pg(&pool).await.expect("latest");
+    let usd_idr = latest
+        .iter()
+        .find(|r| r.from_currency == "USD" && r.to_currency == "IDR")
+        .expect("USD->IDR pair must remain listed via its valid rate");
+    assert_eq!(usd_idr.id, valid.id, "stored huge rate must not shadow");
+    assert!(
+        !latest
+            .iter()
+            .any(|r| r.from_currency == "IDR" && r.to_currency == "USD"),
+        "huge-only pair must not appear in latest rates: {latest:?}"
+    );
+
+    let got = get_latest_exchange_rate_pg(&pool, "USD", "IDR")
+        .await
+        .expect("pair lookup");
+    assert_eq!(got.id, valid.id);
+    assert_eq!(got.rate_millionths, 16_000_000);
+    assert!(
+        matches!(
+            get_latest_exchange_rate_pg(&pool, "IDR", "USD").await,
+            Err(PgError::NotFound)
+        ),
+        "huge-only pair must read as absent, not as a usable rate"
+    );
+
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
+}
