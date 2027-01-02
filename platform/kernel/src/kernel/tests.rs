@@ -2355,3 +2355,72 @@ fn failed_restart_start_leaves_module_loaded_so_retry_does_not_reload() {
         "retrying the failed start must not re-run on_load"
     );
 }
+
+/// A service retry after a later service failure must preserve successful starts.
+#[test]
+fn start_all_retry_skips_services_started_before_a_later_failure() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    #[derive(Debug)]
+    struct FlakyService {
+        id: &'static str,
+        fail: Arc<AtomicBool>,
+        starts: Arc<AtomicUsize>,
+    }
+    impl Service for FlakyService {
+        fn id(&self) -> &'static str {
+            self.id
+        }
+        fn start(&mut self) -> ModuleResult {
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            if self.fail.load(Ordering::SeqCst) {
+                Err(anyhow::anyhow!("transient service start failure"))
+            } else {
+                Ok(())
+            }
+        }
+        fn stop(&mut self) -> ModuleResult {
+            Ok(())
+        }
+    }
+
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(TestModule::new("module")))
+        .unwrap();
+    let starts_a = Arc::new(AtomicUsize::new(0));
+    let starts_b = Arc::new(AtomicUsize::new(0));
+    let fail_b = Arc::new(AtomicBool::new(true));
+    kernel.register_service(Box::new(FlakyService {
+        id: "a",
+        fail: Arc::new(AtomicBool::new(false)),
+        starts: Arc::clone(&starts_a),
+    }));
+    kernel.register_service(Box::new(FlakyService {
+        id: "b",
+        fail: Arc::clone(&fail_b),
+        starts: Arc::clone(&starts_b),
+    }));
+
+    assert!(
+        kernel.start_all().is_err(),
+        "first start must fail at service b"
+    );
+    fail_b.store(false, Ordering::SeqCst);
+    kernel
+        .start_all()
+        .expect("retry should start failed service");
+    assert_eq!(
+        starts_a.load(Ordering::SeqCst),
+        1,
+        "already-started service must not start twice"
+    );
+    assert_eq!(
+        starts_b.load(Ordering::SeqCst),
+        2,
+        "failed service should be retried"
+    );
+}

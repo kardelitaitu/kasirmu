@@ -448,8 +448,18 @@ impl Kernel {
         // Start services after modules. Track each successfully-started
         // service id so stop_all only stops services that actually started
         // (skip services after a partial-start failure point).
-        self.started_service_indices.clear();
+        // Preserve successfully started service instances across retries after
+        // a partial failure. stop_all clears this list when a cycle ends.
+        let previously_started: HashSet<usize> =
+            self.started_service_indices.iter().copied().collect();
         for (index, service) in self.services.iter_mut().enumerate() {
+            if previously_started.contains(&index) {
+                debug!(
+                    svc = service.id(),
+                    "service already started — skipping on retry"
+                );
+                continue;
+            }
             let id = service.id();
             debug!(svc = id, "starting service");
             service.start().map_err(|e| KernelError::ServiceError {
