@@ -1643,3 +1643,93 @@ fn get_terminal_refuses_type_variant_device_claimants() {
     let single = repo.get_terminal("t-single").unwrap().unwrap();
     assert_eq!(single.terminal_secret.as_deref(), Some("only-secret"));
 }
+
+/// A second row claiming the same terminal id under a different
+/// SQLite type still makes the identity ambiguous: the duplicate-id
+/// refusal above only sees rows the text equality returns, so a BLOB
+/// twin carrying the id bytes, or an integer/real twin whose cast
+/// spelling is the id, sat beside the text row unseen and the lookup
+/// presented that row — secret and active flag included — while its
+/// twin could be the deactivated register carrying another secret.
+/// The device-claimant check already names these type-variant
+/// spellings; the id identity itself must not be looser. A
+/// type-variant row with no text twin still resolves for no spelling
+/// (the affinity pin above), and a singly-claimed register on the
+/// same rebuilt schema still resolves.
+#[test]
+fn get_terminal_refuses_type_variant_id_rows() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE terminals;
+         CREATE TABLE terminals (
+             id, name TEXT, device_id TEXT,
+             terminal_secret TEXT, is_active INTEGER,
+             last_seen_at TEXT, metadata TEXT,
+             created_at TEXT, updated_at TEXT
+         );
+         INSERT INTO terminals VALUES
+             ('t-blob', 'POS', 'dev-a', 'blob-live-secret', 1, NULL, NULL, 'c', 'u'),
+             (x'742d626c6f62', 'POS', 'dev-b', 'blob-dead-secret', 0, NULL, NULL, 'c', 'u'),
+             ('12345', 'POS', 'dev-c', 'num-live-secret', 1, NULL, NULL, 'c', 'u'),
+             (12345, 'POS', 'dev-d', 'num-dead-secret', 0, NULL, NULL, 'c', 'u'),
+             ('678.0', 'POS', 'dev-e', 'real-live-secret', 1, NULL, NULL, 'c', 'u'),
+             (678.0, 'POS', 'dev-f', 'real-dead-secret', 0, NULL, NULL, 'c', 'u'),
+             ('t-single', 'POS', 'dev-g', 'only-secret', 1, NULL, NULL, 'c', 'u'),
+             (x'742d6465636f79', 'POS', 'dev-h', 'decoy-secret', 1, NULL, NULL, 'c', 'u'),
+             (99999, 'POS', 'dev-i', 'decoy-secret', 1, NULL, NULL, 'c', 'u'),
+             (555.0, 'POS', 'dev-j', 'decoy-secret', 1, NULL, NULL, 'c', 'u');",
+    )
+    .unwrap();
+    // Setup proof, so the test cannot pass vacuously: the twins
+    // really are stored under other types, and plain text equality
+    // really does return only the text row for each claimed id.
+    for (device, stored_type) in [("dev-b", "blob"), ("dev-d", "integer"), ("dev-f", "real")] {
+        let got: String = conn
+            .query_row(
+                "SELECT typeof(id) FROM terminals WHERE device_id = ?1",
+                rusqlite::params![device],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(got, stored_type, "{device} must be stored as {stored_type}");
+    }
+    for id in ["t-blob", "12345", "678.0"] {
+        let text_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM terminals WHERE id = ?1",
+                rusqlite::params![id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(text_rows, 1, "text equality must miss the {id} twin");
+    }
+    let repo = TerminalRepository::new(&conn);
+
+    for (id, secrets) in [
+        ("t-blob", ["blob-live-secret", "blob-dead-secret"]),
+        ("12345", ["num-live-secret", "num-dead-secret"]),
+        ("678.0", ["real-live-secret", "real-dead-secret"]),
+    ] {
+        let err = repo.get_terminal(id).unwrap_err();
+        assert!(
+            matches!(err, TerminalError::Validation { field, .. } if field == "id"),
+            "{id}: a type-variant second id row must refuse as ambiguous identity, got {err:?}"
+        );
+        for secret in secrets {
+            assert!(
+                !format!("{err} {err:?}").contains(secret),
+                "{id}: refusal must not disclose {secret}, got {err:?}"
+            );
+        }
+    }
+
+    let single = repo.get_terminal("t-single").unwrap().unwrap();
+    assert_eq!(single.terminal_secret.as_deref(), Some("only-secret"));
+    for spelling in ["t-decoy", "99999", "555.0"] {
+        assert!(
+            repo.get_terminal(spelling).unwrap().is_none(),
+            "a lone type-variant id must resolve for no spelling: {spelling}"
+        );
+    }
+}
