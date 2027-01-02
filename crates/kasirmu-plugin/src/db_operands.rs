@@ -2,7 +2,9 @@
 //! `db.rs` when the INTO / UPDATE / TABLE scan pushed that file over
 //! the production size budget. Both scans name the table operand a
 //! keyword position binds, recording both parts of a
-//! schema-qualified name through `super::push_table_operand`.
+//! schema-qualified name through `super::push_table_operand`. The
+//! literal-blanking lexical scan the validator runs before those
+//! scans lives here too, split out with them.
 
 use super::{ident_end, is_ident_start, push_table_operand, skip_string_literal, skip_ws, word_at};
 
@@ -177,4 +179,37 @@ pub(super) fn ensure_sql_text_within_budget(sql: &str) -> Result<(), crate::Plug
         )));
     }
     Ok(())
+}
+
+/// Replace every byte inside a single-quoted string literal with a
+/// space, keeping the delimiting quotes and the exact byte length,
+/// so offsets in the blanked text still align with the original.
+/// `''` inside a literal is an escaped quote and does not end it;
+/// an unterminated literal blanks to the end of the text (the
+/// quoted-identifier scan rejects it separately, fail-closed).
+pub(super) fn blank_string_literals(sql: &str) -> String {
+    let bytes = sql.as_bytes();
+    let mut out = bytes.to_vec();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\'' {
+            let end = skip_string_literal(bytes, i);
+            // Blank the interior; keep both delimiting quotes when the
+            // literal terminated (end - 1 is the closing quote).
+            let interior_end = if end > i + 1 && bytes[end - 1] == b'\'' {
+                end - 1
+            } else {
+                end
+            };
+            for slot in &mut out[i + 1..interior_end] {
+                *slot = b' ';
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    // Only ASCII bytes were replaced with ASCII spaces, so the
+    // result is still valid UTF-8 wherever the input was.
+    String::from_utf8(out).expect("blanking ASCII bytes preserves UTF-8")
 }

@@ -2466,3 +2466,70 @@ fn single_statement_doors_refuse_a_second_statement_whole() {
         r#"[{"n":4}]"#
     );
 }
+
+/// The batch door must be atomic: a failure part-way through an
+/// `execute` batch (a constraint refusal, or the VM budget aborting
+/// a later statement) must not leave the earlier statements
+/// committed. `execute_batch` alone autocommits each statement, so
+/// a migration batch that failed on its second statement left the
+/// first applied -- and a retry then re-applied it (duplicate rows,
+/// or a CREATE TABLE that now collides), with the refusal reading
+/// as though nothing had run. The VM-budget doc already promises
+/// an aborted write "stores nothing"; the batch twin must too.
+#[test]
+fn failed_execute_batch_rolls_back_earlier_statements() {
+    let db = make_db("test");
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER PRIMARY KEY)")
+        .unwrap();
+    db.exec("INSERT INTO plugin_4_test_items VALUES (1)")
+        .unwrap();
+
+    // Constraint failure on the second statement: the first
+    // statement of the batch must not survive the refusal.
+    let err = db
+        .execute(
+            "INSERT INTO plugin_4_test_items VALUES (2); \
+             INSERT INTO plugin_4_test_items VALUES (1)",
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::Internal(_)),
+        "constraint failure keeps its classification, got: {err:?}"
+    );
+    assert_eq!(
+        db.query("SELECT id FROM plugin_4_test_items ORDER BY id")
+            .unwrap(),
+        r#"[{"id":1}]"#,
+        "the failed batch must not leave its first statement committed"
+    );
+
+    // DDL in a failed batch rolls back too: no half-created table.
+    db.execute(
+        "CREATE TABLE plugin_4_test_extra (id INTEGER); \
+         INSERT INTO plugin_4_test_items VALUES (1)",
+    )
+    .unwrap_err();
+    {
+        let conn = db.conn.lock().unwrap();
+        let created: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'plugin_4_test_extra'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(created, 0, "the failed batch stored no table");
+    }
+
+    // A batch that succeeds still applies whole.
+    db.execute(
+        "INSERT INTO plugin_4_test_items VALUES (2); \
+         INSERT INTO plugin_4_test_items VALUES (3)",
+    )
+    .unwrap();
+    assert_eq!(
+        db.query("SELECT COUNT(*) AS n FROM plugin_4_test_items")
+            .unwrap(),
+        r#"[{"n":3}]"#
+    );
+}
