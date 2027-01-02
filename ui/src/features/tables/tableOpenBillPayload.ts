@@ -5,6 +5,7 @@ export interface OpenBillHoldInput {
   cartData: string;
   currency: string;
   customerName: string;
+  deductionLocationId?: string | null;
   itemCount?: number;
   totalMinor?: number;
 }
@@ -18,5 +19,6 @@ export function buildOpenBillHoldArgs(input: OpenBillHoldInput): HoldCartArgs {
     currency: input.currency,
     bill_type: 'open_bill',
     customer_name: input.customerName,
+    ...(input.deductionLocationId ? { deduction_location_id: input.deductionLocationId } : {}),
   };
 }

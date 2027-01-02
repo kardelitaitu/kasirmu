@@ -78,7 +78,7 @@ import { useTableConflict } from './useTableConflict';
 import { useTableDetailViewModel } from './useTableDetailViewModel';
 import { buildTableBillReceipt } from './tableBillReceipt';
 import { mergePriceConflict, MERGE_PRICE_CONFLICT_IDS, readHeldCartPriceSettings } from './heldCartMergePricing';
-import { combinedIncludedTaxMinor, heldCartCurrency, deductionLocationField } from './tableReceiptAmounts';
+import { combinedIncludedTaxMinor, heldCartCurrency } from './tableReceiptAmounts';
 import { buildTableTransferHoldArgs } from './tableTransferPayload';
 import { normalizeReservationFields } from './normalizeReservationFields';
 import { buildOpenBillHoldArgs } from './tableOpenBillPayload';
@@ -943,16 +943,15 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           // party ends up neither booked nor seated, and the operator has no signal.
           // Round 292 fixed the other two handlers and left this one; it was found by
           // reading every held-cart write in the file rather than trusting that list.
-          await holdCartScoped(sessionToken, {
+          await holdCartScoped(sessionToken, buildOpenBillHoldArgs({
             label: tableBillLabel(table.name, customerName),
-            cart_data: JSON.stringify(seatedPayload),
-            item_count: resFull?.item_count ?? resLines.length,
-            total_minor: resFull?.total_minor ?? 0,
+            cartData: JSON.stringify(seatedPayload),
+            itemCount: resFull?.item_count ?? resLines.length,
+            totalMinor: resFull?.total_minor ?? 0,
             currency: resFull?.currency || storeCurrency,
-            bill_type: 'open_bill',
-            customer_name: customerName,
-            ...deductionLocationField(resFull?.deduction_location_id),
-          });
+            customerName,
+            deductionLocationId: resFull?.deduction_location_id,
+          }));
           // The seated bill exists now, so removing the reservation cannot lose data.
           await deleteHeldCartScoped(sessionToken, reservationBill.id);
         }
