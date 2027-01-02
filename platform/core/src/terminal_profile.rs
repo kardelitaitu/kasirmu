@@ -297,8 +297,22 @@ impl TerminalProfile {
         let tmp_path = path.with_extension("tmp");
         let bak_path = path.with_extension("bak");
 
-        // Ensure parent directory exists.
+        // Ensure the parent chain contains no symlinked or non-directory entry
+        // before creating it; otherwise a planted `terminal_profiles` link can
+        // redirect profile writes outside the application data directory.
         if let Some(parent) = path.parent() {
+            let mut ancestor = Some(parent);
+            while let Some(current) = ancestor {
+                if let Ok(metadata) = fs::symlink_metadata(current) {
+                    if metadata.file_type().is_symlink() || !metadata.file_type().is_dir() {
+                        return Err(PlatformError::Internal(format!(
+                            "refusing terminal profile parent that is not a regular directory: {}",
+                            current.display()
+                        )));
+                    }
+                }
+                ancestor = current.parent();
+            }
             fs::create_dir_all(parent).map_err(|e| {
                 PlatformError::Internal(format!(
                     "failed to create terminal profile dir {}: {e}",

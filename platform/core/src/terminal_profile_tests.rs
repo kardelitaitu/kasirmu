@@ -74,6 +74,50 @@ fn load_returns_none_for_missing_file() {
 
 #[cfg(unix)]
 #[test]
+fn save_refuses_symlinked_profile_directory() {
+    use std::os::unix::fs::symlink;
+
+    let dir = temp_dir();
+    let external = temp_dir();
+    let profiles = dir.path().join("terminal_profiles");
+    symlink(external.path(), &profiles).unwrap();
+    let path = TerminalProfile::profile_path(dir.path(), "linked-parent");
+
+    let result = TerminalProfile::default().save(&path);
+
+    assert!(
+        result.is_err(),
+        "profile save must refuse a symlinked parent directory"
+    );
+    assert!(!external.path().join("linked-parent.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn save_refuses_symlinked_profile_base_directory() {
+    use std::os::unix::fs::symlink;
+
+    let dir = temp_dir();
+    let external = temp_dir();
+    let base = dir.path().join("app-data");
+    symlink(external.path(), &base).unwrap();
+    let path = TerminalProfile::profile_path(&base, "linked-base");
+
+    let result = TerminalProfile::default().save(&path);
+
+    assert!(
+        result.is_err(),
+        "profile save must refuse a symlinked base directory"
+    );
+    assert!(
+        !external
+            .path()
+            .join("terminal_profiles/linked-base.json")
+            .exists()
+    );
+}
+
+#[test]
 fn load_refuses_symlinked_profile_path() {
     use std::os::unix::fs::symlink;
 
