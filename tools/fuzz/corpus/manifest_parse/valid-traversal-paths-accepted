@@ -4,4 +4,3 @@ version = "1.0.0"
 
 [capabilities]
 scripts = ["../evil.lua", "/abs.lua"]
-drivers = ["../evil.so"]

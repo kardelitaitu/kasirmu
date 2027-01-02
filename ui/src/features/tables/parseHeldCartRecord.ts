@@ -7,6 +7,7 @@ export interface HeldCartRecord extends Record<string, unknown> {
 }
 
 /** Parse a held cart record, returning null for malformed or non-object JSON. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function heldCartLines(record: HeldCartRecord): unknown[] {
   return Array.isArray(record['lines']) ? record['lines'] : [];
 }
@@ -23,22 +24,34 @@ export interface SeatedCartRecord {
 }
 
 export interface ReservationSeatMetadata {
-  guestCount?: string | undefined;
-  partySize?: number | undefined;
-  notes?: string | undefined;
-  phone?: string | undefined;
+  guestCount?: string | undefined; // skipcq: JS-T1001 -- exactOptionalPropertyTypes: callers pass explicit undefined
+  partySize?: number | undefined; // skipcq: JS-T1001 -- exactOptionalPropertyTypes: callers pass explicit undefined
+  notes?: string | undefined; // skipcq: JS-T1001 -- exactOptionalPropertyTypes: callers pass explicit undefined
+  phone?: string | undefined; // skipcq: JS-T1001 -- exactOptionalPropertyTypes: callers pass explicit undefined
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function stringField(record: HeldCartRecord, key: string): string | undefined {
+  return typeof record[key] === 'string' ? record[key] : undefined;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function guestCountField(record: HeldCartRecord, partySize: number | undefined): string | undefined {
+  return stringField(record, 'guestCount') ?? (partySize ? String(partySize) : undefined);
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function reservationSeatMetadata(record: HeldCartRecord): ReservationSeatMetadata {
   const partySize = typeof record['partySize'] === 'number' ? record['partySize'] : undefined;
   return {
     partySize,
-    guestCount: typeof record['guestCount'] === 'string' ? record['guestCount'] : partySize ? String(partySize) : undefined,
-    notes: typeof record['notes'] === 'string' ? record['notes'] : undefined,
-    phone: typeof record['phone'] === 'string' ? record['phone'] : undefined,
+    guestCount: guestCountField(record, partySize),
+    notes: stringField(record, 'notes'),
+    phone: stringField(record, 'phone'),
   };
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function walkInCartRecord(tableNumber: string, partySize: number): {
   lines: never[];
   customerName: string;
@@ -49,6 +62,7 @@ export function walkInCartRecord(tableNumber: string, partySize: number): {
   return { lines: [], customerName, tableNumber, partySize };
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function seatedCartRecord(
   lines: unknown[],
   customerName: string,
@@ -72,6 +86,7 @@ export function seatedCartRecord(
   };
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function combinedGuestCount(source?: string, destination?: string): string | undefined {
   const sourcePax = parseInt(source || '', 10);
   if (Number.isNaN(sourcePax) || sourcePax <= 0) return undefined;
@@ -79,6 +94,7 @@ export function combinedGuestCount(source?: string, destination?: string): strin
   return String((Number.isNaN(destinationPax) || destinationPax <= 0 ? 0 : destinationPax) + sourcePax);
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export function parseHeldCartRecord(cartData: string): HeldCartRecord | null {
   try {
     const value: unknown = JSON.parse(cartData);

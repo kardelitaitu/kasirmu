@@ -30,16 +30,25 @@
 # ── Stage 1: Builder ─────────────────────────────────────────────────
 # DOCKER-02: base images pinned to immutable digests (refreshed 2026-08-03).
 # rust:1.88-slim tag — multi-arch index digest.
-FROM rust:1.99-slim@sha256:f6c4a35d21dbb3c89d7a8d056c193e94fc09037f2b58dd858b09c39a47dd02d7 AS builder
+FROM rust:1.100-slim@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS builder
 
 # Install build dependencies needed by some native crates (rusqlite
 # bundles its own libsqlite3, but some transitive deps might need
 # pkg-config / libc-dev). serialport (via kasirmu-hal) needs libudev.pc at
 # compile time through libudev-sys — without libudev-dev the builder
 # dies at libudev-sys's build script (measured 2026-09-16).
+# Prefer the regional mirror, but a mirror caught mid-sync serves index
+# files whose hashes disagree with its Release file and apt-get update
+# fails whole (measured 2027-01-02: bookworm-security Packages.xz size
+# mismatch killed the cloud image build, so the Trivy scan had no image
+# and no SARIF). Fall back to deb.debian.org instead of failing the build.
 RUN sed -i 's|deb.debian.org|kartolo.sby.datautama.net.id|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null \
-    || sed -i 's|deb.debian.org|kartolo.sby.datautama.net.id|g' /etc/apt/sources.list \
-    && apt-get update && \
+    || sed -i 's|deb.debian.org|kartolo.sby.datautama.net.id|g' /etc/apt/sources.list; \
+    apt-get update \
+    || { sed -i 's|kartolo.sby.datautama.net.id|deb.debian.org|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null \
+         || sed -i 's|kartolo.sby.datautama.net.id|deb.debian.org|g' /etc/apt/sources.list; \
+         apt-get update; } \
+    && \
     apt-get install -y --no-install-recommends \
         pkg-config \
         libc-dev \
@@ -92,6 +101,7 @@ COPY modules/giftcards/Cargo.toml modules/giftcards/
 COPY modules/kitchen/Cargo.toml modules/kitchen/
 COPY modules/promotions/Cargo.toml modules/promotions/
 COPY modules/purchasing/Cargo.toml modules/purchasing/
+COPY modules/topology/Cargo.toml modules/topology/
 COPY scripts/updater-compat-check/Cargo.toml scripts/updater-compat-check/
 COPY apps/cloud-server/Cargo.toml apps/cloud-server/
 
@@ -132,7 +142,7 @@ RUN mkdir -p crates/kasirmu-core/src crates/kasirmu-api/src crates/kasirmu-loggi
              modules/staff/src modules/reporting/src modules/terminal/src \
              modules/currency/src modules/loyalty/src modules/topology/src \
              modules/giftcards/src modules/kitchen/src \
-             modules/promotions/src modules/purchasing/src \
+             modules/promotions/src modules/purchasing/src modules/topology/src \
              apps/cloud-server/src apps/desktop-tauri/src apps/mobile-tauri/src \
     && echo "// dummy" > crates/kasirmu-core/src/lib.rs \
     && echo "// dummy" > crates/kasirmu-api/src/lib.rs \
@@ -175,6 +185,7 @@ RUN mkdir -p crates/kasirmu-core/src crates/kasirmu-api/src crates/kasirmu-loggi
     && echo "// dummy" > modules/kitchen/src/lib.rs \
     && echo "// dummy" > modules/promotions/src/lib.rs \
     && echo "// dummy" > modules/purchasing/src/lib.rs \
+    && echo "// dummy" > modules/topology/src/lib.rs \
     && echo "// dummy" > apps/cloud-server/src/main.rs \
     && echo "// dummy" > apps/desktop-tauri/src/main.rs \
     && printf '[package]\nname = "kasirmu-app"\nversion = "0.0.44"\nedition = "2024"\n' > apps/desktop-tauri/Cargo.toml \
@@ -216,9 +227,18 @@ FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0
 # `dpkg -l libudev1` reports 252.39-1~deb12u2, status `ii`, with the base
 # image untouched. The earlier claim here that bookworm-slim "does not ship
 # it" was wrong.
+# Prefer the regional mirror, but a mirror caught mid-sync serves index
+# files whose hashes disagree with its Release file and apt-get update
+# fails whole (measured 2027-01-02: bookworm-security Packages.xz size
+# mismatch killed the cloud image build, so the Trivy scan had no image
+# and no SARIF). Fall back to deb.debian.org instead of failing the build.
 RUN sed -i 's|deb.debian.org|kartolo.sby.datautama.net.id|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null \
-    || sed -i 's|deb.debian.org|kartolo.sby.datautama.net.id|g' /etc/apt/sources.list \
-    && apt-get update && \
+    || sed -i 's|deb.debian.org|kartolo.sby.datautama.net.id|g' /etc/apt/sources.list; \
+    apt-get update \
+    || { sed -i 's|kartolo.sby.datautama.net.id|deb.debian.org|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null \
+         || sed -i 's|kartolo.sby.datautama.net.id|deb.debian.org|g' /etc/apt/sources.list; \
+         apt-get update; } \
+    && \
     apt-get install -y --no-install-recommends \
         ca-certificates \
         libc6 \

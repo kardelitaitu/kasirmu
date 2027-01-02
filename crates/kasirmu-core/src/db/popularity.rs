@@ -1065,7 +1065,7 @@ impl Store<'_> {
                 cat_means.insert(cat, (sr / count, qr / count, er / count));
             }
         }
-        cat_means.insert(String::new(), (mean_sales, mean_search, mean_edits));
+        cat_means.insert(String::default(), (mean_sales, mean_search, mean_edits));
 
         // Persist the per-category cache as JSON, and keep the global
         // MEAN_* keys (single-SKU fallback before the first full pass).

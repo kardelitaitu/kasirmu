@@ -17,16 +17,16 @@ import type * as FluentReact from '@fluent/react';
 import type { TopologyRevisionGraph, TopologyRevisionSummary } from '@/api/topology';
 import type { TopologyData } from '@/api/topology';
 
-const api = vi.hoisted(() => ({
+const apiMocks = vi.hoisted(() => ({
   listTopologyRevisions: vi.fn(),
   loadTopologyRevision: vi.fn(),
   pinTopologyRevision: vi.fn(),
 }));
 
 vi.mock('@/api/topology', () => ({
-  listTopologyRevisions: api.listTopologyRevisions,
-  loadTopologyRevision: api.loadTopologyRevision,
-  pinTopologyRevision: api.pinTopologyRevision,
+  listTopologyRevisions: apiMocks.listTopologyRevisions,
+  loadTopologyRevision: apiMocks.loadTopologyRevision,
+  pinTopologyRevision: apiMocks.pinTopologyRevision,
 }));
 
 const l10nBox = vi.hoisted(() => ({
@@ -40,6 +40,8 @@ const EN: Record<string, string> = {
   'topology-rev-browser-loading-one': 'Loading revision…',
   'topology-rev-browser-empty': 'Nothing has been applied to this branch yet.',
   'topology-rev-browser-no-note': 'No note',
+  'topology-rev-browser-counts': '{ $nodes } nodes · { $wires } wires',
+  'topology-rev-browser-identical': 'Same configuration as now',
   'topology-rev-browser-pruned': 'Snapshot pruned — record kept',
   'topology-rev-browser-pin': 'Pin this revision',
   'topology-rev-browser-unpin': 'Unpin this revision',
@@ -55,8 +57,6 @@ const EN: Record<string, string> = {
   'topology-rev-browser-old-contract': "Recorded under contract version { $version }; today's is { $current }.",
   'topology-rev-browser-diff-summary': '{ $count } changes since this deploy',
   'topology-rev-browser-geometry': '{ $moved } moved, { $rerouted } rerouted',
-  'topology-rev-browser-counts': '{ $nodes } nodes · { $wires } wires',
-  'topology-rev-browser-identical': 'Same configuration as now',
 };
 
 vi.mock('@fluent/react', async () => {
@@ -123,11 +123,11 @@ const renderBrowser = (props: Partial<React.ComponentProps<typeof TopologyRevisi
   );
 
 beforeEach(() => {
-  api.listTopologyRevisions.mockReset();
-  api.loadTopologyRevision.mockReset();
-  api.pinTopologyRevision.mockReset();
+  apiMocks.listTopologyRevisions.mockReset();
+  apiMocks.loadTopologyRevision.mockReset();
+  apiMocks.pinTopologyRevision.mockReset();
   l10nBox.bundles = [{ locales: ['en'] }];
-  api.listTopologyRevisions.mockResolvedValue([summary()]);
+  apiMocks.listTopologyRevisions.mockResolvedValue([summary()]);
 });
 
 const rows = () => document.querySelectorAll('.topology-rev-browser-row');
@@ -136,11 +136,13 @@ describe('TopologyRevisionBrowser — the list read', () => {
   it('asks for an explicit page size and the branch it was given', async () => {
     renderBrowser({ branchId: 'branch-9' });
     await waitFor(() => expect(rows()).toHaveLength(1));
-    expect(api.listTopologyRevisions).toHaveBeenCalledWith(TOKEN, 'branch-9', 50);
+    // The row counts render as copy, not the raw topology-rev-browser-counts key.
+    expect(screen.getByText('2 nodes · 1 wires')).toBeInTheDocument();
+    expect(apiMocks.listTopologyRevisions).toHaveBeenCalledWith(TOKEN, 'branch-9', 50);
   });
 
   it('reports a refused read instead of leaving the spinner up', async () => {
-    api.listTopologyRevisions.mockRejectedValueOnce(new Error('db locked'));
+    apiMocks.listTopologyRevisions.mockRejectedValueOnce(new Error('db locked'));
     renderBrowser();
     const alert = await waitFor(() => {
       const found = document.querySelector('.topology-rev-browser-error');
@@ -153,20 +155,20 @@ describe('TopologyRevisionBrowser — the list read', () => {
   });
 
   it('says nothing has been applied when the branch has no history', async () => {
-    api.listTopologyRevisions.mockResolvedValue([]);
+    apiMocks.listTopologyRevisions.mockResolvedValue([]);
     renderBrowser();
     await waitFor(() => expect(screen.getByText('Nothing has been applied to this branch yet.')).toBeInTheDocument());
     expect(rows()).toHaveLength(0);
   });
 
   it('shows No note for a deploy without a change note', async () => {
-    api.listTopologyRevisions.mockResolvedValue([summary({ changeNote: '' })]);
+    apiMocks.listTopologyRevisions.mockResolvedValue([summary({ changeNote: '' })]);
     renderBrowser();
     await waitFor(() => expect(screen.getByText('No note')).toBeInTheDocument());
   });
 
   it('prints an unparsable timestamp verbatim', async () => {
-    api.listTopologyRevisions.mockResolvedValue([summary({ publishedAt: 'not-a-date' })]);
+    apiMocks.listTopologyRevisions.mockResolvedValue([summary({ publishedAt: 'not-a-date' })]);
     renderBrowser();
     await waitFor(() => expect(document.querySelector('.topology-rev-browser-meta')?.textContent).toContain('not-a-date'));
   });
@@ -180,7 +182,7 @@ describe('TopologyRevisionBrowser — the list read', () => {
 
 describe('TopologyRevisionBrowser — pinning', () => {
   it('flips the row state from the answer, not from the request', async () => {
-    api.pinTopologyRevision.mockResolvedValue({ status: 'updated', pinned: true, restorable: true });
+    apiMocks.pinTopologyRevision.mockResolvedValue({ status: 'updated', pinned: true, restorable: true });
     renderBrowser();
     await waitFor(() => expect(rows()).toHaveLength(1));
     fireEvent.click(document.querySelector('.topology-rev-browser-pin') as HTMLElement);
@@ -189,12 +191,12 @@ describe('TopologyRevisionBrowser — pinning', () => {
       expect(pin).toHaveAttribute('aria-pressed', 'true');
       expect(pin).toHaveTextContent('★');
     });
-    expect(api.pinTopologyRevision).toHaveBeenCalledWith(TOKEN, 7, true, undefined);
+    expect(apiMocks.pinTopologyRevision).toHaveBeenCalledWith(TOKEN, 7, true, undefined);
   });
 
   it('keeps the pin disabled while the round trip runs', async () => {
     let release: ((v: unknown) => void) | null = null;
-    api.pinTopologyRevision.mockImplementation(() => new Promise((resolve) => { release = resolve; }));
+    apiMocks.pinTopologyRevision.mockImplementation(() => new Promise((resolve) => { release = resolve; }));
     renderBrowser();
     await waitFor(() => expect(rows()).toHaveLength(1));
     const pin = document.querySelector('.topology-rev-browser-pin') as HTMLElement;
@@ -205,17 +207,17 @@ describe('TopologyRevisionBrowser — pinning', () => {
   });
 
   it('re-reads the history when the row vanished under the operator', async () => {
-    api.pinTopologyRevision.mockResolvedValue({ status: 'not-found', pinned: false, restorable: true });
+    apiMocks.pinTopologyRevision.mockResolvedValue({ status: 'not-found', pinned: false, restorable: true });
     renderBrowser();
     await waitFor(() => expect(rows()).toHaveLength(1));
-    expect(api.listTopologyRevisions).toHaveBeenCalledTimes(1);
+    expect(apiMocks.listTopologyRevisions).toHaveBeenCalledTimes(1);
     fireEvent.click(document.querySelector('.topology-rev-browser-pin') as HTMLElement);
-    await waitFor(() => expect(api.listTopologyRevisions).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(apiMocks.listTopologyRevisions).toHaveBeenCalledTimes(2));
   });
 
   it('updates the open detail row as well, so an unpin is visible beside the graph', async () => {
-    api.loadTopologyRevision.mockResolvedValue(graph());
-    api.pinTopologyRevision.mockResolvedValue({ status: 'updated', pinned: true, restorable: true });
+    apiMocks.loadTopologyRevision.mockResolvedValue(graph());
+    apiMocks.pinTopologyRevision.mockResolvedValue({ status: 'updated', pinned: true, restorable: true });
     renderBrowser();
     await waitFor(() => expect(rows()).toHaveLength(1));
     fireEvent.click(document.querySelector('.topology-rev-browser-row-main') as HTMLElement);
@@ -228,9 +230,9 @@ describe('TopologyRevisionBrowser — pinning', () => {
 
 describe('TopologyRevisionBrowser — the detail', () => {
   it('ignores an older answer that lands after a newer one', async () => {
-    api.listTopologyRevisions.mockResolvedValue([summary({ revision: 7 }), summary({ revision: 9, changeNote: 'newer deploy' })]);
+    apiMocks.listTopologyRevisions.mockResolvedValue([summary({ revision: 7 }), summary({ revision: 9, changeNote: 'newer deploy' })]);
     let releaseOld: ((v: unknown) => void) | null = null;
-    api.loadTopologyRevision
+    apiMocks.loadTopologyRevision
       .mockImplementationOnce(() => new Promise((resolve) => { releaseOld = resolve; }))
       .mockResolvedValueOnce(graph({ revision: 9, diagram: { nodes: [{ id: 'z', type: 'store', name: 'Zulu', x: 0, y: 0 }], wires: [] } }));
     renderBrowser({ currentGraph: { nodes: [{ id: 'z', type: 'store', name: 'Zulu', x: 0, y: 0 }], wires: [] } as unknown as TopologyData });
@@ -251,9 +253,9 @@ describe('TopologyRevisionBrowser — the detail', () => {
   });
 
   it('drops a stale FAILURE too, rather than painting an error over a good read', async () => {
-    api.listTopologyRevisions.mockResolvedValue([summary({ revision: 7 }), summary({ revision: 9 })]);
+    apiMocks.listTopologyRevisions.mockResolvedValue([summary({ revision: 7 }), summary({ revision: 9 })]);
     let rejectOld: ((e: unknown) => void) | null = null;
-    api.loadTopologyRevision
+    apiMocks.loadTopologyRevision
       .mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectOld = reject; }))
       .mockResolvedValueOnce(graph({ revision: 9 }));
     renderBrowser();
@@ -270,7 +272,7 @@ describe('TopologyRevisionBrowser — the detail', () => {
   });
 
   it('says a revision is gone rather than showing an empty graph', async () => {
-    api.loadTopologyRevision.mockResolvedValue(graph({ status: 'not-found' }));
+    apiMocks.loadTopologyRevision.mockResolvedValue(graph({ status: 'not-found' }));
     renderBrowser();
     await waitFor(() => expect(rows()).toHaveLength(1));
     fireEvent.click(document.querySelector('.topology-rev-browser-row-main') as HTMLElement);
@@ -280,7 +282,7 @@ describe('TopologyRevisionBrowser — the detail', () => {
   it('keeps a pruned record readable and offers no preview for it', async () => {
     const deflated = graph({ status: 'deflated' });
     delete deflated.diagram;
-    api.loadTopologyRevision.mockResolvedValue(deflated);
+    apiMocks.loadTopologyRevision.mockResolvedValue(deflated);
     renderBrowser();
     await waitFor(() => expect(rows()).toHaveLength(1));
     fireEvent.click(document.querySelector('.topology-rev-browser-row-main') as HTMLElement);
@@ -289,7 +291,7 @@ describe('TopologyRevisionBrowser — the detail', () => {
   });
 
   it('warns about a revision authored under an older contract', async () => {
-    api.loadTopologyRevision.mockResolvedValue(graph({ contractSchemaVersion: 1 }));
+    apiMocks.loadTopologyRevision.mockResolvedValue(graph({ contractSchemaVersion: 1 }));
     renderBrowser();
     await waitFor(() => expect(rows()).toHaveLength(1));
     fireEvent.click(document.querySelector('.topology-rev-browser-row-main') as HTMLElement);
@@ -303,7 +305,7 @@ describe('TopologyRevisionBrowser — the detail', () => {
   });
 
   it('lists the fields that changed on a node', async () => {
-    api.loadTopologyRevision.mockResolvedValue(graph({
+    apiMocks.loadTopologyRevision.mockResolvedValue(graph({
       diagram: { nodes: [{ id: 'a', type: 'store', name: 'Renamed', x: 0, y: 0 }], wires: [] },
     }));
     renderBrowser();
@@ -321,7 +323,7 @@ describe('TopologyRevisionBrowser — the detail', () => {
     const onPreview = vi.fn();
     const noDiagram = graph();
     delete noDiagram.diagram;
-    api.loadTopologyRevision.mockResolvedValue(noDiagram);
+    apiMocks.loadTopologyRevision.mockResolvedValue(noDiagram);
     renderBrowser({ onPreview });
     await waitFor(() => expect(rows()).toHaveLength(1));
     fireEvent.click(document.querySelector('.topology-rev-browser-row-main') as HTMLElement);
@@ -333,7 +335,7 @@ describe('TopologyRevisionBrowser — the detail', () => {
 
 describe('TopologyRevisionBrowser — restore to draft (ADR #46 §5)', () => {
   it('offers nothing when the host wires no restore seam', async () => {
-    api.loadTopologyRevision.mockResolvedValue(graph());
+    apiMocks.loadTopologyRevision.mockResolvedValue(graph());
     renderBrowser();
     await waitFor(() => expect(rows()).toHaveLength(1));
     fireEvent.click(document.querySelector('.topology-rev-browser-row-main') as HTMLElement);
@@ -343,7 +345,7 @@ describe('TopologyRevisionBrowser — restore to draft (ADR #46 §5)', () => {
 
   it('names the revision it hands to the host and disables itself while arming', async () => {
     const onRestore = vi.fn();
-    api.loadTopologyRevision.mockResolvedValue(graph());
+    apiMocks.loadTopologyRevision.mockResolvedValue(graph());
     const view = renderBrowser({ onRestore });
     await waitFor(() => expect(rows()).toHaveLength(1));
     fireEvent.click(document.querySelector('.topology-rev-browser-row-main') as HTMLElement);
@@ -372,7 +374,7 @@ describe('TopologyRevisionBrowser — restore to draft (ADR #46 §5)', () => {
   });
 
   it('stays enabled while a DIFFERENT revision is being restored', async () => {
-    api.loadTopologyRevision.mockResolvedValue(graph());
+    apiMocks.loadTopologyRevision.mockResolvedValue(graph());
     renderBrowser({ onRestore: vi.fn(), restoringRevision: 8 });
     await waitFor(() => expect(rows()).toHaveLength(1));
     fireEvent.click(document.querySelector('.topology-rev-browser-row-main') as HTMLElement);
@@ -384,7 +386,7 @@ describe('TopologyRevisionBrowser — restore to draft (ADR #46 §5)', () => {
 describe('TopologyRevisionBrowser — the overlay shell', () => {
   it('swallows a press that lands on the panel so the canvas behind keeps its selection', async () => {
     const parentSpy = vi.fn();
-    api.listTopologyRevisions.mockResolvedValue([summary()]);
+    apiMocks.listTopologyRevisions.mockResolvedValue([summary()]);
     render(
       <div onMouseDown={parentSpy} role="presentation">
         <TopologyRevisionBrowser
@@ -410,7 +412,7 @@ describe('TopologyRevisionBrowser — the overlay shell', () => {
 
 describe('TopologyRevisionBrowser — failures and per-row state', () => {
   it('reports a refused revision read in the detail pane', async () => {
-    api.loadTopologyRevision.mockRejectedValue(new Error('store db busy'));
+    apiMocks.loadTopologyRevision.mockRejectedValue(new Error('store db busy'));
     renderBrowser();
     await waitFor(() => expect(rows()).toHaveLength(1));
     fireEvent.click(document.querySelector('.topology-rev-browser-row-main') as HTMLElement);
@@ -425,7 +427,7 @@ describe('TopologyRevisionBrowser — failures and per-row state', () => {
   });
 
   it('marks a pruned row in the LIST so the loss is visible before selecting it', async () => {
-    api.listTopologyRevisions.mockResolvedValue([
+    apiMocks.listTopologyRevisions.mockResolvedValue([
       summary({ revision: 4, restorable: false, changeNote: 'old deploy' }),
     ]);
     renderBrowser();
@@ -434,11 +436,11 @@ describe('TopologyRevisionBrowser — failures and per-row state', () => {
   });
 
   it('pins one row without disturbing its neighbour', async () => {
-    api.listTopologyRevisions.mockResolvedValue([
+    apiMocks.listTopologyRevisions.mockResolvedValue([
       summary({ revision: 9, changeNote: 'newer deploy' }),
       summary({ revision: 7, changeNote: 'older deploy' }),
     ]);
-    api.pinTopologyRevision.mockResolvedValue({ status: 'updated', pinned: true, restorable: true });
+    apiMocks.pinTopologyRevision.mockResolvedValue({ status: 'updated', pinned: true, restorable: true });
     renderBrowser();
     await waitFor(() => expect(rows()).toHaveLength(2));
     const pins = document.querySelectorAll('.topology-rev-browser-pin');
@@ -448,12 +450,12 @@ describe('TopologyRevisionBrowser — failures and per-row state', () => {
       expect(after[1]).toHaveAttribute('aria-pressed', 'true');
       expect(after[0]).toHaveAttribute('aria-pressed', 'false');
     });
-    expect(api.pinTopologyRevision).toHaveBeenCalledWith(TOKEN, 7, true, undefined);
+    expect(apiMocks.pinTopologyRevision).toHaveBeenCalledWith(TOKEN, 7, true, undefined);
   });
 
   it('counts a rerouted wire without calling it a business change', async () => {
     const wire = { id: 'w-1', from_node_id: 'a', to_node_id: 'b', direction: 'one-way' };
-    api.loadTopologyRevision.mockResolvedValue(graph({
+    apiMocks.loadTopologyRevision.mockResolvedValue(graph({
       diagram: {
         nodes: [
           { id: 'a', type: 'store', name: 'Alpha', x: 0, y: 0 },

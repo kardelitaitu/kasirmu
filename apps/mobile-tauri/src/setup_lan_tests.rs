@@ -210,7 +210,7 @@ async fn unreadable_lan_psk_refuses_dial_and_logs_once() {
         kasirmu_core::Settings::set(&conn, "lan_client.server_addr", "127.0.0.1:9180")
             .expect("store a dialable address");
         let foreign_ciphertext = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-        kasirmu_core::Settings::set(&conn, "lan_server.psk", &foreign_ciphertext)
+        kasirmu_core::Settings::set(&conn, "lan_server.psk", foreign_ciphertext)
             .expect("store an unreadable PSK");
     }
     let terminal_id = std::sync::Arc::new(tokio::sync::Mutex::new(Some("tablet-1".to_string())));
@@ -346,12 +346,8 @@ async fn reading_lan_config_never_holds_the_db_lock_while_waiting_for_terminal_i
         &mut malformed_logged,
         &mut identity_logged,
     ));
-    struct NoopWaker;
-    impl std::task::Wake for NoopWaker {
-        fn wake(self: std::sync::Arc<Self>) {}
-    }
-    let waker = std::task::Waker::from(std::sync::Arc::new(NoopWaker));
-    let mut cx = std::task::Context::from_waker(&waker);
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(waker);
     assert!(
         matches!(read.as_mut().poll(&mut cx), Poll::Pending),
         "the read must wait for the held terminal id"

@@ -369,17 +369,17 @@ impl Module for CountingDependency {
     }
 }
 
-/// Replay: starting an already-started kernel is idempotent. The
-/// kernel start-retry contract (a retry after a partial start must
-/// preserve the modules that already started) means a full replay
-/// skips every Started module instead of re-running its `on_start` --
-/// the safety property this pin exists for, since a promoted
+/// Replay: starting an already-started kernel is refused. The
+/// kernel start-retry contract resumes only after a partial start
+/// (preserving the modules that already started); a replay after a
+/// full start refuses instead of re-running any `on_start` -- the
+/// safety property this pin exists for, since a promoted
 /// purchasing `on_start` that re-registered receipt handlers could
-/// receive a purchase order twice. The replay must succeed without
-/// re-running hooks, leave the module Started, and a later clean
-/// stop must still work.
+/// receive a purchase order twice. The refusal must re-run no
+/// hooks, leave the module Started, and a later clean stop must
+/// still work.
 #[test]
-fn start_replay_is_idempotent_and_never_reruns_hooks() {
+fn start_replay_refuses_double_start_and_never_reruns_hooks() {
     use platform_kernel::ModuleStatus;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -400,12 +400,28 @@ fn start_replay_is_idempotent_and_never_reruns_hooks() {
     kernel.start_all().expect("first start_all");
     assert_eq!(starts.load(Ordering::SeqCst), 1);
 
-    kernel
+    let err = kernel
         .start_all()
-        .expect("replayed start_all is idempotent");
-    kernel
+        .expect_err("replayed start_all after a full start is refused");
+    assert!(
+        matches!(
+            err,
+            platform_kernel::KernelError::Internal(ref msg)
+                if msg == "kernel is already started; stop_all before starting again"
+        ),
+        "unexpected replay refusal: {err:?}"
+    );
+    let err = kernel
         .start_all()
-        .expect("second replayed start_all is idempotent");
+        .expect_err("second replayed start_all is refused the same way");
+    assert!(
+        matches!(
+            err,
+            platform_kernel::KernelError::Internal(ref msg)
+                if msg == "kernel is already started; stop_all before starting again"
+        ),
+        "unexpected replay refusal: {err:?}"
+    );
     assert_eq!(
         starts.load(Ordering::SeqCst),
         1,
@@ -684,11 +700,15 @@ fn error_display_puts_each_field_in_its_own_slot() {
 
 /// `Default` is part of the public construction surface (the derive on
 /// the unit struct); removing it compiled clean because every in-crate
-/// caller uses `new()`. Pin that a default-constructed module is the
-/// same module: same id, same dependency edge, hooks Ok.
+/// caller uses `new()`. Pin the derive with a bound assertion and
+/// construct via the unit struct itself
+/// (clippy::default_constructed_unit_structs): same id, same dependency
+/// edge, hooks Ok.
 #[test]
 fn default_construction_matches_new() {
-    let mut module = PurchasingModule::default();
+    fn assert_default<T: Default>() {}
+    assert_default::<PurchasingModule>();
+    let mut module = PurchasingModule;
     assert_eq!(module.id(), PurchasingModule::new().id());
     assert_eq!(module.dependencies(), &["inventory"]);
     assert!(module.on_load().is_ok());
@@ -717,7 +737,7 @@ fn manifest_declared_surface_is_exactly_the_stub_declaration() {
             "id": "purchasing",
             "name": "Purchasing",
             "version": "0.1.0",
-            "description": "Supplier records, purchase orders, goods receipt, and landed-cost updates. Stub: lifecycle only, domain logic not yet migrated.",
+            "description": "Supplier records, purchase orders, goods receipt, and landed-cost updates. Command DTOs and bodies below the bridge doors; supplier/PO tables stay in kasirmu-core.",
             "author": "kasir.mu contributors",
             "dependencies": ["inventory"],
             "permissions": [
@@ -746,9 +766,10 @@ fn manifest_declared_surface_is_exactly_the_stub_declaration() {
 /// claim no `database_namespace` table prefix: a foreign prefix such as
 /// `sales_` passes kernel format validation while silently claiming
 /// another module's namespace, and claiming any prefix at all must be a
-/// deliberate promotion step. The description's stub claim is pinned for
-/// the same reason: the migration that moves supplier/PO logic here
-/// must update it deliberately.
+/// deliberate promotion step. The description's placement claim is
+/// pinned for the same reason: command DTOs and bodies sit below the
+/// bridge doors while supplier/PO tables stay in kasirmu-core, and a
+/// migration that moves those tables here must update it deliberately.
 #[test]
 fn manifest_passes_kernel_validation_with_exact_typed_fields() {
     use platform_kernel::ModuleManifest;
@@ -765,8 +786,8 @@ fn manifest_passes_kernel_validation_with_exact_typed_fields() {
     assert_eq!(
         manifest.description,
         "Supplier records, purchase orders, goods receipt, and \
-         landed-cost updates. Stub: lifecycle only, domain logic not \
-         yet migrated."
+         landed-cost updates. Command DTOs and bodies below the bridge \
+         doors; supplier/PO tables stay in kasirmu-core."
     );
     assert_eq!(manifest.author, "kasir.mu contributors");
     assert_eq!(
@@ -802,7 +823,12 @@ fn manifest_passes_kernel_validation_with_exact_typed_fields() {
 #[test]
 fn purchasing_module_claims_no_namespace_grants() {
     assert!(PurchasingModule::new().namespace_grants().is_empty());
-    assert!(PurchasingModule::default().namespace_grants().is_empty());
+    // Unit-struct construction (clippy::default_constructed_unit_structs);
+    // the Default derive stays pinned by the bound assertion, since
+    // removing it would otherwise compile clean.
+    fn assert_default<T: Default>() {}
+    assert_default::<PurchasingModule>();
+    assert!(PurchasingModule.namespace_grants().is_empty());
 }
 
 /// Diagnostic contract: the variant/display pins above cannot see the

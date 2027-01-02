@@ -60,7 +60,7 @@ fn invalid_arms_carry_the_exact_messages() {
         scope_mode: "global".into(),
         scope_type: Some("organization".into()),
         scope_id: Some("loc-1".into()),
-        ..Default::default()
+        ..AssignmentArgs::default()
     };
     let err = assignment_spec(&org_with_id).expect_err("org scope with an id refuses");
     assert!(
@@ -71,7 +71,7 @@ fn invalid_arms_carry_the_exact_messages() {
     let location_without_id = AssignmentArgs {
         scope_mode: "scoped".into(),
         scope_type: Some("location".into()),
-        ..Default::default()
+        ..AssignmentArgs::default()
     };
     let err = assignment_spec(&location_without_id).expect_err("location scope needs an id");
     assert!(
@@ -235,8 +235,8 @@ fn dto_mappers_and_pure_helpers() {
         display_name: "Alice".into(),
         role_id: "role-lite".into(),
         is_active: true,
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     };
     let member = to_staff_dto(&user, &[], None, None);
     assert_eq!(member.role_name, "");
@@ -320,7 +320,7 @@ fn assignment_spec_trims_scope_id_and_refuses_blank_or_unknown_scope() {
         scope_mode: "global".into(),
         scope_type: Some("organization".into()),
         scope_id: Some("  ".into()),
-        ..Default::default()
+        ..AssignmentArgs::default()
     };
     assert_eq!(assignment_spec(&org_blank).unwrap().scope_id, None);
 
@@ -328,7 +328,7 @@ fn assignment_spec_trims_scope_id_and_refuses_blank_or_unknown_scope() {
         scope_mode: "scoped".into(),
         scope_type: Some("planet".into()),
         scope_id: Some("loc-1".into()),
-        ..Default::default()
+        ..AssignmentArgs::default()
     };
     let err = assignment_spec(&unknown).expect_err("unknown scope_type refuses");
     assert!(
@@ -349,7 +349,7 @@ fn dto_mappers_resolve_role_mask_identity_and_assignment_dimensions() {
         role_id: "role-lite".into(),
         is_active: true,
         created_at: "2026-07-31T00:00:00.000Z".into(),
-        updated_at: String::new(),
+        updated_at: String::default(),
     };
     let roles = vec![
         Role::new("role-other", "Other"),
@@ -365,7 +365,7 @@ fn dto_mappers_resolve_role_mask_identity_and_assignment_dimensions() {
         emergency_contact_name: Some("Kin".into()),
         emergency_contact_phone: Some("+6281200000001".into()),
         avatar: Some("avatar.png".into()),
-        ..Default::default()
+        ..UserProfile::default()
     };
     let assignment = Assignment {
         user_id: "user-1".into(),
@@ -730,8 +730,8 @@ fn staff_dto_carries_identity_status_and_unreadable_shape_verbatim() {
         display_name: "Nina Nine".into(),
         role_id: "role-lite".into(),
         is_active: false,
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     };
     let assignment = Assignment {
         user_id: "user-9".into(),
@@ -772,7 +772,7 @@ fn assignment_spec_carries_mode_and_both_dimensions() {
         branch_ids: vec!["b1".into()],
         workspaces_all: false,
         workspace_keys: vec!["retail-pos".into(), "kitchen".into()],
-        scope_type: Some(String::new()),
+        scope_type: Some(String::default()),
         scope_id: None,
     };
     let spec = assignment_spec(&args).expect("empty scope_type is the org default");
@@ -1053,7 +1053,7 @@ fn assignment_spec_absent_scope_type_is_org_and_bad_mode_refuses() {
         scope_mode: "scoped".into(),
         scope_type: None,
         scope_id: None,
-        ..Default::default()
+        ..AssignmentArgs::default()
     };
     let spec = assignment_spec(&absent).expect("absent scope_type is the org default");
     assert_eq!(spec.scope_type, ScopeType::Organization);
@@ -1259,8 +1259,8 @@ fn staff_dto_incomplete_profile_is_not_complete() {
         display_name: "Alice".into(),
         role_id: "role-lite".into(),
         is_active: true,
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     };
     let empty_profile = UserProfile::default();
     let member = to_staff_dto(&user, &[], Some(&empty_profile), None);
@@ -2790,8 +2790,8 @@ fn staff_dto_renders_the_effective_assignment_role_not_the_users_spelling() {
         display_name: "Alice".into(),
         role_id: role_id.into(),
         is_active: true,
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     };
 
     // Assignment promotes past the users spelling: DTO says Owner.

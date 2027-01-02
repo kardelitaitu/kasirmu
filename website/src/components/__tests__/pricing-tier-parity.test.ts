@@ -3,7 +3,7 @@
  *
  * Two files describe the same subscription-tier table:
  *
- *  - `crates/kasirmu-core/src/subscription/tier.rs` — the accessors the app
+ *  - `foundation/src/subscription_tier.rs` — the accessors the app
  *    enforces (`max_warehouses()`, `allows_workspace_type()`, …);
  *  - `src/content/pricing/{en,id}.ts` `featureRows` — the matrix the site
  *    publishes, and the one a customer reads before paying.
@@ -27,10 +27,11 @@
  * Dynamic QRIS is in scope: it publishes ✓ on every tier and
  * `supports_qris()` now returns `true` on every tier, so the row is pinned
  * to that accessor like the other bool rows — Stripe included, since
- * `supports_stripe()` lives in tier.rs too. Rows no tier.rs accessor
- * answers for are hand-pinned in HAND_ROWS with their opening tier and
- * the reason they cannot be accessor-pinned yet, and an exhaustiveness
- * test fails if any published row is in neither set.
+ * `supports_stripe()` lives in subscription_tier.rs too. Rows no
+ * subscription_tier.rs accessor answers for are hand-pinned in HAND_ROWS
+ * with their opening tier and the reason they cannot be accessor-pinned
+ * yet, and an exhaustiveness test fails if any published row is in
+ * neither set.
  */
 
 import { readFileSync } from 'node:fs';
@@ -43,7 +44,7 @@ import type { FeatureRow, TierKey } from '../../content/pricing/types';
 // Resolved from this file, not `process.cwd()`: the suite runs from `website/`
 // under `npm run check`, but a developer may run vitest from the repo root.
 const REPO_ROOT = join(import.meta.dirname, '..', '..', '..', '..');
-const TIER_RS = join(REPO_ROOT, 'crates', 'kasirmu-core', 'src', 'subscription', 'tier.rs');
+const TIER_RS = join(REPO_ROOT, 'foundation', 'src', 'subscription_tier.rs');
 const WORKSPACE_TYPE_RS = join(REPO_ROOT, 'foundation', 'src', 'workspace_type.rs');
 
 const tierRs = readFileSync(TIER_RS, 'utf-8');
@@ -74,7 +75,7 @@ const COLUMNS: ReadonlyArray<{ rust: RustVariant; tier: TierKey }> = [
 
 const GATE_SIGNATURE = 'pub fn allows_workspace_type(&self, type_key: &str) -> bool';
 
-// ─── tier.rs parsing ────────────────────────────────────────────────────
+// ─── subscription_tier.rs parsing ───────────────────────────────────────
 
 /**
  * One accessor's body: from just after its signature to the method's closing
@@ -88,7 +89,7 @@ const GATE_SIGNATURE = 'pub fn allows_workspace_type(&self, type_key: &str) -> b
 function accessorBody(source: string, signature: string): string {
   const lines = source.split('\n');
   const start = lines.findIndex((line) => line.includes(signature));
-  if (start === -1) throw new Error(`tier.rs has no accessor ${signature}`);
+  if (start === -1) throw new Error(`subscription_tier.rs has no accessor ${signature}`);
   const body: string[] = [];
   for (let i = start + 1; i < lines.length; i += 1) {
     if (lines[i] === '    }') break; // the method's own closing brace
@@ -121,7 +122,7 @@ function finishArm(lines: string[]): string {
  * The body of the `match self { … }` arm that answers for `variant`, or
  * `undefined` when no arm names it.
  *
- * Handles both arm shapes tier.rs uses — a single-line arm
+ * Handles both arm shapes subscription_tier.rs uses — a single-line arm
  * (`Self::Pro => Some(2),`) and a block-bodied one
  * (`Self::Free | Self::OneTime => { matches!(…) }`), which is how
  * `allows_workspace_type` is written — so that accessor needs no second parser.
@@ -162,9 +163,10 @@ const ARM_CACHE = new Map<string, Map<RustVariant, string>>();
 /**
  * Every arm of an accessor, keyed by variant.
  *
- * THREE shapes exist in tier.rs and all are handled, so a new accessor in any
- * style needs no change here: a `match self { … }` block, a bare
- * `matches!(self, …)` with no `match` at all (`supports_loyalty`,
+ * THREE shapes exist in subscription_tier.rs and all are handled, so a
+ * new accessor in any style needs no change here: a `match self { … }`
+ * block, a bare `matches!(self, …)` with no `match` at all
+ * (`supports_loyalty`,
  * `supports_analytics`, `supports_daily_dashboard`), and a bare `true`/`false`
  * (`supports_qris`, granted on every tier). The bare forms answer for every
  * variant, so they are recorded under ALL variants — including OneTime,
@@ -399,17 +401,18 @@ const BOOL_ROWS: Array<{ label: Record<Locale, string>; signature: string }> = [
 ];
 
 /**
- * Rows with no tier.rs accessor, hand-pinned to their opening tier.
+ * Rows with no subscription_tier.rs accessor, hand-pinned to their opening tier.
  * `why` records what would let the row leave this list: an accessor
  * landing (then it moves to BOOL_ROWS), or — full audit — the bridge
- * predicate moving into tier.rs. Values are asserted below, not just
- * classified: the earlier pin only asserted accessor names were absent,
- * so flipping a published ✓/✗ in either locale stayed green.
+ * predicate moving into subscription_tier.rs. Values are asserted
+ * below, not just classified: the earlier pin only asserted accessor
+ * names were absent, so flipping a published ✓/✗ in either locale
+ * stayed green.
  */
 const HAND_ROWS: Array<{ label: Record<Locale, string>; opensAt: TierKey; why: string }> = [
   { label: { en: 'Midtrans Gateway (WIP) (e-wallet, debit/credit cards)*', id: 'Gateway Midtrans (WIP) (e-wallet, kartu debit/kredit)*' }, opensAt: 'plus', why: 'WIP gateway, intended gate unenforced' },
   { label: { en: 'Memo', id: 'Memo' }, opensAt: 'pro', why: 'permission-gated only, no tier accessor' },
-  { label: { en: 'Full audit logging', id: 'Log audit lengkap' }, opensAt: 'premium', why: 'enforced by the bridge audit predicate, not tier.rs' },
+  { label: { en: 'Full audit logging', id: 'Log audit lengkap' }, opensAt: 'premium', why: 'enforced by the bridge audit predicate, not subscription_tier.rs' },
   { label: { en: 'Whitelabel branding', id: 'Branding whitelabel' }, opensAt: 'enterprise', why: 'packaging intent, no tier accessor' },
   { label: { en: 'Scheduled report emails', id: 'Email laporan terjadwal' }, opensAt: 'premium', why: 'scheduler has no tier gate' },
 ];
@@ -542,7 +545,7 @@ describe('published pricing matrix matches the Rust tier accessors', () => {
     }
   });
 
-  it('pins the packaging-intent rows tier.rs does not enforce yet', () => {
+  it('pins the packaging-intent rows subscription_tier.rs does not enforce yet', () => {
     // Memo (Pro+), whitelabel (Enterprise) and scheduled emails (Premium+)
     // publish subscription-tiers.md §3 packaging, but no
     // tier accessor gates them — permission checks only; Midtrans (Plus+)

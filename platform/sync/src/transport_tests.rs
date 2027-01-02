@@ -483,7 +483,7 @@ fn typed_response() -> SyncSnapshotResponse {
             price_updated_at: None,
             track_serial: false,
             store_id: None,
-            ..Default::default()
+            ..SnapshotProduct::default()
         }],
         tax_rates: vec![SnapshotTaxRate {
             id: "t-1".into(),
@@ -497,7 +497,7 @@ fn typed_response() -> SyncSnapshotResponse {
             location_id: None,
             effective_from: None,
             effective_to: None,
-            rounding_mode: String::new(),
+            rounding_mode: String::default(),
         }],
         users: vec![SnapshotUser {
             id: "u-1".into(),

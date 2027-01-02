@@ -1711,7 +1711,7 @@ fn map_products_to_dtos_duplicate_identity_refusal_does_not_echo_the_identity() 
     // Duplicated control-bearing id.
     let forged_id = "p1\u{1b}[31mFORGED\nsecond line".to_string();
     let mut first = latte.clone();
-    first.product.id = forged_id.clone();
+    first.product.id = forged_id;
     first.product.barcode = None;
     let mut twin = first.clone();
     twin.product.sku = foundation::Sku::new("LATTE-ALT");

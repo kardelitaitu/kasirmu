@@ -141,7 +141,10 @@ fn runtime_plan_selects_all_kds_targets_for_pos_source() {
         runtime_kds_target_instances(&plan, "pos-main"),
         vec!["kds-main", "kds-expediter"]
     );
-    assert!(runtime_kds_target_instances(&plan, "other-pos").is_empty());
+    assert_eq!(
+        runtime_kds_target_instances(&plan, "other-pos"),
+        [] as [std::string::String; 0]
+    );
 }
 
 // ── Helpers ───────────────────────────────────────────────────────
@@ -630,7 +633,7 @@ async fn integration_enrollment_full_lifecycle() {
     )
     .await
     .unwrap();
-    assert!(!device.id.is_empty());
+    assert_ne!(device.id, "");
     assert_eq!(device.name, "Grill Display");
     assert_eq!(device.station_ids, vec!["grill", "fryer"]);
     assert!(device.is_active);
@@ -1901,7 +1904,7 @@ async fn slice12c_print_for_order_prefers_kitchen_then_default_and_emits() {
 }
 
 #[tokio::test]
-async fn slice12c_print_for_order_failing_kitchen_does_not_fall_back() {
+async fn slice12c_print_for_order_failing_kitchen_falls_back_to_default() {
     let order = test_kds_order("o1");
     let registry = kasirmu_hal::DriverRegistry::default();
     let kitchen = Arc::new(kasirmu_hal::drivers::mock::MockReceiptPrinter::new());
@@ -1912,10 +1915,13 @@ async fn slice12c_print_for_order_failing_kitchen_does_not_fall_back() {
         .register_printer("default", default_printer.clone())
         .await;
 
-    // The fallback is for a MISSING kitchen printer, not a failing
-    // one: a failed print reports false and stays off the default.
-    assert!(!print_kds_chit_for_order(&order, &registry, None).await);
-    assert!(default_printer.printed_raw.lock().unwrap().is_empty());
+    // The fallback covers a failing kitchen printer too, not only a
+    // missing one (modules_kitchen::chit): auto-print is best-effort
+    // and nobody sees a false, so a registered-but-disconnected
+    // kitchen printer must not swallow the chit when the default
+    // receipt printer is healthy.
+    assert!(print_kds_chit_for_order(&order, &registry, None).await);
+    assert_eq!(default_printer.printed_raw.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -2071,11 +2077,18 @@ async fn slice12c_queue_zone_filter_scopes_to_the_zone() {
 #[test]
 fn slice12c_runtime_plan_malformed_routes_are_skipped() {
     // No routes array at all, and a routes value of the wrong shape.
-    assert!(runtime_kds_target_instances(&serde_json::json!({}), "pos-main").is_empty());
-    assert!(
-        runtime_kds_target_instances(&serde_json::json!({"routes": "nope"}), "pos-main").is_empty()
+    assert_eq!(
+        runtime_kds_target_instances(&serde_json::json!({}), "pos-main"),
+        [] as [std::string::String; 0]
     );
-    assert!(runtime_kds_hardware_targets(&serde_json::json!({}), &["kds-main".into()]).is_empty());
+    assert_eq!(
+        runtime_kds_target_instances(&serde_json::json!({"routes": "nope"}), "pos-main"),
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(
+        runtime_kds_hardware_targets(&serde_json::json!({}), &["kds-main".into()]),
+        []
+    );
 
     // Every route below is defective in exactly one field (wrong
     // port, wrong relationship, missing/non-string target, missing
@@ -2099,7 +2112,10 @@ fn slice12c_runtime_plan_malformed_routes_are_skipped() {
              "relationship_type": "generic"}
         ]
     });
-    assert!(runtime_kds_target_instances(&plan, "pos-main").is_empty());
+    assert_eq!(
+        runtime_kds_target_instances(&plan, "pos-main"),
+        [] as [std::string::String; 0]
+    );
 
     // Hardware side: a ticket route from an unselected KDS instance
     // and one missing its hardware target both drop out.
@@ -2113,7 +2129,10 @@ fn slice12c_runtime_plan_malformed_routes_are_skipped() {
              "relationship_type": "ticket-routing"}
         ]
     });
-    assert!(runtime_kds_hardware_targets(&hw_plan, &["kds-main".into()]).is_empty());
+    assert_eq!(
+        runtime_kds_hardware_targets(&hw_plan, &["kds-main".into()]),
+        []
+    );
 
     // Duplicate orders cross the same route only once.
     let dup_plan = serde_json::json!({

@@ -33,9 +33,13 @@ parse is missing (refused, never silently clean).
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
+import os
 import pathlib
 import re
 import sys
+import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -110,8 +114,8 @@ def parse_ts(text: str) -> tuple[dict[str, int], int]:
     residue = entry_re.sub("", body).replace(",", "").strip()
     if residue:
         raise ValueError(
-            "MINOR_UNIT_EXPONENT carries text this parser cannot grade: %r "
-            "(an ungraded entry must not read as agreement)" % residue[:80]
+            "MINOR_UNIT_EXPONENT carries text this parser cannot grade: "
+            f"{residue[:80]!r} (an ungraded entry must not read as agreement)"
         )
     fallback = re.search(r"MINOR_UNIT_EXPONENT\[[^\]]+\]\s*\?\?\s*(\d+)", text)
     if not fallback:
@@ -147,21 +151,21 @@ def compare(
     findings: list[str] = []
     if rust_default != ts_default:
         findings.append(
-            "default differs: rust falls back to %d, the UI to %d -- every currency "
-            "missing from one side is rendered at the other's default" % (rust_default, ts_default)
+            f"default differs: rust falls back to {rust_default}, the UI to {ts_default} -- "
+            "every currency missing from one side is rendered at the other's default"
         )
     for code in sorted(set(rust) | set(ts)):
         r = rust.get(code, rust_default)
         t = ts.get(code, ts_default)
         if r != t:
             findings.append(
-                "%s: rust says exponent %d, ui/src/types/domain.ts implies %d" % (code, r, t)
+                f"{code}: rust says exponent {r}, ui/src/types/domain.ts implies {t}"
             )
     for code in sorted(sql):
         r = rust.get(code, rust_default)
         if sql[code] != r:
             findings.append(
-                "%s: the SQL seed says exponent %d, the rust map says %d" % (code, sql[code], r)
+                f"{code}: the SQL seed says exponent {sql[code]}, the rust map says {r}"
             )
     return findings
 
@@ -186,13 +190,14 @@ def load() -> tuple[dict[str, int], int, dict[str, int], int, dict[str, int]]:
             sql.setdefault(code, exp)
     if len(rust) < MIN_RUST:
         raise SystemExit(
-            "money-exponent-parity: the rust map parsed %d currency(ies), below the %d a live "
-            "map has -- a parser that stopped matching must not read as agreement" % (len(rust), MIN_RUST)
+            f"money-exponent-parity: the rust map parsed {len(rust)} currency(ies), below "
+            f"the {MIN_RUST} a live map has -- a parser that stopped matching must not read "
+            "as agreement"
         )
     if len(sql) < MIN_SQL_ROWS:
         raise SystemExit(
-            "money-exponent-parity: the seeds parsed %d row(s), below the %d a live seed has -- "
-            "refused rather than silently clean" % (len(sql), MIN_SQL_ROWS)
+            f"money-exponent-parity: the seeds parsed {len(sql)} row(s), below the "
+            f"{MIN_SQL_ROWS} a live seed has -- refused rather than silently clean"
         )
     if not ts:
         raise SystemExit("money-exponent-parity: the TypeScript map parsed empty -- refused")
@@ -228,15 +233,39 @@ SELF_TEST_CASES = (
 )
 
 
-def self_test() -> int:
+def _expect_parse(bad: list, label: str, parse, fixture: str,
+                  expected, wrong: str) -> None:
+    try:
+        got = parse(fixture)
+    except ValueError as exc:
+        bad.append(f"  {label} parser: refused a valid fixture ({exc})")
+        return
+    if got != expected:
+        bad.append(f"  {label} parser: {wrong}, got {got!r}")
+
+
+def _expect_refused(bad: list, label: str, parse, fixture: str,
+                    wrong: str) -> None:
+    try:
+        parse(fixture)
+    except ValueError:
+        return
+    bad.append(f"  {label} parser: {wrong}")
+
+
+def _compare_problems() -> list:
     bad = []
     for name, args, expected in SELF_TEST_CASES:
         got = compare(*args)
         if expected is None:
             if not any("default differs" in line for line in got):
-                bad.append("  %s: expected a default-differs finding, got %r" % (name, got))
+                bad.append(f"  {name}: expected a default-differs finding, got {got!r}")
         elif got != expected:
-            bad.append("  %s: expected %r, compare returned %r" % (name, expected, got))
+            bad.append(f"  {name}: expected {expected!r}, compare returned {got!r}")
+    return bad
+
+
+def _parser_problems(bad: list) -> None:
     # The parsers, driven by fixture text rather than the live tree, so a source
     # file that moves cannot turn the self-test green by finding nothing.
     rust_fixture = """
@@ -248,17 +277,11 @@ def self_test() -> int:
         }
     }
     """
-    try:
-        got = parse_rust(rust_fixture)
-        if got != ({"IDR": 0, "JPY": 0, "KWD": 3}, 2):
-            bad.append("  rust parser: expected the fixture map, got %r" % (got,))
-    except ValueError as exc:
-        bad.append("  rust parser: refused a valid fixture (%s)" % exc)
-    try:
-        parse_rust("fn other() {}")
-        bad.append("  rust parser: a body-less fixture must be refused, not parsed empty")
-    except ValueError:
-        pass
+    _expect_parse(bad, "rust", parse_rust, rust_fixture,
+                  ({"IDR": 0, "JPY": 0, "KWD": 3}, 2),
+                  "expected the fixture map")
+    _expect_refused(bad, "rust", parse_rust, "fn other() {}",
+                    "a body-less fixture must be refused, not parsed empty")
     # A code in two arms: the first arm runs and the second is unreachable, so
     # a disagreeing duplicate graded at the last arm would pass a UI/seed
     # updated to a value the Rust map never returns. Refused, like disagreeing
@@ -272,17 +295,14 @@ def self_test() -> int:
         }
     }
     """
-    try:
-        parse_rust(dup_fixture)
-        bad.append("  rust parser: disagreeing duplicate arms for one code must be refused")
-    except ValueError:
-        pass
-    try:
-        got = parse_rust(dup_fixture.replace('b"IDR" => 2', 'b"IDR" => 0'))
-        if got != ({"IDR": 0}, 2):
-            bad.append("  rust parser: agreeing duplicate arms parse at the first value, got %r" % (got,))
-    except ValueError as exc:
-        bad.append("  rust parser: refused agreeing duplicate arms (%s)" % exc)
+    _expect_refused(
+        bad, "rust", parse_rust, dup_fixture,
+        "disagreeing duplicate arms for one code must be refused")
+    _expect_parse(
+        bad, "rust", parse_rust,
+        dup_fixture.replace('b"IDR" => 2', 'b"IDR" => 0'),
+        ({"IDR": 0}, 2),
+        "agreeing duplicate arms parse at the first value")
     ts_fixture = """
     export const MINOR_UNIT_EXPONENT: Record<string, number> = {
       IDR: 0, KWD: 3,
@@ -290,23 +310,17 @@ def self_test() -> int:
     export const minorUnitExponent = (currency: string): number =>
       MINOR_UNIT_EXPONENT[currency] ?? 2;
     """
-    try:
-        got = parse_ts(ts_fixture)
-        if got != ({"IDR": 0, "KWD": 3}, 2):
-            bad.append("  ts parser: expected the fixture map, got %r" % (got,))
-    except ValueError as exc:
-        bad.append("  ts parser: refused a valid fixture (%s)" % exc)
-    try:
-        got = parse_sql("    ('IDR', '360', 'Indonesian Rupiah', 0, 'Rp'),\n")
-        if got != {"IDR": 0}:
-            bad.append("  sql parser: expected {IDR: 0}, got %r" % (got,))
-    except ValueError as exc:
-        bad.append("  sql parser: refused a valid fixture (%s)" % exc)
-    try:
-        parse_sql("    ('IDR', '360', 'Rupiah', 0, 'Rp'),\n    ('IDR', '360', 'Rupiah', 2, 'Rp'),\n")
-        bad.append("  sql parser: two disagreeing rows for one code must be refused")
-    except ValueError:
-        pass
+    _expect_parse(bad, "ts", parse_ts, ts_fixture,
+                  ({"IDR": 0, "KWD": 3}, 2),
+                  "expected the fixture map")
+    _expect_parse(bad, "sql", parse_sql,
+                  "    ('IDR', '360', 'Indonesian Rupiah', 0, 'Rp'),\n",
+                  {"IDR": 0}, "expected {IDR: 0}")
+    _expect_refused(
+        bad, "sql", parse_sql,
+        "    ('IDR', '360', 'Rupiah', 0, 'Rp'),\n"
+        "    ('IDR', '360', 'Rupiah', 2, 'Rp'),\n",
+        "two disagreeing rows for one code must be refused")
     # Entries the old parsers silently skipped or misread. A quoted TS key
     # is a live entry: graded, so a quoted USD at 0 against the rust default
     # of 2 is drift, not absence. An expression value and a spread carry
@@ -316,7 +330,7 @@ def self_test() -> int:
     try:
         got = parse_ts(ts_fixture.replace("IDR: 0, KWD: 3,", 'IDR: 0, "USD": 0,'))
         if got != ({"IDR": 0, "USD": 0}, 2):
-            bad.append("  ts parser: a quoted key must be graded, got %r" % (got,))
+            bad.append(f"  ts parser: a quoted key must be graded, got {got!r}")
         elif not compare({"IDR": 0}, 2, got[0], got[1], {}):
             bad.append("  ts parser: quoted USD at 0 must drift from the rust default")
     except ValueError as exc:
@@ -325,17 +339,79 @@ def self_test() -> int:
         ("an expression value", ts_fixture.replace("KWD: 3,", "USD: 2 - 2,")),
         ("a spread entry", ts_fixture.replace("KWD: 3,", "...EXTRA,")),
     ):
-        try:
-            parse_ts(fixture)
-            bad.append(f"  ts parser: {label} must be refused, not graded or skipped")
-        except ValueError:
-            pass
+        _expect_refused(bad, "ts", parse_ts, fixture,
+                        f"{label} must be refused, not graded or skipped")
+    _expect_parse(bad, "sql", parse_sql,
+                  "    ('XOF', '952', 'Cote d''Ivoire', 0, 'F'),\n",
+                  {"XOF": 0},
+                  "a doubled-quote name row must be graded")
+
+
+_FIXTURE_RUST_CODES = {"IDR": 0, "JPY": 0, "KRW": 0, "VND": 0, "CLP": 0,
+                       "KWD": 3, "BHD": 3, "OMR": 3}  # exactly MIN_RUST entries
+_FIXTURE_SEED_CODES = dict(_FIXTURE_RUST_CODES, **{c: 2 for c in (
+    "USD", "EUR", "GBP", "AUD", "SGD", "MYR",
+    "THB", "PHP", "CNY", "HKD", "NZD", "CAD")})  # 20 rows = MIN_SQL_ROWS
+
+
+def _rust_text(codes):
+    arms = "".join(f'            b"{code}" => {exp},\n'
+                   for code, exp in sorted(codes.items()))
+    return ("    pub fn minor_unit_exponent(&self) -> u32 {\n"
+            "        match &self.0 {\n" + arms +
+            "            _ => 2,\n        }\n    }\n")
+
+
+def _ts_text(codes):
+    entries = "".join(f"  {code}: {exp},\n" for code, exp in sorted(codes.items()))
+    return ("export const MINOR_UNIT_EXPONENT: Record<string, number> = {\n"
+            + entries + "};\n"
+            "export const minorUnitExponent = (currency: string): number =>\n"
+            "  MINOR_UNIT_EXPONENT[currency] ?? 2;\n")
+
+
+def _sql_text(codes):
+    return "".join(f"    ('{code}', '000', 'Fixture', {exp}, 'F'),\n"
+                   for code, exp in sorted(codes.items()))
+
+
+def _clean_tree(root):
+    files = {RUST_MAP: _rust_text(_FIXTURE_RUST_CODES),
+             TS_MAP: _ts_text(_FIXTURE_RUST_CODES),
+             SQL_SEEDS[0]: _sql_text(_FIXTURE_SEED_CODES),
+             SQL_SEEDS[1]: _sql_text(_FIXTURE_SEED_CODES),
+             CLI_SEED: _sql_text({"IDR": 0})}
+    for rel, content in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+
+def _run_main(root):
+    """main([]) against the fixture tree: (rc, output); SystemExit is a refusal."""
+    global ROOT
+    saved, ROOT = ROOT, root
+    out = io.StringIO()
     try:
-        got = parse_sql("    ('XOF', '952', 'Cote d''Ivoire', 0, 'F'),\n")
-        if got != {"XOF": 0}:
-            bad.append("  sql parser: a doubled-quote name row must be graded, got %r" % (got,))
-    except ValueError as exc:
-        bad.append("  sql parser: refused a doubled-quote name row (%s)" % exc)
+        with contextlib.redirect_stdout(out):
+            return main([]), out.getvalue()
+    except SystemExit as exc:
+        return "refused", str(exc)
+    finally:
+        ROOT = saved
+
+
+def _tree_case(bad, root, name, mutate, want_rc, want_text):
+    _clean_tree(root)
+    if mutate:
+        mutate(root)
+    rc, text = _run_main(root)
+    if rc != want_rc or want_text not in text:
+        bad.append(f"  {name}: expected rc {want_rc!r} naming {want_text!r}, "
+                   f"got rc {rc!r}, {text[-160:]!r}")
+
+
+def _tree_problems() -> tuple[list, int]:
     # The loader and main() over a fixture TREE. The compare/parser cases above
     # never call load(), so its refusals -- the non-empty claim in the module
     # docstring (point 3), the cross-file seed agreement, the missing-file
@@ -344,120 +420,74 @@ def self_test() -> int:
     # return 1 to 0) left this self-test green, measured 2026-12-29. Each case
     # below starts from one clean tree and breaks exactly one thing, so the
     # refusal it names is the only one that can fire.
-    import contextlib
-    import io
-    import os
-    import tempfile
+    bad = []
 
-    rust_codes = {"IDR": 0, "JPY": 0, "KRW": 0, "VND": 0, "CLP": 0,
-                  "KWD": 3, "BHD": 3, "OMR": 3}  # exactly MIN_RUST entries
-    seed_codes = dict(rust_codes, **{c: 2 for c in (
-        "USD", "EUR", "GBP", "AUD", "SGD", "MYR",
-        "THB", "PHP", "CNY", "HKD", "NZD", "CAD")})  # 20 rows = MIN_SQL_ROWS
+    def rewrite(rel, content):
+        return lambda r: (r / rel).write_text(content, encoding="utf-8")
 
-    def rust_text(codes):
-        arms = "".join('            b"%s" => %d,\n' % kv for kv in sorted(codes.items()))
-        return ("    pub fn minor_unit_exponent(&self) -> u32 {\n"
-                "        match &self.0 {\n" + arms +
-                "            _ => 2,\n        }\n    }\n")
-
-    def ts_text(codes):
-        entries = "".join("  %s: %d,\n" % kv for kv in sorted(codes.items()))
-        return ("export const MINOR_UNIT_EXPONENT: Record<string, number> = {\n"
-                + entries + "};\n"
-                "export const minorUnitExponent = (currency: string): number =>\n"
-                "  MINOR_UNIT_EXPONENT[currency] ?? 2;\n")
-
-    def sql_text(codes):
-        return "".join("    ('%s', '000', 'Fixture', %d, 'F'),\n" % kv
-                       for kv in sorted(codes.items()))
-
-    def clean_tree(root):
-        files = {RUST_MAP: rust_text(rust_codes), TS_MAP: ts_text(rust_codes),
-                 SQL_SEEDS[0]: sql_text(seed_codes), SQL_SEEDS[1]: sql_text(seed_codes),
-                 CLI_SEED: sql_text({"IDR": 0})}
-        for rel, content in files.items():
-            path = root / rel
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding="utf-8")
-        return files
-
-    def run_main(root):
-        """main([]) against the fixture tree: (rc, output); SystemExit is a refusal."""
-        global ROOT
-        saved, ROOT = ROOT, root
-        out = io.StringIO()
-        try:
-            with contextlib.redirect_stdout(out):
-                return main([]), out.getvalue()
-        except SystemExit as exc:
-            return "refused", str(exc)
-        finally:
-            ROOT = saved
-
+    drifted = dict(_FIXTURE_RUST_CODES, IDR=2)
+    cases = (
+        ("a clean fixture tree passes", None, 0,
+         "OK: the rust map, the UI map and every SQL seed agree"),
+        ("a drifted UI exponent exits 1, not 0",
+         rewrite(TS_MAP, _ts_text(drifted)), 1,
+         "DRIFT IDR: rust says exponent 0"),
+        ("a rust map below MIN_RUST is refused, not agreement",
+         rewrite(RUST_MAP, _rust_text({"IDR": 0, "KWD": 3})), "refused",
+         "the rust map parsed 2 currency(ies)"),
+        ("seeds below MIN_SQL_ROWS are refused, not clean",
+         lambda r: [rewrite(rel, _sql_text({"IDR": 0}))(r)
+                    for rel in (*SQL_SEEDS, CLI_SEED)], "refused",
+         "the seeds parsed 1 row(s)"),
+        ("an empty TypeScript map is refused",
+         rewrite(TS_MAP, _ts_text({})), "refused",
+         "the TypeScript map parsed empty"),
+        ("seed files disagreeing with each other are refused",
+         rewrite(SQL_SEEDS[1], _sql_text(dict(_FIXTURE_SEED_CODES, IDR=2))),
+         "refused", "IDR is seeded with both 0 and 2"),
+        ("a missing seed file is refused, not skipped",
+         lambda r: (r / CLI_SEED).unlink(), "refused",
+         "missing file " + CLI_SEED),
+    )
     # Fixtures go under TMPDIR/TMP/TEMP when set (the repo fixture_root
     # convention), else the system default.
     fixture_dir = next((os.environ[k] for k in ("TMPDIR", "TMP", "TEMP")
                         if os.environ.get(k)), None)
-    tree_cases = 0
     with tempfile.TemporaryDirectory(dir=fixture_dir) as td:
         root = pathlib.Path(td)
+        for name, mutate, want_rc, want_text in cases:
+            _tree_case(bad, root, name, mutate, want_rc, want_text)
+    return bad, len(cases)
 
-        def tree_case(name, mutate, want_rc, want_text):
-            nonlocal tree_cases
-            tree_cases += 1
-            clean_tree(root)
-            if mutate:
-                mutate(root)
-            rc, text = run_main(root)
-            if rc != want_rc or want_text not in text:
-                bad.append("  %s: expected rc %r naming %r, got rc %r, %r"
-                           % (name, want_rc, want_text, rc, text[-160:]))
 
-        def rewrite(rel, content):
-            return lambda r: (r / rel).write_text(content, encoding="utf-8")
-
-        tree_case("a clean fixture tree passes", None, 0,
-                  "OK: the rust map, the UI map and every SQL seed agree")
-        drifted = dict(rust_codes, IDR=2)
-        tree_case("a drifted UI exponent exits 1, not 0",
-                  rewrite(TS_MAP, ts_text(drifted)), 1,
-                  "DRIFT IDR: rust says exponent 0")
-        tree_case("a rust map below MIN_RUST is refused, not agreement",
-                  rewrite(RUST_MAP, rust_text({"IDR": 0, "KWD": 3})), "refused",
-                  "the rust map parsed 2 currency(ies)")
-        tree_case("seeds below MIN_SQL_ROWS are refused, not clean",
-                  lambda r: [rewrite(rel, sql_text({"IDR": 0}))(r)
-                             for rel in (*SQL_SEEDS, CLI_SEED)], "refused",
-                  "the seeds parsed 1 row(s)")
-        tree_case("an empty TypeScript map is refused",
-                  rewrite(TS_MAP, ts_text({})), "refused",
-                  "the TypeScript map parsed empty")
-        tree_case("seed files disagreeing with each other are refused",
-                  rewrite(SQL_SEEDS[1], sql_text(dict(seed_codes, IDR=2))),
-                  "refused", "IDR is seeded with both 0 and 2")
-        tree_case("a missing seed file is refused, not skipped",
-                  lambda r: (r / CLI_SEED).unlink(), "refused",
-                  "missing file " + CLI_SEED)
+def _extra_parser_refusals(bad: list) -> None:
     # Parser refusals the fixture cases above do not reach.
     for name, fn, fixture in (
         ("ts parser: no MINOR_UNIT_EXPONENT object must be refused",
          parse_ts, "export const other = {};\n"),
         ("ts parser: no `?? N` fallback must be refused",
-         parse_ts, ts_text({"IDR": 0}).split("export const minorUnitExponent")[0]),
+         parse_ts, _ts_text({"IDR": 0}).split("export const minorUnitExponent")[0]),
         ("rust parser: no `_ =>` default arm must be refused",
-         parse_rust, rust_text({"IDR": 0}).replace("            _ => 2,\n", "")),
+         parse_rust, _rust_text({"IDR": 0}).replace("            _ => 2,\n", "")),
     ):
         try:
             fn(fixture)
             bad.append("  " + name)
         except ValueError:
             pass
+
+
+def self_test() -> int:
+    bad = _compare_problems()
+    _parser_problems(bad)
+    tree_bad, tree_cases = _tree_problems()
+    bad += tree_bad
+    _extra_parser_refusals(bad)
     if bad:
         sys.stderr.write("SELF-TEST WRONG:\n\n" + "\n".join(bad) + "\n")
         return 2
-    print("SELF-TEST OK (%d compare case(s) + 14 parser case(s) + %d fixture-tree "
-          "case(s), live tree untouched)" % (len(SELF_TEST_CASES), tree_cases))
+    print(f"SELF-TEST OK ({len(SELF_TEST_CASES)} compare case(s) + 14 parser case(s) + "
+          f"{tree_cases} fixture-tree case(s), live tree untouched)")
     return 0
 
 
@@ -470,16 +500,16 @@ def main(argv: list[str]) -> int:
     rust, rust_default, ts, ts_default, sql = load()
     findings = compare(rust, rust_default, ts, ts_default, sql)
     print(
-        "verify-money-exponent-parity: %d rust entr(ies) + default %d, %d ui entr(ies) + default %d, "
-        "%d seeded currency(ies)" % (len(rust), rust_default, len(ts), ts_default, len(sql))
+        f"verify-money-exponent-parity: {len(rust)} rust entr(ies) + default {rust_default}, "
+        f"{len(ts)} ui entr(ies) + default {ts_default}, {len(sql)} seeded currency(ies)"
     )
     if findings:
         for line in findings:
-            print("  DRIFT %s" % line)
+            print(f"  DRIFT {line}")
         print(
-            "DRIFT: %d disagreement(s). A currency whose exponent disagrees is rendered at the wrong "
-            "scale -- 100x for a two-decimal currency read as zero-decimal, 10x for a three-decimal "
-            "one read as two." % len(findings)
+            f"DRIFT: {len(findings)} disagreement(s). A currency whose exponent disagrees is "
+            "rendered at the wrong scale -- 100x for a two-decimal currency read as "
+            "zero-decimal, 10x for a three-decimal one read as two."
         )
         return 1
     print("OK: the rust map, the UI map and every SQL seed agree")

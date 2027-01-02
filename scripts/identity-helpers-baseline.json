@@ -9,6 +9,18 @@
       "reason": "operator config list parsing (comma-split price ids), not a wire identity door"
     },
     {
+      "path": "apps/desktop-tauri/src/commands/kds.rs",
+      "fn": "normalize_placed_line",
+      "params": "item,kds_order_id,line_ids,line_positions",
+      "reason": "RS-R1000 extraction of kds_placed_event's existing inline line refusal/normalisation (course/display-name blank-or-padded checks peer ingest refuses); not a new identity door, semantics unchanged from the inline form"
+    },
+    {
+      "path": "apps/desktop-tauri/src/commands/kds.rs",
+      "fn": "placed_line_refused",
+      "params": "item,kds_order_id,line_ids,line_positions",
+      "reason": "RS-R1000 extraction of kds_placed_event's existing inline line refusal/normalisation (course/display-name blank-or-padded checks peer ingest refuses); not a new identity door, semantics unchanged from the inline form"
+    },
+    {
       "path": "apps/desktop-tauri/src/sync_bootstrap.rs",
       "fn": "should_auto_provision",
       "params": "configured_url,_sync_enabled,_has_api_key",
@@ -27,12 +39,6 @@
       "reason": "domain wrapper: charset/length/payload rules beyond the trim-blank seam; keep thin over foundation::identity (attempt-id separator rule beside trim/blank)"
     },
     {
-      "path": "crates/kasirmu-bridge/src/purchasing.rs",
-      "fn": "status_for_update",
-      "params": "requested,existing",
-      "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (blank requested status keeps the existing one)"
-    },
-    {
       "path": "crates/kasirmu-cli/src/seed_demo.rs",
       "fn": "store_db_directory",
       "params": "db_path",
@@ -43,12 +49,6 @@
       "fn": "normalise_barcode",
       "params": "barcode",
       "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (barcode is a scanned code, trimmed to absent when blank)"
-    },
-    {
-      "path": "crates/kasirmu-core/src/purchase_order.rs",
-      "fn": "new",
-      "params": "po_number,supplier_id",
-      "reason": "constructor trims a display name and asserts non-blank; the identity field itself is not normalized here (po_number)"
     },
     {
       "path": "crates/kasirmu-core/src/sync_auth.rs",
@@ -163,6 +163,12 @@
       "fn": "validate_not_empty",
       "params": "field,value",
       "reason": "generic field validation in foundation; identity doors should use foundation::identity instead"
+    },
+    {
+      "path": "modules/sales/src/repository.rs",
+      "fn": "validate_payment_method_stamp",
+      "params": "sale",
+      "reason": "extracted verbatim from validate_sale_coherence for RS-R1000 complexity (PR #199): the payment-method stamp is trimmed AND lowercased (PaymentKind::stamped_method), a case-folding domain stamp the identity seam does not judge; None stays the legacy no-method shape"
     },
     {
       "path": "platform/core/src/database/manager.rs",

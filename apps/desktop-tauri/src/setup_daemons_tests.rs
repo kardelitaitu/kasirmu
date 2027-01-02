@@ -585,9 +585,9 @@ fn image_push_starts_only_on_an_absolute_cache_dir() {
 
 /// The daemon wiring itself, driven over a mock runtime.
 ///
-/// Every daemon below takes only App::state and App::handle, so the
+/// Every daemon below takes only `App::state` and `App::handle`, so the
 /// concrete Wry type was a call-site accident. Generalising configure
-/// to R: tauri::Runtime lets the REAL body run here instead of being
+/// to `R: tauri::Runtime` lets the REAL body run here instead of being
 /// trusted: if a spawn is dropped, or a lock is taken in the wrong
 /// order, this test sees it. The daemons tick on their own intervals
 /// (polling, not sleeping work), so the test does not wait for any of
@@ -603,7 +603,7 @@ fn configure_spawns_every_daemon_over_a_mock_runtime() {
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .expect("build a mock runtime app");
 
-    configure(&mut app).expect("configure spawns every daemon");
+    configure(&mut app);
 
     assert!(
         app.try_state::<AppState>().is_some(),
@@ -636,7 +636,7 @@ fn configure_does_not_report_the_prune_launcher_as_a_dead_daemon() {
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .expect("build a mock runtime app");
 
-    configure(&mut app).expect("configure spawns every daemon");
+    configure(&mut app);
 
     let registry = platform_startup::daemon_registry();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -1067,11 +1067,13 @@ async fn audit_retention_tick_sweeps_stores_when_the_global_sweep_fails() {
         "the store purge must not be blocked by the global failure"
     );
 
-    let conn = store_conn.lock().expect("lock the store");
-    let remaining: i64 = conn
-        .query_row("SELECT COUNT(*) FROM audit_log", [], |row| row.get(0))
-        .expect("count");
-    assert_eq!(remaining, 0, "the store audit row was purged on schedule");
+    {
+        let conn = store_conn.lock().expect("lock the store");
+        let remaining: i64 = conn
+            .query_row("SELECT COUNT(*) FROM audit_log", [], |row| row.get(0))
+            .expect("count");
+        assert_eq!(remaining, 0, "the store audit row was purged on schedule");
+    }
 
     let conn = db.lock().await;
     let global_remaining: i64 = conn
@@ -1520,7 +1522,7 @@ async fn trash_purge_tick_reports_erasure_counts_per_trash_half() {
         )
         .expect("count the expired role");
     assert_eq!(expired_role, 0, "the expired role row is really deleted");
-    drop(conn);
+    drop(conn); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
 
     assert_eq!(
         trash_purge_tick(&db).await.expect("the re-run succeeds"),

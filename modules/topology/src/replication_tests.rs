@@ -176,7 +176,7 @@ fn single_revision_applies_atomically_to_sqlite() {
         .unwrap();
     assert_eq!(row_rev, 1);
     assert_eq!(key_id, TEST_KEY_ID);
-    assert!(!sig.is_empty());
+    assert_ne!(sig, "");
 }
 
 // ── T5: Replay & Out-of-Order Idempotency ──────────────────────────────
@@ -1481,7 +1481,8 @@ fn same_revision_mutated_unsigned_attribution_is_refused_not_skipped_as_duplicat
 
     // Each persisted-but-unsigned field, mutated alone, signature
     // untouched (it still verifies: none of these are signed).
-    let mutations: Vec<(&str, Box<dyn Fn(&mut RemoteTopologyRevision)>)> = vec![
+    type Mutation = Box<dyn Fn(&mut RemoteTopologyRevision)>;
+    let mutations: Vec<(&str, Mutation)> = vec![
         ("actor", Box::new(|r| r.actor = "mallory".to_string())),
         (
             "published_by",
@@ -1611,7 +1612,7 @@ fn first_apply_refuses_poisoned_unsigned_fields_and_legitimate_revision_still_ap
             r.change_note = "\u{202e}\u{2066}".to_string();
         }),
         ("blank actor", |r| {
-            r.actor = String::new();
+            r.actor = String::default();
         }),
         ("padded actor", |r| {
             r.actor = format!(" {} ", r.actor);
@@ -1620,7 +1621,7 @@ fn first_apply_refuses_poisoned_unsigned_fields_and_legitimate_revision_still_ap
             r.actor = "admin\nactor".to_string();
         }),
         ("blank published_by", |r| {
-            r.published_by = String::new();
+            r.published_by = String::default();
         }),
         ("control character in published_by", |r| {
             r.published_by = "admin\u{7}actor".to_string();
@@ -2611,7 +2612,7 @@ fn concurrent_duplicate_apply_skips_instead_of_unique_constraint_error() {
         get_local_topology_watermark(&conn_a, "branch-main").unwrap(),
         1
     );
-    drop(conn_a);
+    drop(conn_a); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let _ = std::fs::remove_dir_all(&dir);
 }
 

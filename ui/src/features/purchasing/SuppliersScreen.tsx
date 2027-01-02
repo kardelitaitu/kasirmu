@@ -42,6 +42,22 @@ const EMPTY_FORM: FormData = {
   notes: '',
 };
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function supplierArgs(form: FormData): CreateSupplierArgs {
+  const args: CreateSupplierArgs = {
+    code: form.code.trim(),
+    name: form.name.trim(),
+  };
+  if (form.contact_person.trim()) args.contact_person = form.contact_person.trim();
+  if (form.phone.trim()) args.phone = form.phone.trim();
+  if (form.email.trim()) args.email = form.email.trim();
+  if (form.address.trim()) args.address = form.address.trim();
+  if (form.tax_id.trim()) args.tax_id = form.tax_id.trim();
+  if (form.payment_terms.trim()) args.payment_terms = form.payment_terms.trim();
+  if (form.notes.trim()) args.notes = form.notes.trim();
+  return args;
+}
+
 /** Supplier management screen — list, search, create, and edit supplier profiles with contact and payment term details. */
 export default function SuppliersScreen() {
   const { l10n } = useLocalization();
@@ -149,32 +165,10 @@ export default function SuppliersScreen() {
     setError(null);
     try {
       if (editingId) {
-        const args: UpdateSupplierArgs = {
-          id: editingId,
-          code: form.code.trim(),
-          name: form.name.trim(),
-        };
-        if (form.contact_person.trim()) args.contact_person = form.contact_person.trim();
-        if (form.phone.trim()) args.phone = form.phone.trim();
-        if (form.email.trim()) args.email = form.email.trim();
-        if (form.address.trim()) args.address = form.address.trim();
-        if (form.tax_id.trim()) args.tax_id = form.tax_id.trim();
-        if (form.payment_terms.trim()) args.payment_terms = form.payment_terms.trim();
-        if (form.notes.trim()) args.notes = form.notes.trim();
+        const args: UpdateSupplierArgs = { id: editingId, ...supplierArgs(form) };
         await updateSupplier(sessionToken, args);
       } else {
-        const args: CreateSupplierArgs = {
-          code: form.code.trim(),
-          name: form.name.trim(),
-        };
-        if (form.contact_person.trim()) args.contact_person = form.contact_person.trim();
-        if (form.phone.trim()) args.phone = form.phone.trim();
-        if (form.email.trim()) args.email = form.email.trim();
-        if (form.address.trim()) args.address = form.address.trim();
-        if (form.tax_id.trim()) args.tax_id = form.tax_id.trim();
-        if (form.payment_terms.trim()) args.payment_terms = form.payment_terms.trim();
-        if (form.notes.trim()) args.notes = form.notes.trim();
-        await createSupplier(sessionToken, args);
+        await createSupplier(sessionToken, supplierArgs(form));
       }
       closeModal();
       await load();

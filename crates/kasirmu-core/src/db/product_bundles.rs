@@ -136,7 +136,7 @@ fn map_sku_constraint(result: rusqlite::Result<usize>, sku: &str) -> Result<(), 
     // else (CHECK, NOT NULL) stays a raw `Db`: it is not a caller-fixable
     // refusal and labelling it would hide a schema fault.
     match result {
-        Err(rusqlite::Error::SqliteFailure(e, message)) => match e.extended_code {
+        Err(rusqlite::Error::SqliteFailure(e, message)) => match e.extended_code.get() {
             787 => Err(CoreError::NotFound {
                 entity: "product",
                 id: sku.to_owned(),

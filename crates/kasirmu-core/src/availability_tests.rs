@@ -544,10 +544,10 @@ fn every_lifecycle_state_declares_whether_it_grants_entitlements() {
             max_locations: 99,
             max_pos_instances: 99,
             allowed_types_json: "[]".into(),
-            signature: String::new(),
-            signed_payload: String::new(),
-            api_key: String::new(),
-            updated_at: String::new(),
+            signature: String::default(),
+            signed_payload: String::default(),
+            api_key: String::default(),
+            updated_at: String::default(),
         };
         let ent = Entitlements::from_subscription(&sub, UsageCounts::default());
         assert_eq!(

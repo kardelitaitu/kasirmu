@@ -8,7 +8,8 @@ next: consider sqlite3_set_authorizer as the long-term replacement for the regex
 //!
 //! Every SQL statement executed by a plugin is validated to ensure all
 //! table references use the `plugin_<id_len>_<plugin_id>_` prefix (see
-//! [`PluginDb::new`] for why the length is part of the encoding). This
+//! [`PluginDb::new`](crate::db::PluginDb::new) for why the length is part of the
+//! encoding). This
 //! prevents plugins from accidentally or maliciously modifying core tables (e.g.
 //! `sales`, `users`, `products`).
 //!
@@ -1597,10 +1598,10 @@ fn parse_cte_list(sql: &str, with_start: usize, with_end: usize, scopes: &mut Ve
     let bytes = sql.as_bytes();
     let scope_end = cte_scope_end(sql, with_start);
     let mut j = with_end;
-    if let Some((start, end)) = word_at(bytes, j) {
-        if sql[start..end].eq_ignore_ascii_case("RECURSIVE") {
-            j = end;
-        }
+    if let Some((start, end)) = word_at(bytes, j)
+        && sql[start..end].eq_ignore_ascii_case("RECURSIVE")
+    {
+        j = end;
     }
     loop {
         let Some((name_start, name_end)) = word_at(bytes, j) else {

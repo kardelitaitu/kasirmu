@@ -287,8 +287,8 @@ async fn sale_validation_refuses_negative_totals_before_the_pool() {
 #[tokio::test]
 async fn sale_validation_refuses_currency_mismatch_before_the_pool() {
     let pool = unreachable_pool().await;
-    type SaleMutation = (&'static str, fn(&mut Sale));
-    let mutations: [SaleMutation; 6] = [
+    type CurrencyMutation = (&'static str, fn(&mut Sale));
+    let mutations: [CurrencyMutation; 6] = [
         ("total", |s: &mut Sale| s.total = usd_money(10_000)),
         ("subtotal", |s: &mut Sale| s.subtotal = usd_money(10_000)),
         ("tax_total", |s: &mut Sale| s.tax_total = usd_money(0)),
@@ -917,7 +917,7 @@ async fn pg_sales_create_sale_is_atomic_and_empty_lines_roundtrip() {
         .await
         .expect("get_sale")
         .expect("empty sale exists");
-    assert!(fetched.lines.is_empty());
+    assert_eq!(fetched.lines, []);
     assert_eq!(fetched.line_count, 0);
 
     crate::pg::tests::drop_throwaway_db(&admin_pool, &db_name).await;
@@ -958,7 +958,8 @@ async fn pg_sales_stored_row_edges_cross_tenant_status_and_currency() {
     ));
 
     // 'refunded' is storable — the sales CHECK constraint admits it
-    // (20260813_init.pg.sql:2742) — but SaleStatus has no such variant,
+    // (crates/kasirmu-core/migrations/20260813_init.pg.sql:4291-4292) — but
+    // SaleStatus has no such variant,
     // so it is the unmapped stored status this build can actually meet.
     let client = pool.get().await.expect("client");
     client

@@ -766,11 +766,6 @@
      legible. WKWebView <16.4 fallback first; the color-mix declaration
      (valid only in newer engines) replaces it where supported. */
   background-image:
-    linear-gradient(rgba(127, 127, 127, 0.10) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(127, 127, 127, 0.10) 1px, transparent 1px),
-    radial-gradient(var(--color-border) 1px, transparent 0);
-  background-size: 120px 120px, 120px 120px, 24px 24px;
-  background-image:
     linear-gradient(color-mix(in srgb, var(--color-border) 38%, transparent) 1px, transparent 1px),
     linear-gradient(90deg, color-mix(in srgb, var(--color-border) 38%, transparent) 1px, transparent 1px),
     radial-gradient(var(--color-border) 1px, transparent 0);

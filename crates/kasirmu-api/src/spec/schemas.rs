@@ -9,6 +9,29 @@ use serde_json::{Value, json};
 // ── Base schemas (shared surface) ────────────────────────────────────
 
 pub(super) fn build_base_schemas() -> Value {
+    merge_json_objects(vec![
+        base_schemas_part_1(),
+        base_schemas_part_2(),
+        base_schemas_part_3(),
+        base_schemas_part_4(),
+        base_schemas_part_5(),
+        base_schemas_part_6(),
+        base_schemas_part_7(),
+        base_schemas_part_8(),
+    ])
+}
+
+fn merge_json_objects(parts: Vec<Value>) -> Value {
+    let mut merged = serde_json::Map::new();
+    for part in parts {
+        if let Value::Object(map) = part {
+            merged.extend(map);
+        }
+    }
+    Value::Object(merged)
+}
+
+fn base_schemas_part_1() -> Value {
     json!({
         "ErrorResponse": {
             "type": "object",
@@ -84,6 +107,11 @@ pub(super) fn build_base_schemas() -> Value {
                 "recipients": { "type": "array", "items": { "$ref": "#/components/schemas/MemoRecipientSyncRow" } }
             }
         },
+    })
+}
+
+fn base_schemas_part_2() -> Value {
+    json!({
         "MemoRecipientSyncRow": {
             "type": "object",
             "required": ["id", "terminal_id", "delivery_status"],
@@ -155,6 +183,11 @@ pub(super) fn build_base_schemas() -> Value {
                 "changed": { "type": "boolean", "description": "True when THIS call moved the row; false on an idempotent re-ack" }
             }
         },
+    })
+}
+
+fn base_schemas_part_3() -> Value {
+    json!({
         "CreateTokenRequest": {
             "type": "object",
             "required": ["label"],
@@ -234,6 +267,11 @@ pub(super) fn build_base_schemas() -> Value {
                 "missing_hashes": { "type": "array", "items": { "type": "string" }, "description": "Candidate hashes the tenant has no active image_refs row for" }
             }
         },
+    })
+}
+
+fn base_schemas_part_4() -> Value {
+    json!({
         "PatchStockRequest": {
             "type": "object",
             "required": ["delta"],
@@ -314,6 +352,11 @@ pub(super) fn build_base_schemas() -> Value {
                 "role_id": { "type": "string", "description": "Role ID (must reference an existing role)", "example": "role-staff" }
             }
         },
+    })
+}
+
+fn base_schemas_part_5() -> Value {
+    json!({
         "SaleLineItem": {
             "type": "object",
             "required": ["sku", "qty", "unit_price"],
@@ -386,6 +429,11 @@ pub(super) fn build_base_schemas() -> Value {
                 "updated_at": { "type": "string", "format": "date-time", "description": "ISO-8601 last-update timestamp" }
             }
         },
+    })
+}
+
+fn base_schemas_part_6() -> Value {
+    json!({
         "SaleLineDetail": {
             "type": "object",
             "description": "A sale line as served on SaleDetail (the request-side SaleLineItem is the narrower create shape).",
@@ -459,6 +507,11 @@ pub(super) fn build_base_schemas() -> Value {
                 "created_at": { "type": "string", "format": "date-time" }
             }
         },
+    })
+}
+
+fn base_schemas_part_7() -> Value {
+    json!({
         "RefundDetail": {
             "type": "object",
             "description": "One refund with its lines. Refunds have no status and no updated_at: they are append-only, so created_at is the feed order. reason/note are cashier free text (PII-flagged route).",
@@ -536,6 +589,11 @@ pub(super) fn build_base_schemas() -> Value {
                 "plan": { "type": "string", "enum": ["free", "pro"], "description": "Current sync plan" }
             }
         },
+    })
+}
+
+fn base_schemas_part_8() -> Value {
+    json!({
         "TerminalRegistrationRequest": {
             "type": "object",
             "required": ["terminal_id"],

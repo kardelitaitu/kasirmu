@@ -396,7 +396,7 @@ async fn a_line_bump_and_a_replaced_item_list_answer_on_the_ticket() {
             KDS_TOKEN.into(),
             kasirmu_core::UpdateKdsOrderItemsInput {
                 id: "kds-a".into(),
-                items_summary: String::new(),
+                items_summary: String::default(),
                 item_count: 0,
                 line_items: Some(vec![
                     kasirmu_core::CreateKdsLineItemInput {
@@ -1033,7 +1033,7 @@ async fn a_poisoned_snapshot_lock_heals_on_the_next_refresh() {
     })
     .join()
     .ok();
-    assert!(matches!(state.inner().kds_queue_cache.read(), Err(_)));
+    assert!(state.inner().kds_queue_cache.read().is_err());
 
     let ctx = state.inner().bridge_ctx();
     refresh_kds_queue_cache(&ctx, KDS_TOKEN, &state.inner().kds_queue_cache, None).await;
@@ -1064,7 +1064,7 @@ async fn a_poisoned_snapshot_lock_heals_on_the_next_refresh() {
     );
 }
 
-/// The reconnect snapshot is shared with the setup_lan rebuild, which
+/// The reconnect snapshot is shared with the `setup_lan` rebuild, which
 /// collects every active ticket in every open store with no instance
 /// filter, while this refresh reads only the session's store and
 /// instance. Replacing the whole snapshot from that scoped read
@@ -1391,7 +1391,7 @@ fn carried_order(status: &str) -> KdsOrder {
         served_at: None,
         prep_time_seconds: 0,
         kitchen_zone: Some("grill".into()),
-        notes: String::new(),
+        notes: String::default(),
         table_number: None,
         priority: false,
     }

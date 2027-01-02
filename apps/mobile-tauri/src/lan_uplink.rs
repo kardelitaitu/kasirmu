@@ -129,9 +129,7 @@ pub(crate) fn kds_line_bumped_uplink(
     terminal_id: Option<String>,
     occurred_at: String,
 ) -> Option<String> {
-    if kasirmu_core::KdsStatus::from_str(&item.item_status).is_none() {
-        return None;
-    }
+    kasirmu_core::KdsStatus::from_str(&item.item_status)?;
     let occurred_at = foundation::timestamp::bounded_stamp(&occurred_at).ok()?;
     let sale_id = foundation::identity::trimmed_identity_strict_control(sale_id)?;
     let kds_order_id =
@@ -252,7 +250,7 @@ pub(crate) fn table_lease_claim_uplink(
     terminal_id: &str,
     acquired_at: String,
 ) -> (String, Option<String>) {
-    let refused = || (String::new(), None);
+    let refused = || (String::default(), None);
     let Some(tab_id) =
         foundation::identity::trimmed_identity_strict_control(Some(tab_id.to_string()))
     else {

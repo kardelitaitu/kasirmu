@@ -36,6 +36,10 @@ pub use kasirmu_bridge::tax::{
     CategoryTaxRateRow, CreateTaxRateArgs, SetCategoryTaxRatesArgs, TaxRateDependencyCountsDto,
     TaxRateDto, TaxRateScopeDto, TaxRateWindowDto, UpdateTaxRateArgs,
 };
+// The scope/window/rate DTO mappers are the bridge's, not a tablet copy:
+// they were byte-identical duplicates, deleted 2026-12-27 (PR #160 ceiling
+// repair) so the wire projection has one definition. The command bodies
+// below delegate to the bridge, so the mappers are not imported here.
 
 // ── Tax Rate CRUD ─────────────────────────────────────────────────────
 

@@ -5,7 +5,6 @@ use tauri::{State, command};
 
 use kasirmu_core::Table;
 use kasirmu_core::db::Store;
-use kasirmu_core::permissions::{SALES_PROCESS, SALES_VIEW};
 use kasirmu_core::session::SessionContext;
 
 use foundation::{validate_identity, validate_identity_exact};
@@ -24,11 +23,15 @@ fn lock_store(
 
 /// Table reads accept either sales permission (bridge parity).
 async fn require_table_read(state: &AppState, session: &SessionContext) -> Result<(), AppError> {
-    if require_permission_for_session(state, session, SALES_PROCESS)
+    // Fully qualified so the gate census key collector
+    // (apps/desktop-tauri/tests/gate_audit.rs), which reads
+    // `permissions::KEY` tokens, still pins these two keys.
+    if require_permission_for_session(state, session, kasirmu_core::permissions::SALES_PROCESS)
         .await
         .is_err()
     {
-        require_permission_for_session(state, session, SALES_VIEW).await?;
+        require_permission_for_session(state, session, kasirmu_core::permissions::SALES_VIEW)
+            .await?;
     }
     Ok(())
 }
@@ -223,7 +226,7 @@ async fn lease_terminal_id(state: &AppState, session_token: &str) -> Result<Stri
 /// the map is bounded in `remember_lease_table`.
 fn lease_table_keys() -> &'static Mutex<HashMap<String, String>> {
     static KEYS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
-    KEYS.get_or_init(Default::default)
+    KEYS.get_or_init(Mutex::default)
 }
 
 /// Lock the lease key map, recovering a poisoned guard: entries are
@@ -244,10 +247,11 @@ fn remember_lease_table(terminal_id: &str, tab_id: &str, table_id: &str) {
     // instead of the claimed table key, so the peer lease lingers
     // to TTL. A re-claim needs no eviction; a new claim at the
     // bound evicts a single entry.
-    if keys.len() >= 512 && !keys.contains_key(&key) {
-        if let Some(evicted) = keys.keys().next().cloned() {
-            keys.remove(&evicted);
-        }
+    if keys.len() >= 512
+        && !keys.contains_key(&key)
+        && let Some(evicted) = keys.keys().next().cloned()
+    {
+        keys.remove(&evicted);
     }
     keys.insert(key, table_id.to_string());
 }

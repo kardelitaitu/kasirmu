@@ -235,11 +235,49 @@ impl From<modules_kitchen::KitchenError> for BridgeError {
     }
 }
 
+impl From<modules_purchasing::PurchasingError> for BridgeError {
+    fn from(e: modules_purchasing::PurchasingError) -> Self {
+        // Arm-for-arm: core failures keep their typed discriminator
+        // and message, raw SQLite faults keep the Core/Db `sqlite: `
+        // shape, and the validators' refusals stay Invalid with
+        // their exact text — the wire shape the purchasing bodies
+        // produced before they moved to modules-purchasing.
+        use modules_purchasing::PurchasingError as E;
+        match e {
+            E::Core(core) => core.into(),
+            E::Db(db) => db.into(),
+            E::Invalid(message) => Self::Invalid(message),
+            E::NotFound { .. } | E::Validation { .. } => Self::Invalid(e.to_string()),
+            _ => Self::Internal(e.to_string()),
+        }
+    }
+}
+
 impl From<rusqlite::Error> for BridgeError {
     fn from(e: rusqlite::Error) -> Self {
         Self::Core {
             sub_kind: kasirmu_core::CoreErrorKind::Db,
             message: format!("sqlite: {e}"),
+        }
+    }
+}
+
+impl From<platform_core::desktop_link::LoopbackError> for BridgeError {
+    fn from(e: platform_core::desktop_link::LoopbackError) -> Self {
+        match e {
+            platform_core::desktop_link::LoopbackError::Invalid(m) => Self::Invalid(m),
+            platform_core::desktop_link::LoopbackError::Internal(m) => Self::Internal(m),
+        }
+    }
+}
+
+impl From<kasirmu_media::MediaError> for BridgeError {
+    fn from(e: kasirmu_media::MediaError) -> Self {
+        match e {
+            // The webp pipeline's refusals are the image doors'
+            // Invalid arm, message verbatim (no Display prefix).
+            kasirmu_media::MediaError::InvalidImage(m) => Self::Invalid(m),
+            other => Self::Internal(other.to_string()),
         }
     }
 }

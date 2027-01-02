@@ -136,7 +136,7 @@ impl<'a> TaxRepository<'a> {
     /// TAX-03: honours the `is_active` soft-delete flag exactly like
     /// `kasirmu_core::db::Store::get_tax_rate`, so archived (immutable) rates
     /// stay hidden through the module boundary too — projected exactly
-    /// (see [`project_row`]), so a non-boolean stored flag refuses
+    /// (see `project_row`), so a non-boolean stored flag refuses
     /// instead of hiding the rate. The cross-layer contract test
     /// `modules/tax/tests/boundary_contract.rs` pins this parity.
     pub fn get_tax_rate(&self, id: &str) -> Result<Option<TaxRate>, TaxError> {
@@ -158,7 +158,7 @@ impl<'a> TaxRepository<'a> {
     /// are filtered out so callers across the module boundary only ever
     /// see assignable rates, and a non-boolean stored flag refuses the
     /// whole listing instead of silently dropping that rate (see
-    /// [`project_row`]). The cross-layer contract test
+    /// `project_row`). The cross-layer contract test
     /// `modules/tax/tests/boundary_contract.rs` pins this parity.
     pub fn list_tax_rates(&self) -> Result<Vec<TaxRate>, TaxError> {
         let rows = self.ns.own().query_try(

@@ -38,7 +38,7 @@ use kasirmu_core::db::{ProductWithDetails, Store};
 /// outside 1..=5 / claimed twice / carrying a hash outside
 /// the 16-lowercase-hex grammar, or an `image_hash` mirror
 /// disagreeing with the slot-1 image, rather than laundering
-/// any of them onto the wire (see [`product_dto`]), a list
+/// any of them onto the wire (see `product_dto`), and a list
 /// carrying two products under one id, one SKU, or one barcode
 /// rather than forwarding an ambiguous catalog identity, and a
 /// product carrying one tax rate assigned twice or under a
@@ -107,14 +107,15 @@ pub fn map_products_to_dtos(
                         .to_string(),
             });
         }
-        if let Some(barcode) = &pwd.product.barcode {
-            if !seen_barcodes.insert(barcode.as_str()) {
-                return Err(CoreError::Validation {
-                    field: "barcode",
-                    message: "multiple products share one barcode; refusing to forward an ambiguous catalog"
+        if let Some(barcode) = &pwd.product.barcode
+            && !seen_barcodes.insert(barcode.as_str())
+        {
+            return Err(CoreError::Validation {
+                field: "barcode",
+                message:
+                    "multiple products share one barcode; refusing to forward an ambiguous catalog"
                         .to_string(),
-                });
-            }
+            });
         }
     }
     // Cross-identity guard, twin of the duplicate guard above:
@@ -135,15 +136,14 @@ pub fn map_products_to_dtos(
     // internal-label convention) resolves to itself at every
     // door and stays legitimate.
     for pwd in &products {
-        if let Some(barcode) = &pwd.product.barcode {
-            if let Some(owner_id) = sku_owners.get(barcode.as_str()) {
-                if *owner_id != pwd.product.id.as_str() {
-                    return Err(CoreError::Validation {
-                        field: "barcode",
-                        message: "a product barcode equals a different product's SKU; refusing to forward a code that resolves to different products at the scanner and typed-code doors".to_string(),
-                    });
-                }
-            }
+        if let Some(barcode) = &pwd.product.barcode
+            && let Some(owner_id) = sku_owners.get(barcode.as_str())
+            && *owner_id != pwd.product.id.as_str()
+        {
+            return Err(CoreError::Validation {
+                field: "barcode",
+                message: "a product barcode equals a different product's SKU; refusing to forward a code that resolves to different products at the scanner and typed-code doors".to_string(),
+            });
         }
     }
     let skus: Vec<String> = products
@@ -163,7 +163,16 @@ pub fn map_products_to_dtos(
     let mut tax_rates_by_sku: std::collections::HashMap<String, Vec<String>> =
         std::collections::HashMap::new();
     for chunk in skus.chunks(900) {
-        tax_rates_by_sku.extend(store.get_product_tax_rates_batch(chunk)?);
+        // Merge, never overwrite: `extend` would silently drop an
+        // earlier chunk's assignments if a SKU ever repeated across
+        // chunks (duplicate SKUs are refused above, so this is the
+        // belt to that brace -- RS-A1009).
+        for (sku, mut rate_ids) in store.get_product_tax_rates_batch(chunk)? {
+            tax_rates_by_sku
+                .entry(sku)
+                .or_default()
+                .append(&mut rate_ids);
+        }
     }
     products
         .into_iter()
@@ -371,15 +380,14 @@ fn product_dto(
     // input) can carry any of these; refuse by field name
     // without echoing the value. A visible character alongside
     // format characters stays legitimate.
-    if let Some(category_name) = &pwd.category_name {
-        if foundation::identity::is_blank_identity(category_name)
-            || category_name.chars().any(char::is_control)
-        {
-            return Err(CoreError::Validation {
+    if let Some(category_name) = &pwd.category_name
+        && (foundation::identity::is_blank_identity(category_name)
+            || category_name.chars().any(char::is_control))
+    {
+        return Err(CoreError::Validation {
                 field: "category",
                 message: "product category name must not be blank, control-bearing, or only invisible characters; refusing to forward a catalog entry whose displayed category renders blank or forged".to_string(),
             });
-        }
     }
     // Control-bearing display-field guard, twin of the
     // category-name guard above: `brand`, `rack_location`, and
@@ -447,13 +455,13 @@ fn product_dto(
             message: "product SKU must not contain only invisible characters; refusing to forward a blank-rendering stock identity".to_string(),
         });
     }
-    if let Some(barcode) = &pwd.product.barcode {
-        if foundation::identity::is_blank_identity(barcode.as_str()) {
-            return Err(CoreError::Validation {
+    if let Some(barcode) = &pwd.product.barcode
+        && foundation::identity::is_blank_identity(barcode.as_str())
+    {
+        return Err(CoreError::Validation {
                 field: "barcode",
                 message: "product barcode must not contain only invisible characters; refusing to forward a blank-rendering scanner identity".to_string(),
             });
-        }
     }
     // Stored-name guard, same fail-closed shape as the money
     // guards below: every producer door (create, update,

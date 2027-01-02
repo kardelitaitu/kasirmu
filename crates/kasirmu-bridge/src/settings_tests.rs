@@ -931,6 +931,10 @@ fn is_credential_family(name: &str) -> bool {
         // `*_TLS_*` setting is not swept in before anyone decides it.
         "LOCAL_API_LAN_TLS_KEY",
         "LOCAL_API_LAN_TLS_CERT",
+        // The tablet LAN client Noise static secret: a credential whose
+        // name carries no SECRET/API_KEY/PASSWORD marker. Full constant
+        // name, narrowed like the TLS pair above.
+        "LAN_CLIENT_NOISE_STATIC",
     ];
     MARKERS.iter().any(|marker| name.contains(marker))
 }
@@ -1139,7 +1143,7 @@ fn every_credential_family_key_declared_in_keys_rs_is_blocked() {
 /// parsing the registry: name -> constant -> both verdicts.
 #[test]
 fn credential_table_is_blocked_by_both_surfaces() {
-    let table: [(&str, &str); 22] = [
+    let table: [(&str, &str); 23] = [
         ("SYNC_API_KEY", keys::SYNC_API_KEY),
         ("AUTH_TOKEN", keys::AUTH_TOKEN),
         ("SYNC_TERMINAL_SECRET", keys::SYNC_TERMINAL_SECRET),
@@ -1147,6 +1151,7 @@ fn credential_table_is_blocked_by_both_surfaces() {
         ("REDIS_URL", keys::REDIS_URL),
         ("RATE_SYNC_API_KEY", keys::RATE_SYNC_API_KEY),
         ("LAN_SERVER_PSK", keys::LAN_SERVER_PSK),
+        ("LAN_CLIENT_NOISE_STATIC", keys::LAN_CLIENT_NOISE_STATIC),
         ("LOCAL_API_SECRET", keys::LOCAL_API_SECRET),
         ("SMTP_CONFIG", keys::SMTP_CONFIG),
         ("LICENSE_API_KEY", keys::LICENSE_API_KEY),
@@ -1410,7 +1415,7 @@ fn batch_smtp_config_write_preserves_the_stored_password() {
             host: "smtp.old.com".into(),
             from: "a@b.com".into(),
             password: Some("stored-secret".into()),
-            ..Default::default()
+            ..kasirmu_core::export::email_report::SmtpConfig::default()
         })
         .unwrap();
 
@@ -1455,7 +1460,7 @@ fn batch_funnel_returns_what_it_wrote_so_the_enqueue_carries_the_merged_blob() {
             host: "smtp.old.com".into(),
             from: "a@b.com".into(),
             password: Some("stored-secret".into()),
-            ..Default::default()
+            ..kasirmu_core::export::email_report::SmtpConfig::default()
         })
         .unwrap();
 
@@ -1507,7 +1512,7 @@ fn single_write_funnel_returns_what_it_wrote() {
             host: "smtp.old.com".into(),
             from: "a@b.com".into(),
             password: Some("stored-secret".into()),
-            ..Default::default()
+            ..kasirmu_core::export::email_report::SmtpConfig::default()
         })
         .unwrap();
 
@@ -2378,7 +2383,7 @@ async fn scoped_settings_writer_denies_a_settings_edit_holder_out_of_scope() {
     // matches!() on the variant passes either way — proved by mutating this setter
     // back to the unscoped form, which left a variant-only assertion GREEN. The
     // scope-aware path is the one that names the scope:
-    // `crates/kasirmu-core/src/db/staff.rs:322`.
+    // `crates/kasirmu-core/src/db/staff.rs:627`.
     match result {
         Err(BridgeError::PermissionDenied(message)) => assert!(
             message.contains("out of scope"),
@@ -2422,7 +2427,7 @@ fn hw_base_dir() -> (std::path::PathBuf, kasirmu_test_support::ScratchDir) {
 fn hw_profile(device_path: &str) -> TerminalProfile {
     TerminalProfile {
         printer_device_path: device_path.to_string(),
-        ..Default::default()
+        ..TerminalProfile::default()
     }
 }
 
@@ -3793,7 +3798,7 @@ async fn s16_get_deployment_info_answers_a_reader() {
     let read = tb.token_granting(permissions::SETTINGS_READ).await;
     let info = get_deployment_info(&tb.ctx(), &read).await.unwrap();
     assert_eq!(info.app_version, build_deployment_info().app_version);
-    assert!(!info.app_version.is_empty());
+    assert_ne!(info.app_version, "");
 }
 
 /// The gate-free global readers answer from the global DB: receipt,
@@ -4042,7 +4047,7 @@ async fn s20c_store_queue_batch_enqueues_on_store_db_default_tenant() {
             ),
         ]
     );
-    assert!(s20c_global_queue(&ctx).await.is_empty());
+    assert_eq!(s20c_global_queue(&ctx).await, []);
 }
 
 /// Desktop policy content pin: single and batch writes enqueue on the

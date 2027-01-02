@@ -150,7 +150,7 @@ fn gift_card(balance_minor: i64, status: &str, expiry_date: Option<&str>) -> Gif
         current_balance_minor: balance_minor,
         currency: "IDR".into(),
         status: status.into(),
-        issued_to: String::new(),
+        issued_to: String::default(),
         issue_date: "2026-01-01T00:00:00.000Z".into(),
         expiry_date: expiry_date.map(str::to_owned),
         created_by: None,
@@ -318,10 +318,11 @@ fn missing_dependency_names_exact_dep_and_load_recovers_after_registration() {
 }
 
 #[test]
-fn lifecycle_replay_is_idempotent_and_restarts_after_stop() {
+fn lifecycle_replay_refuses_double_start_and_restarts_after_stop() {
     // Replay discipline under the kernel's retry semantics: a retried
-    // start_all skips already-started modules instead of refusing, so
-    // the property that matters is that no lifecycle hook re-runs on
+    // start_all after a FULL start is refused (only a retry after a
+    // partial start resumes), and the property that matters is that
+    // no lifecycle hook re-runs on
     // replay -- once issuance/redemption handlers register in on_load
     // or on_start, a replay that re-ran them could double-register a
     // redemption handler and debit a card twice for one sale. A stray
@@ -417,14 +418,30 @@ fn lifecycle_replay_is_idempotent_and_restarts_after_stop() {
         "stray load_all while started must not re-run on_load"
     );
 
-    // Replay: the retried start_all succeeds by skipping
-    // already-started modules, without re-running any on_start.
-    kernel
+    // Replay: the retried start_all after a full start is refused,
+    // without re-running any on_start.
+    let err = kernel
         .start_all()
-        .expect("replayed start_all is idempotent");
-    kernel
+        .expect_err("replayed start_all after a full start is refused");
+    assert!(
+        matches!(
+            err,
+            platform_kernel::KernelError::Internal(ref msg)
+                if msg == "kernel is already started; stop_all before starting again"
+        ),
+        "unexpected replay refusal: {err:?}"
+    );
+    let err = kernel
         .start_all()
-        .expect("second replayed start_all is idempotent");
+        .expect_err("second replayed start_all is refused the same way");
+    assert!(
+        matches!(
+            err,
+            platform_kernel::KernelError::Internal(ref msg)
+                if msg == "kernel is already started; stop_all before starting again"
+        ),
+        "unexpected replay refusal: {err:?}"
+    );
     assert!(kernel.is_started());
     assert_eq!(
         kernel.all_statuses().get("giftcards"),
@@ -1256,7 +1273,7 @@ fn issue_input_door_order_created_by_and_expiry() {
     );
     assert_eq!(
         refusal_field(with(&|i| {
-            i.card_number = String::new();
+            i.card_number = String::default();
             i.currency = "ID".into();
         })),
         "card_number",
@@ -1272,7 +1289,7 @@ fn issue_input_door_order_created_by_and_expiry() {
     );
     assert_eq!(
         refusal_field(with(&|i| {
-            i.created_by = String::new();
+            i.created_by = String::default();
             i.expiry_date = Some("not-a-date".into());
         })),
         "created_by",
@@ -1409,19 +1426,19 @@ fn validation_takes_owned_text_and_manifest_contract_is_exact() {
 }
 
 /// The manifest pins above parse generic JSON, so they cannot see the
-/// kernel schema, mirroring the reporting and promotions stubs:
-/// `ModuleManifest` denies unknown fields and `validate` refuses an
-/// empty name and a non-semver version, so a manifest drifting past
-/// those rules is one tooling rejects while this crate stays green.
-/// Parse the shipped file through the kernel type itself and pin every
-/// typed field exactly. In particular the stub owns no stores — card
-/// tables and SQL live in kasirmu-core inside the settlement
-/// transaction — so it must claim no `database_namespace` table
-/// prefix: a `sales_` prefix would pass generic-JSON pins and kernel
-/// format validation alike while silently claiming the sales
+/// kernel schema: `ModuleManifest` denies unknown fields and
+/// `validate` refuses an empty name and a non-semver version, so a
+/// manifest drifting past those rules is one tooling rejects while
+/// this crate stays green. Parse the shipped file through the kernel
+/// type itself and pin every typed field exactly. In particular this
+/// module owns no stores — command bodies sit below the bridge doors
+/// while card tables and SQL live in kasirmu-core inside the
+/// settlement transaction — so it must claim no `database_namespace`
+/// table prefix: a `sales_` prefix would pass generic-JSON pins and
+/// kernel format validation alike while silently claiming the sales
 /// namespace redemption is evaluated against. Description and author
-/// are pinned exactly, not by substring or omission, so the stub
-/// claim tooling reads can only change deliberately.
+/// are pinned exactly, not by substring or omission, so the
+/// placement claim tooling reads can only change deliberately.
 #[test]
 fn manifest_passes_kernel_validation_with_exact_typed_fields() {
     use platform_kernel::ModuleManifest;
@@ -1438,8 +1455,9 @@ fn manifest_passes_kernel_validation_with_exact_typed_fields() {
     assert_eq!(
         manifest.description,
         "Gift card issuance, balance tracking, redemption, and \
-         transaction history. Stub: lifecycle only, domain logic not \
-         yet migrated out of modules/loyalty."
+         transaction history. Command bodies below the bridge doors; \
+         card tables stay in kasirmu-core, types and pure rules in \
+         foundation."
     );
     assert_eq!(manifest.author, "kasir.mu contributors");
     assert_eq!(manifest.dependencies, GiftCardsModule::new().dependencies());
@@ -1461,7 +1479,12 @@ fn manifest_passes_kernel_validation_with_exact_typed_fields() {
     // grants, so the declared grant set stays empty until a
     // repository migration widens it deliberately.
     assert!(GiftCardsModule::new().namespace_grants().is_empty());
-    assert!(GiftCardsModule::default().namespace_grants().is_empty());
+    // Unit-struct construction (clippy::default_constructed_unit_structs);
+    // the Default derive stays pinned by the bound assertion, since
+    // removing it would otherwise compile clean.
+    fn assert_default<T: Default>() {}
+    assert_default::<GiftCardsModule>();
+    assert!(GiftCardsModule.namespace_grants().is_empty());
 }
 
 #[test]
@@ -2665,7 +2688,7 @@ fn sale_store_scope_admits_agreement_on_blank_store_identity() {
     // the legacy unstamped sale still admit, so the hazard is
     // specifically agreement on an unvalidated identity.
     let mut blank_stamped = settlement_row(10_000);
-    blank_stamped.store_id = Some(String::new());
+    blank_stamped.store_id = Some(String::default());
     for resolved in [None, Some("store-1")] {
         assert_eq!(
             refusal_field(models::validate_sale_for_redemption(

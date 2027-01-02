@@ -8,7 +8,7 @@ next: none | perf: N/A
 
 use crate::error::TerminalError;
 use crate::models::Terminal;
-use foundation::identity::{is_blank_identity, validate_identity_exact};
+use foundation::identity::{is_blank_identity, present_verbatim, validate_identity_exact};
 use kasirmu_core::db::Store;
 use kasirmu_core::db::namespaced::{Grants, ModuleId, NamespacedStore};
 use rusqlite::Connection;
@@ -178,8 +178,7 @@ impl<'a> TerminalRepository<'a> {
                     id: row.get(0)?,
                     name: row.get(1)?,
                     device_id: row.get(2)?,
-                    terminal_secret: row
-                        .get::<_, Option<String>>(3)?
+                    terminal_secret: present_verbatim(row.get::<_, Option<String>>(3)?)
                         .filter(|secret| !is_blank_terminal_identity(secret)),
                     // Exact projection below, once the row is in hand:
                     // a corrupt flag refuses the lookup, secret included.

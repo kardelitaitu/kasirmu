@@ -61,7 +61,7 @@ fn a_granted_requirement_is_satisfied() {
     let m = ModuleCapabilities::none()
         .require(cap("read:inventory"))
         .grant(cap("read:inventory"));
-    assert!(m.missing().is_empty());
+    assert_eq!(m.missing(), [] as [&crate::capability::Capability; 0]);
     assert!(m.is_satisfied());
 }
 
@@ -104,7 +104,7 @@ fn verify_all_passes_when_every_requirement_is_granted() {
             .grant(cap("read:sales")),
     );
     assert!(reg.verify_all().is_ok());
-    assert!(reg.unsatisfied().is_empty());
+    assert_eq!(reg.unsatisfied(), []);
 }
 
 #[test]

@@ -133,7 +133,7 @@ fn pool_clone_serializes_access() {
     assert_send_sync::<Pool>();
 
     // Explicitly drop to prove the type is usable.
-    drop(_guard);
+    drop(_guard); // skipcq: RS-E1011 -- not a Copy type; early drop releases the pool lock
 
     // After dropping, pool2 can acquire.
     let conn = pool2.conn().unwrap();

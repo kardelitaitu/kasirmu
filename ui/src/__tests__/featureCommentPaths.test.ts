@@ -56,7 +56,7 @@ const FEATURES = path.join(ROOT, 'ui/src/features');
  *  exemption is required rather than convenient. */
 const HISTORICAL_STAMP = /AS OF\s+[0-9a-f]{7,}|fix(?:ed)?\s+[0-9a-f]{7,}/;
 /** Repo-relative prefixes worth resolving. Anything else is prose. */
-const PREFIXES = ['.agents/', 'ui/src/', 'crates/', 'docs/', 'scripts/', 'shared-ui/'];
+const PREFIXES = ['.agents/', 'ui/src/', 'crates/', 'docs/', 'scripts/', 'shared-ui/', 'foundation/'];
 
 function walk(dir: string, out: string[] = []): string[] {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -118,6 +118,39 @@ function backticked(source: string): string[] {
   return [...found];
 }
 
+/** The comment text on one line, given whether a block comment was already
+ *  open, and whether one is open after it. */
+function commentOnLine(line: string, inBlock: boolean): { comment: string; inBlock: boolean } {
+  if (inBlock) {
+    const end = line.indexOf('*/');
+    return {
+      comment: end === -1 ? line : line.slice(0, end),
+      inBlock: end === -1,
+    };
+  }
+  const lineAt = line.indexOf('//');
+  const blockAt = line.indexOf('/*');
+  if (blockAt !== -1 && (lineAt === -1 || blockAt < lineAt)) {
+    const end = line.indexOf('*/', blockAt + 2);
+    return {
+      comment: end === -1 ? line.slice(blockAt) : line.slice(blockAt, end),
+      inBlock: end === -1,
+    };
+  }
+  if (lineAt !== -1) return { comment: line.slice(lineAt), inBlock: false };
+  return { comment: '', inBlock: false };
+}
+
+/** Add every bare repo-prefixed path token in one comment to `found`. */
+function collectBarePrefixed(comment: string, found: Set<string>): void {
+  for (const m of comment.matchAll(/((\.agents|ui\/src|crates|docs|scripts|shared-ui)\/[A-Za-z0-9_.\/-]+)/g)) {
+    const raw = m[1]!;
+    const cleaned = raw.replace(/[:\d].*$/, '').replace(/[.,;)]$/, '');
+    if (!/\.[a-z]{2,4}$/.test(cleaned)) continue;   // needs a file extension
+    found.add(cleaned);
+  }
+}
+
 /**
  * The BARE spelling, which round 153's docblock recorded as blind and then PROVED blind
  * by re-introducing the defect with the path un-quoted — the guard passed.
@@ -148,41 +181,106 @@ function barePrefixed(source: string): string[] {
   const allLines = source.split('\n');
   for (let li = 0; li < allLines.length; li += 1) {
     const line = allLines[li]!;
-    let comment = '';
-    if (inBlock) {
-      const end = line.indexOf('*/');
-      comment = end === -1 ? line : line.slice(0, end);
-      if (end !== -1) inBlock = false;
-    } else {
-      const lineAt = line.indexOf('//');
-      const blockAt = line.indexOf('/*');
-      if (blockAt !== -1 && (lineAt === -1 || blockAt < lineAt)) {
-        const end = line.indexOf('*/', blockAt + 2);
-        comment = end === -1 ? line.slice(blockAt) : line.slice(blockAt, end);
-        if (end === -1) inBlock = true;
-      } else if (lineAt !== -1) {
-        comment = line.slice(lineAt);
-      }
-    }
+    const scanned = commentOnLine(line, inBlock);
+    inBlock = scanned.inBlock;
+    const comment = scanned.comment;
     if (!comment) continue;
     if (/[*<>]/.test(comment)) continue;   // a glob or a template
-    // The SAME exemption the backticked pass carries, and it is load-bearing here rather
-    // than decorative: a deleted predecessor is a claim that the file is GONE, which no
+    // The SAME exemption the backticked pass carries, and it is load-bearing here
+    // rather than decorative: a deleted predecessor is a claim that the file is GONE, which no
     // `existsSync` can satisfy. `ScaleIndicator.css`'s note is exactly that shape — the
     // sentence reads "since deleted (338c15c01, …)" on the line AFTER the path, so the
     // window has to look forward as well as back.
     const window = [allLines[li - 1] ?? '', line, allLines[li + 1] ?? ''].join(' ');
     if (/deleted|removed|retired/.test(window)) continue;
-    for (const m of comment.matchAll(/((\.agents|ui\/src|crates|docs|scripts|shared-ui)\/[A-Za-z0-9_.\/-]+)/g)) {
-      const raw = m[1]!;
-      const cleaned = raw.replace(/[:\d].*$/, '').replace(/[.,;)]$/, '');
-      if (!/\.[a-z]{2,4}$/.test(cleaned)) continue;   // needs a file extension
-      found.add(cleaned);
-    }
+    collectBarePrefixed(comment, found);
   }
   return [...found];
 }
 
+
+interface SameFileCitation {
+  at: number;
+  from: number;
+  to: number;
+  line: string;
+}
+
+/** Whether a table row cites a FOREIGN TYPE — a `|`-delimited row naming a
+ *  PascalCase identifier in a `field` column, or sitting under a header that
+ *  does. Such a row cites that type's file, not this one: `ReceiptConfig` is
+ *  a Rust struct in receipt.rs and the cited line resolves there (verified). */
+function isForeignTableRow(lines: string[], i: number, t: string): boolean {
+  if (!t.startsWith('* |') && !t.startsWith('|')) return false;
+  if (/\|[^|]*\b[A-Z][A-Za-z]+\b[^|]*\|/.test(t)) return true;
+  // The ROW may name no type while the HEADER does — receiptLogic.ts's knob
+  // table sits under a header naming `ReceiptConfig field`.
+  // Walk up to the header row and apply the same test.
+  for (let up = 1; up <= 6 && i - up >= 0; up += 1) {
+    const hdr = lines[i - up]!.trim();
+    if (!hdr.startsWith('* |') && !hdr.startsWith('|')) break;
+    if (/\|[^|]*\b[A-Z][A-Za-z]+\b[^|]*\|/.test(hdr) && /field|type|struct|config/i.test(hdr)) return true;
+  }
+  return false;
+}
+
+/** Whether the surrounding comment BLOCK names a foreign file. receiptLogic.ts's
+ *  knob table names `receipt.rs` on one line and cites its fields on the next,
+ *  and the cited line resolves there — verified. Walk up to the block's start
+ *  (a blank line or a non-comment line ends it). */
+function commentBlockNamesForeignFile(lines: string[], i: number): boolean {
+  for (let up = 1; up <= 12 && i - up >= 0; up += 1) {
+    const prev = lines[i - up]!.trim();
+    // Table rows (`| knob | field |`) carry no comment marker, so they must not
+    // break the walk: receiptLogic.ts's knob table cites a field on a row whose
+    // header names `receipt.rs` three lines up.
+    const isTableRow = prev.startsWith('|') || prev.startsWith('* |');
+    if (prev === '') break;
+    if (!isTableRow && !prev.startsWith('//') && !prev.startsWith('*') && !prev.startsWith('/*')) break;
+    if (/\.[a-z]{2,4}[):,]/.test(prev) || /[A-Za-z0-9_/-]+\.[a-z]{2,4}\s*:\s*\d/.test(prev)) return true;
+  }
+  return false;
+}
+
+/** Whether a comment line's citations belong to another file, not this one. */
+function citesForeignFile(lines: string[], i: number, line: string, t: string): boolean {
+  // A citation to another FILE is out of scope here by definition. Two spellings:
+  //   * a path-and-line token — the path and the number on one token;
+  //   * a bare line cite whose COMMENT BLOCK names the file, which
+  //     receiptLogic.ts uses. The second was a measured false positive: the
+  //     cited line resolves to the claimed field in receipt.rs, exactly as claimed.
+  if (/[A-Za-z0-9_/-]+\.[a-z]{2,4}\s*:\s*\d/.test(line)) return true;
+  if (/\.[a-z]{2,4}[):,]/.test(line)) return true;
+  // A line naming OTHER components/files by prose cites THEIR lines, not this
+  // file's. `[A-Z][A-Za-z]+(Screen|Modal|Card|Panel|View|Menu)` is the house
+  // naming convention.
+  const foreignNames = line.match(/[A-Z][A-Za-z]+(?:Screen|Modal|Card|Panel|View|Menu|Settings)/g) ?? [];
+  if (foreignNames.length >= 1) return true;
+  if (isForeignTableRow(lines, i, t)) return true;
+  return commentBlockNamesForeignFile(lines, i);
+}
+
+/** Collect the same-file citations on one line of `lines` into `found`. */
+function collectSameFileCitationsOnLine(
+  lines: string[],
+  line: string,
+  i: number,
+  found: SameFileCitation[],
+): void {
+  const t = line.trim();
+  if (!t.startsWith('//') && !t.startsWith('*')) return;
+  if (citesForeignFile(lines, i, line, t)) return;
+  // A bare line cite or range, NOT preceded by a filename/extension or a digit —
+  // so a cross-file token and a named-handler cite are cross-file and skipped.
+  const re = /(^|[^A-Za-z0-9_.]):(\d{2,4})(?:-(\d{2,4}))?/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(line)) !== null) {
+    const from = Number(m[2]);
+    const to = m[3] ? Number(m[3]) : from;
+    if (from < 1 || to > lines.length) continue;   // points past EOF
+    found.push({ at: i + 1, from, to, line: t.slice(0, 110) });
+  }
+}
 
 /**
  * Same-file line citations (`:914-918`, `usePosHeldCarts :426`) and whether the cited
@@ -240,67 +338,95 @@ function barePrefixed(source: string): string[] {
  *   * A cite into a file OUTSIDE the repo (a vendored path, a URL) cannot resolve
  *     and is skipped rather than failed.
  */
-function sameFileCitations(source: string): Array<{ at: number; from: number; to: number; line: string }> {
-  const found: Array<{ at: number; from: number; to: number; line: string }> = [];
+function sameFileCitations(source: string): SameFileCitation[] {
+  const found: SameFileCitation[] = [];
   const lines = source.split('\n');
-  // `:NNN` or `:NNN-MMM`, NOT preceded by a filename/extension or a digit — so
-  // `CartPanel.test.tsx:316/:324` and `usePosHeldCarts :426` are cross-file and skipped.
-  const re = /(^|[^A-Za-z0-9_.]):(\d{2,4})(?:-(\d{2,4}))?/g;
   lines.forEach((line, i) => {
-    const t = line.trim();
-    if (!t.startsWith('//') && !t.startsWith('*')) return;
-    // A citation to another FILE is out of scope here by definition. Two spellings:
-    //   * `name.ts:NN` — the path and the number on one token;
-    //   * a bare `:NN` whose COMMENT BLOCK names the file (`ReceiptConfig`
-    //     (receipt.rs:175-198) ... field (:193)), which receiptLogic.ts uses. The
-    //     second was a measured false positive: cited :193 resolves to
-    //     `pub grouping: ThousandSeparator` in receipt.rs, exactly as claimed.
-    if (/[A-Za-z0-9_/-]+\.[a-z]{2,4}\s*:\s*\d/.test(line)) return;
-    if (/\.[a-z]{2,4}[):,]/.test(line)) return;
-    // A line naming OTHER components/files by prose (`ProductLookupScreen at :91,
-    // PosScreen at :143 and RestaurantMenu at :185`) cites THEIR lines, not this file's.
-    // `[A-Z][A-Za-z]+(Screen|Modal|Card|Panel|View|Menu)` is the house naming convention.
-    const foreignNames = line.match(/[A-Z][A-Za-z]+(?:Screen|Modal|Card|Panel|View|Menu|Settings)/g) ?? [];
-    if (foreignNames.length >= 1) return;
-    // A table row about a FOREIGN TYPE — `| knob | ReceiptConfig field | ... |` — cites
-    // that type's file, not this one. `ReceiptConfig` is a Rust struct in receipt.rs and
-    // the cited :193 resolves to `pub grouping: ThousandSeparator` there (verified).
-    // Detected as a `|`-delimited row naming a PascalCase identifier in a `field` column.
-    if (t.startsWith('* |') || t.startsWith('|')) {
-      if (/\|[^|]*\b[A-Z][A-Za-z]+\b[^|]*\|/.test(t)) return;
-      // The ROW may name no type while the HEADER does — receiptLogic.ts's
-      // `| grouping | :193 \`grouping\` | ... |` sits under `| knob | ReceiptConfig field |`.
-      // Walk up to the header row and apply the same test.
-      for (let up = 1; up <= 6 && i - up >= 0; up += 1) {
-        const hdr = lines[i - up]!.trim();
-        if (!hdr.startsWith('* |') && !hdr.startsWith('|')) break;
-        if (/\|[^|]*\b[A-Z][A-Za-z]+\b[^|]*\|/.test(hdr) && /field|type|struct|config/i.test(hdr)) return;
-      }
-    }
-    // The surrounding comment BLOCK names a foreign file. receiptLogic.ts's knob table
-    // names `receipt.rs` on one line and cites its fields as `(:193)` on the next, and
-    // cited :193 resolves to `pub grouping: ThousandSeparator` there — verified. Walk
-    // up to the block's start (a blank line or a non-comment line ends it).
-    for (let up = 1; up <= 12 && i - up >= 0; up += 1) {
-      const prev = lines[i - up]!.trim();
-      // Table rows (`| knob | field |`) carry no comment marker, so they must not
-      // break the walk: receiptLogic.ts's knob table cites `(:193)` on a row whose
-      // header names `receipt.rs` three lines up.
-      const isTableRow = prev.startsWith('|') || prev.startsWith('* |');
-      if (prev === '') break;
-      if (!isTableRow && !prev.startsWith('//') && !prev.startsWith('*') && !prev.startsWith('/*')) break;
-      if (/\.[a-z]{2,4}[):,]/.test(prev) || /[A-Za-z0-9_/-]+\.[a-z]{2,4}\s*:\s*\d/.test(prev)) return;
-    }
-    let m: RegExpExecArray | null;
-    re.lastIndex = 0;
-    while ((m = re.exec(line)) !== null) {
-      const from = Number(m[2]);
-      const to = m[3] ? Number(m[3]) : from;
-      if (from < 1 || to > lines.length) continue;   // points past EOF
-      found.push({ at: i + 1, from, to, line: t.slice(0, 110) });
-    }
+    collectSameFileCitationsOnLine(lines, line, i, found);
   });
   return found;
+}
+
+/** Identifiers a citation comment names, which the cited line must mention. */
+function namedIdentifiers(citeLine: string): Set<string> {
+  const named = new Set<string>();
+  for (const m of citeLine.matchAll(/`([^`]+)`/g)) {
+    for (const id of m[1]!.match(/[A-Za-z_$][A-Za-z0-9_$]{2,}/g) ?? []) named.add(id);
+  }
+  for (const id of citeLine.match(/[A-Za-z_$][A-Za-z0-9_$]{6,}/g) ?? []) named.add(id);
+  named.delete('function'); named.delete('return'); named.delete('undefined');
+  // Broaden: identifiers from the WHOLE comment line, deduped, plus the named set.
+  for (const id of citeLine.match(/[A-Za-z_$][A-Za-z0-9_$]{4,}/g) ?? []) named.add(id);
+  return named;
+}
+
+/** Classify every same-file citation in `files` as in range or to review. */
+function classifySameFileCitations(
+  files: string[],
+): { total: number; inRange: number; suspicious: string[] } {
+  let total = 0;
+  let inRange = 0;
+  const suspicious: string[] = [];
+
+  for (const file of files) {
+    const source = fs.readFileSync(file, 'utf-8');
+    const lines = source.split('\n');
+    for (const cite of sameFileCitations(source)) {
+      total += 1;
+      const named = namedIdentifiers(cite.line);
+      const window = lines.slice(cite.from - 1, cite.to).join('\n');
+      const hits = [...named].filter((n) => window.includes(n));
+      if (hits.length > 0) inRange += 1;
+      else {
+        suspicious.push(
+          `${path.relative(ROOT, file).split(path.sep).join('/')}:${cite.at} cites :${cite.from}` +
+            `${cite.to !== cite.from ? '-' + cite.to : ''}, which reads: ` +
+            (lines[cite.from - 1] ?? '<EOF>').trim().slice(0, 70),
+        );
+      }
+    }
+  }
+  return { total, inRange, suspicious };
+}
+
+/** Whether a same-file citation points at a blank/punctuation-only line or
+ *  past EOF — the no-false-positive subset that is enforced. */
+function isDanglingSameFileCite(lines: string[], cite: SameFileCitation): boolean {
+  // A HISTORICAL reference is a claim about the past, not a pointer: the
+  // `deleted|removed|retired` exemption the two path passes already carry, extended
+  // to line numbers. EodReportScreen.tsx:27 reads 'was :154 and :187 at tip
+  // b2247947e' — those were never meant to resolve here.
+  const context = [lines[cite.at - 2] ?? '', lines[cite.at - 1] ?? ''].join(' ').toLowerCase();
+  if (/\b(was|were|formerly|previously|used to|at tip)\b/.test(context)) return false;
+  // PUNCTUATION-ONLY is the second no-false-positive class: no comment can be
+  // citing a line whose whole content is `}` or `});`. Measured 2026-10-18
+  // (round 132): 7 of the 154 heuristic candidates land on exactly that, and all
+  // seven were genuinely drifted; the other 147 stay only reported.
+  const slice = lines.slice(cite.from - 1, cite.to);
+  const punctuationOnly = slice.length > 0 && slice.every((l) => /^[\s)\]};,]*$/.test(l));
+  // `slice.every(... === '')` used to sit here beside `punctuationOnly` and was
+  // fully subsumed by it: a blank line is whitespace, and `/^[\s)\];,]*$/` matches
+  // whitespace. Two spellings of one test, and the redundant one read as though it
+  // covered a class the other did not.
+  return cite.from > lines.length || punctuationOnly;
+}
+
+/** Every dangling same-file citation in `files`, addressed for the report. */
+function collectDanglingSameFileCitations(files: string[]): string[] {
+  const dangling: string[] = [];
+  for (const file of files) {
+    const source = fs.readFileSync(file, 'utf-8');
+    const lines = source.split('\n');
+    for (const cite of sameFileCitations(source)) {
+      if (isDanglingSameFileCite(lines, cite)) {
+        dangling.push(
+          `${path.relative(ROOT, file).split(path.sep).join('/')}:${cite.at} cites :${cite.from}` +
+            `${cite.to !== cite.from ? '-' + cite.to : ''} — ${cite.line}`,
+        );
+      }
+    }
+  }
+  return dangling;
 }
 
 describe('feature-source comments cite same-file lines that still hold', () => {
@@ -312,37 +438,7 @@ describe('feature-source comments cite same-file lines that still hold', () => {
     // 2026-10-18 (round 131) reported the total and the in-range total, and BOTH
     // numbers are asserted: the second is what stops a future refactor from
     // shrinking the extractor until 'zero offenders' is vacuous.
-    let total = 0;
-    let inRange = 0;
-    const suspicious: string[] = [];
-
-    for (const file of files) {
-      const source = fs.readFileSync(file, 'utf-8');
-      const lines = source.split('\n');
-      for (const cite of sameFileCitations(source)) {
-        total += 1;
-        // Identifiers the comment names, which the cited line must mention.
-        const named = new Set<string>();
-        for (const m of cite.line.matchAll(/`([^`]+)`/g)) {
-          for (const id of m[1]!.match(/[A-Za-z_$][A-Za-z0-9_$]{2,}/g) ?? []) named.add(id);
-        }
-        for (const id of cite.line.match(/[A-Za-z_$][A-Za-z0-9_$]{6,}/g) ?? []) named.add(id);
-        named.delete('function'); named.delete('return'); named.delete('undefined');
-
-        const window = lines.slice(cite.from - 1, cite.to).join('\n');
-        // Broaden: identifiers from the WHOLE comment line, deduped, plus the named set.
-        for (const id of cite.line.match(/[A-Za-z_$][A-Za-z0-9_$]{4,}/g) ?? []) named.add(id);
-        const hits = [...named].filter((n) => window.includes(n));
-        if (hits.length > 0) inRange += 1;
-        else {
-          suspicious.push(
-            `${path.relative(ROOT, file).split(path.sep).join('/')}:${cite.at} cites :${cite.from}` +
-              `${cite.to !== cite.from ? '-' + cite.to : ''}, which reads: ` +
-              (lines[cite.from - 1] ?? '<EOF>').trim().slice(0, 70),
-          );
-        }
-      }
-    }
+    const { total, inRange, suspicious } = classifySameFileCitations(files);
 
     console.info(`[featureCommentPaths] same-file citations: ${total} total, ${inRange} in range, ${total - inRange} to review`);
     // ⚠️ THE REPORT MUST ACTUALLY BE PRINTED. `suspicious` was filled and never read
@@ -394,37 +490,7 @@ describe('feature-source comments cite same-file lines that still hold', () => {
     // blank. No comment can be citing a blank line correctly. That is a true invariant
     // with no false positives, and it is the half that grows monotonically — a file
     // that SHRINKS turns correct citations into dangling ones.
-    const dangling: string[] = [];
-    for (const file of files) {
-      const source = fs.readFileSync(file, 'utf-8');
-      const lines = source.split('\n');
-      for (const cite of sameFileCitations(source)) {
-        // A HISTORICAL reference is a claim about the past, not a pointer: the
-        // `deleted|removed|retired` exemption the two path passes already carry, extended
-        // to line numbers. EodReportScreen.tsx:27 reads 'was :154 and :187 at tip
-        // b2247947e' — those were never meant to resolve here.
-        const context = [lines[cite.at - 2] ?? '', lines[cite.at - 1] ?? ''].join(' ').toLowerCase();
-        if (/\b(was|were|formerly|previously|used to|at tip)\b/.test(context)) continue;
-        // PUNCTUATION-ONLY is the second no-false-positive class: no comment can be
-        // citing a line whose whole content is `}` or `});`. Measured 2026-10-18
-        // (round 132): 7 of the 154 heuristic candidates land on exactly that, and all
-        // seven were genuinely drifted; the other 147 stay only reported.
-        const punctuationOnly = (from: number, to: number) => {
-          const s = lines.slice(from - 1, to);
-          return s.length > 0 && s.every((l) => /^[\s)\]};,]*$/.test(l));
-        };
-        // `slice.every(... === '')` used to sit here beside `punctuationOnly` and was
-        // fully subsumed by it: a blank line is whitespace, and `/^[\s)\];,]*$/` matches
-        // whitespace. Two spellings of one test, and the redundant one read as though it
-        // covered a class the other did not.
-        if (cite.from > lines.length || punctuationOnly(cite.from, cite.to)) {
-          dangling.push(
-            `${path.relative(ROOT, file).split(path.sep).join('/')}:${cite.at} cites :${cite.from}` +
-              `${cite.to !== cite.from ? '-' + cite.to : ''} — ${cite.line}`,
-          );
-        }
-      }
-    }
+    const dangling = collectDanglingSameFileCitations(files);
     expect(
       dangling.sort(),
       `feature comment(s) cite a line that is blank or past the end of the file. The ` +
@@ -433,9 +499,125 @@ describe('feature-source comments cite same-file lines that still hold', () => {
   });
 });
 
+interface CrossFileCitation {
+  at: number;
+  file: string;
+  from: number;
+  to: number;
+  line: string;
+}
+
+/** Whether a cross-file citation is a HISTORICAL reference — a claim about
+ *  the past, not a pointer at the working tree. */
+function isHistoricalCrossFileCite(lines: string[], i: number, tr: string): boolean {
+  // A HISTORICAL reference is a claim about the past, not a pointer. Same word
+  // list as the same-file pass, widened to the comment BLOCK (the marker can sit
+  // a line or two above the token), because both measured instances read that way:
+  // "Moved verbatim out of KdsScreen.tsx:913-923" and the saveDiff block.
+  let blockStart = i;
+  for (let up = 1; up <= 12 && i - up >= 0; up += 1) {
+    const prev = lines[i - up]!.trim();
+    if (prev === "") break;
+    if (!prev.startsWith("//") && !prev.startsWith("*") && !prev.startsWith("/*")) break;
+    blockStart = i - up;
+  }
+  const block = lines.slice(blockStart, i + 1).join(" ").toLowerCase();
+  // HISTORY WORDS ARE READ ON THE CITE LINE ONLY (2026-10-26, round 26).
+  //
+  // This used to search the whole 12-line block, and `was`/`were` are far too common
+  // for that: measured over the widened population, 150 of 390 citations were dropped
+  // on the block scan, and **113 of them for a history word in an unrelated sentence**
+  // (one whole paragraph in `features/index.ts` was ungraded because a neighbouring
+  // clause said "was implied to be the add-on"). Six of the rescued set were genuinely
+  // stale -- PosScreen.tsx:891 pointed at `),`, PaymentModal.tsx:1630 at a blank line --
+  // which is the same drift the pass exists to catch.
+  //
+  // The measured cases this exemption was written FOR still work: "Moved verbatim out
+  // of KdsScreen.tsx:913-923" carries its verb on the cite line, as does "Two sites
+  // BUILT this string by hand" (graded by the past-tense arm below). The `AS OF <sha>`
+  // test stays block-wide on purpose -- its anchor is a commit, not a verb, and it can
+  // legitimately sit in the header above the token.
+  // The tense is read from the cite line AND from the one line above it, because a
+  // citation is often a LIST ITEM under a header that carries the verb:
+  //   *   Two sites BUILT this string by hand, identically:
+  //   *     PaymentModal.tsx:1113   (the hold on the payment path)
+  // One line, not the block: the block scan is what dropped 113 unrelated citations,
+  // and every measured historical case spells its verb within one line of the token.
+  const citeLine = ((lines[i - 1] ?? "") + " " + tr).toLowerCase();
+  if (/\b(moved|was|were|formerly|previously|used to|at tip|deleted|removed|retired)\b/.test(citeLine)) return true;
+  // `AS OF <sha>^` is the SECOND historical spelling, and the word list alone does
+  // NOT cover it. Measured 2026-10-18 (round 185): the eight KDS extractee headers
+  // read "Extracted verbatim from KdsScreen.tsx:718-855 AS OF 7d0dc4d60^" — three of
+  // them contain none of the words above, so a word-list-only exemption would flag
+  // correct citations. The anchor is what makes them historical: a range pinned to a
+  // commit that is COUNTERFACTUAL by construction (`^` = the parent), so it is
+  // SUPPOSED not to resolve against the working tree.
+  if (/\bas of\b/.test(block) && /\b[0-9a-f]{7,}\b/.test(block)) return true;
+  // PAST-TENSE PROSE ABOUT REMOVED CODE is the third spelling, and it is the one
+  // that looks most like a defect. `tableLabel.ts` explains why the helper exists:
+  //
+  //   "Two sites BUILT this string by hand, identically:
+  //      PaymentModal.tsx:1113 ..."
+  //
+  // Those two sites no longer build it — that is the whole point of the note — so the
+  // numbers are correct precisely by NOT resolving. Present tense is the tell, and it
+  // is the discriminating test the two `tableLabel.ts` comments passed differently in
+  // round 185: :12 reads "Both places that render it ALSO add the word" (present) and
+  // its :648 WAS stale; :45 reads "Two sites built this string by hand" (past) and its
+  // :1113 is correctly un-resolvable.
+  //
+  // Deliberately narrow: only verbs that cannot be present tense about live code.
+  if (/\b(built|constructed|interpolated|duplicated|hand-built)\b/.test(citeLine)) return true;
+  return false;
+}
+
+/** Collect the cross-file citations on one line into `found`, threading the
+ *  block-comment depth forward; returns the depth after this line. */
+function collectCrossFileCitationsOnLine(
+  lines: string[],
+  line: string,
+  i: number,
+  found: CrossFileCitation[],
+  blockDepth: number,
+  re: RegExp,
+): number {
+  const openedHere = (line.match(/\/\*/g) ?? []).length;
+  const closedHere = (line.match(/\*\//g) ?? []).length;
+  const wasInBlock = blockDepth > 0;
+  const nextDepth = Math.max(0, blockDepth + openedHere - closedHere);
+  const tr = line.trim();
+  // CSS BLOCK COMMENTS (added 2026-10-27, round 43). A `/* ... */` comment's
+  // CONTINUATION lines begin with bare prose, so the `//`/`*` test skipped them —
+  // and that is exactly where tokens.css keeps its citation list ("and it is used
+  // as a border ... (CartPanel.css:228/:239, ..."). Adding `ui/src/theme` to the
+  // walk therefore changed nothing at first: the file was scanned, its citations
+  // were not extracted. The test is now "inside an open block comment", tracked by
+  // counting /* and */ above the line, so prose lines in a .css file count and code
+  // does not.
+  // BLOCK-COMMENT STATE IS CARRIED, NOT RECOMPUTED. The first version walked
+  // back to line 0 for every line, which made the whole scan quadratic and took
+  // this case past vitest's 10s timeout (measured: 11.4s). `blockDepth` is threaded
+  // forward through forEach instead — one pass, same answer.
+  const isComment = tr.startsWith("//") || tr.startsWith("*") || wasInBlock || openedHere > 0;
+  if (!isComment) return nextDepth;
+  if (isHistoricalCrossFileCite(lines, i, tr)) return nextDepth;
+  let m: RegExpExecArray | null;
+  re.lastIndex = 0;
+  while ((m = re.exec(line)) !== null) {
+    found.push({
+      at: i + 1,
+      file: m[1]!,
+      from: Number(m[2]),
+      to: m[3] ? Number(m[3]) : Number(m[2]),
+      line: tr.slice(0, 110),
+    });
+  }
+  return nextDepth;
+}
+
 /** A resolvable `name.ext:NN` or `name.ext:NN-MM` token inside a comment line. */
-function crossFileCitations(source: string): Array<{ at: number; file: string; from: number; to: number; line: string }> {
-  const found: Array<{ at: number; file: string; from: number; to: number; line: string }> = [];
+function crossFileCitations(source: string): CrossFileCitation[] {
+  const found: CrossFileCitation[] = [];
   const lines = source.split(String.fromCharCode(10));
   // Extensions worth resolving. A token without one (`:NN`) is the same-file pass.
   // EXTENSIONS WIDENED 2026-10-26 (round 26). `.go`, `.mjs` and `.yml` were absent, so a
@@ -448,94 +630,7 @@ function crossFileCitations(source: string): Array<{ at: number; file: string; f
   const re = /([A-Za-z0-9_./-]+\.(?:tsx?|css|rs|py|sh|json|sql|md|ftl|toml|html|go|mjs|cjs|ya?ml))\s*:\s*(\d{2,4})(?:-(\d{2,4}))?/g;
   let blockDepth = 0;
   lines.forEach((line, i) => {
-    const openedHere = (line.match(/\/\*/g) ?? []).length;
-    const closedHere = (line.match(/\*\//g) ?? []).length;
-    const wasInBlock = blockDepth > 0;
-    blockDepth = Math.max(0, blockDepth + openedHere - closedHere);
-    const tr = line.trim();
-    // CSS BLOCK COMMENTS (added 2026-10-27, round 43). A `/* ... */` comment's
-    // CONTINUATION lines begin with bare prose, so the `//`/`*` test skipped them —
-    // and that is exactly where tokens.css keeps its citation list ("and it is used
-    // as a border ... (CartPanel.css:228/:239, ..."). Adding `ui/src/theme` to the
-    // walk therefore changed nothing at first: the file was scanned, its citations
-    // were not extracted. The test is now "inside an open block comment", tracked by
-    // counting /* and */ above the line, so prose lines in a .css file count and code
-    // does not.
-    // BLOCK-COMMENT STATE IS CARRIED, NOT RECOMPUTED. The first version walked
-    // back to line 0 for every line, which made the whole scan quadratic and took
-    // this case past vitest's 10s timeout (measured: 11.4s). `blockDepth` is threaded
-    // forward through forEach instead — one pass, same answer.
-    const isComment = tr.startsWith("//") || tr.startsWith("*") || wasInBlock || openedHere > 0;
-    if (!isComment) return;
-    // A HISTORICAL reference is a claim about the past, not a pointer. Same word
-    // list as the same-file pass, widened to the comment BLOCK (the marker can sit
-    // a line or two above the token), because both measured instances read that way:
-    // "Moved verbatim out of KdsScreen.tsx:913-923" and the saveDiff block.
-    let blockStart = i;
-    for (let up = 1; up <= 12 && i - up >= 0; up += 1) {
-      const prev = lines[i - up]!.trim();
-      if (prev === "") break;
-      if (!prev.startsWith("//") && !prev.startsWith("*") && !prev.startsWith("/*")) break;
-      blockStart = i - up;
-    }
-    const block = lines.slice(blockStart, i + 1).join(" ").toLowerCase();
-    // HISTORY WORDS ARE READ ON THE CITE LINE ONLY (2026-10-26, round 26).
-    //
-    // This used to search the whole 12-line block, and `was`/`were` are far too common
-    // for that: measured over the widened population, 150 of 390 citations were dropped
-    // on the block scan, and **113 of them for a history word in an unrelated sentence**
-    // (one whole paragraph in `features/index.ts` was ungraded because a neighbouring
-    // clause said "was implied to be the add-on"). Six of the rescued set were genuinely
-    // stale -- PosScreen.tsx:891 pointed at `),`, PaymentModal.tsx:1630 at a blank line --
-    // which is the same drift the pass exists to catch.
-    //
-    // The measured cases this exemption was written FOR still work: "Moved verbatim out
-    // of KdsScreen.tsx:913-923" carries its verb on the cite line, as does "Two sites
-    // BUILT this string by hand" (graded by the past-tense arm below). The `AS OF <sha>`
-    // test stays block-wide on purpose -- its anchor is a commit, not a verb, and it can
-    // legitimately sit in the header above the token.
-    // The tense is read from the cite line AND from the one line above it, because a
-    // citation is often a LIST ITEM under a header that carries the verb:
-    //   *   Two sites BUILT this string by hand, identically:
-    //   *     PaymentModal.tsx:1113   (the hold on the payment path)
-    // One line, not the block: the block scan is what dropped 113 unrelated citations,
-    // and every measured historical case spells its verb within one line of the token.
-    const citeLine = ((lines[i - 1] ?? "") + " " + tr).toLowerCase();
-    if (/\b(moved|was|were|formerly|previously|used to|at tip|deleted|removed|retired)\b/.test(citeLine)) return;
-    // `AS OF <sha>^` is the SECOND historical spelling, and the word list alone does
-    // NOT cover it. Measured 2026-10-18 (round 185): the eight KDS extractee headers
-    // read "Extracted verbatim from KdsScreen.tsx:718-855 AS OF 7d0dc4d60^" — three of
-    // them contain none of the words above, so a word-list-only exemption would flag
-    // correct citations. The anchor is what makes them historical: a range pinned to a
-    // commit that is COUNTERFACTUAL by construction (`^` = the parent), so it is
-    // SUPPOSED not to resolve against the working tree.
-    if (/\bas of\b/.test(block) && /\b[0-9a-f]{7,}\b/.test(block)) return;
-    // PAST-TENSE PROSE ABOUT REMOVED CODE is the third spelling, and it is the one
-    // that looks most like a defect. `tableLabel.ts` explains why the helper exists:
-    //
-    //   "Two sites BUILT this string by hand, identically:
-    //      PaymentModal.tsx:1113 ..."
-    //
-    // Those two sites no longer build it — that is the whole point of the note — so the
-    // numbers are correct precisely by NOT resolving. Present tense is the tell, and it
-    // is the discriminating test the two `tableLabel.ts` comments passed differently in
-    // round 185: :12 reads "Both places that render it ALSO add the word" (present) and
-    // its :648 WAS stale; :45 reads "Two sites built this string by hand" (past) and its
-    // :1113 is correctly un-resolvable.
-    //
-    // Deliberately narrow: only verbs that cannot be present tense about live code.
-    if (/\b(built|constructed|interpolated|duplicated|hand-built)\b/.test(citeLine)) return;
-    let m: RegExpExecArray | null;
-    re.lastIndex = 0;
-    while ((m = re.exec(line)) !== null) {
-      found.push({
-        at: i + 1,
-        file: m[1]!,
-        from: Number(m[2]),
-        to: m[3] ? Number(m[3]) : Number(m[2]),
-        line: tr.slice(0, 110),
-      });
-    }
+    blockDepth = collectCrossFileCitationsOnLine(lines, line, i, found, blockDepth, re);
   });
   return found;
 }

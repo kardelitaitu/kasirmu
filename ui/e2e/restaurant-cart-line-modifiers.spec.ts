@@ -11,7 +11,7 @@ import { openRestaurantPosWithItem } from './helpers';
 // The override gate is the interesting one because it is a PERMISSION, not a role:
 //
 //   canOverridePrice: hasPermission('sales:override_price', isManager)
-//                                                    (`PosScreen.tsx:1765`)
+//                                                    (`PosScreen.tsx:3409`)
 //
 // `CartPanel.tsx:258-269` explains why the distinction matters: the backend refuses
 // `override_cart_line_price` without that permission, NOT without a manager ROLE — and
@@ -53,7 +53,7 @@ test('the modifier button reports a product that has none', async ({ page }) => 
   await add.click();
 
   // The seeded menu has no modifier groups, and `handleEditModifiers` reports that
-  // (`PosScreen.tsx:1483-1486`) instead of opening an editor with nothing in it. A
+  // (`PosScreen.tsx:1890-1893`) instead of opening an editor with nothing in it. A
   // silent no-op would leave the operator tapping a dead control.
   await expect(
     page.getByText(/modifier/i).first(),

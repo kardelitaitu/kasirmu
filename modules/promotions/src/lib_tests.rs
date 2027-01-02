@@ -192,7 +192,7 @@ fn db_error_converts_with_source_preserved() {
 /// kernel ordered it by.
 #[test]
 fn seeded_lifecycle_sequence_never_fails_or_mutates_identity() {
-    let mut module = PromotionsModule::default();
+    let mut module = PromotionsModule;
     let mut state: u64 = 0x0753_2026_1231;
     for step in 0..256 {
         // Numerical Recipes LCG constants; fixed seed, no entropy source.
@@ -252,7 +252,12 @@ fn error_display_formats_are_exact() {
 #[test]
 fn promotions_module_claims_no_namespace_grants() {
     assert!(PromotionsModule::new().namespace_grants().is_empty());
-    assert!(PromotionsModule::default().namespace_grants().is_empty());
+    // Unit-struct construction (clippy::default_constructed_unit_structs);
+    // the Default derive stays pinned by the bound assertion, since
+    // removing it would otherwise compile clean.
+    fn assert_default<T: Default>() {}
+    assert_default::<PromotionsModule>();
+    assert!(PromotionsModule.namespace_grants().is_empty());
 }
 
 /// The manifest pins above parse generic JSON, so they cannot see the
@@ -522,14 +527,23 @@ fn kernel_replay_and_restart_preserve_exact_grants() {
         Some(&platform_kernel::ModuleStatus::Started)
     );
 
-    // Replay: a retried `start_all` skips already-started modules, so
-    // the second call succeeds without re-running any `on_start` --
-    // the no-double-registration property this pin exists for, under
-    // the kernel's current retry semantics.
+    // Replay: a retried `start_all` after a full start is refused
+    // (only a retry after a partial start resumes), without
+    // re-running any `on_start` -- the no-double-registration
+    // property this pin exists for, under the kernel's current
+    // retry semantics.
     assert_eq!(sales_starts.load(std::sync::atomic::Ordering::SeqCst), 1);
-    kernel
+    let err = kernel
         .start_all()
-        .expect("replayed start_all is idempotent");
+        .expect_err("replayed start_all after a full start is refused");
+    assert!(
+        matches!(
+            err,
+            platform_kernel::KernelError::Internal(ref msg)
+                if msg == "kernel is already started; stop_all before starting again"
+        ),
+        "unexpected replay refusal: {err:?}"
+    );
     assert_eq!(
         sales_starts.load(std::sync::atomic::Ordering::SeqCst),
         1,

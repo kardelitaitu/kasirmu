@@ -138,6 +138,15 @@ const DECLARED: string[] = [
   'features/sales/useBarcodeScanner.ts',
   'features/sales/useCustomerDisplay.ts',
   'features/tables/TableManagementScreen.tsx',
+  // LOAD: loadSections is the mount/token-change effect read extracted from
+  // TableManagementScreen; tokenless it defers the section read until a token
+  // arrives. The addSection mutation in the same file has no bare guard --
+  // its caller gates on the token before calling it.
+  'features/tables/useSectionListState.ts',
+  // LOAD: the feature-settings fetch effect extracted from
+  // TableManagementScreen; tokenless it defers both setting reads until a
+  // token arrives and the optional actions stay hidden, not silently denied.
+  'features/tables/useTableFeatureSettings.ts',
   // LOAD: the SMTP-config fetch effect; a tokenless mount shows the default config
   // and an empty form rather than pretending a save happened.
   'features/settings/EmailReportSettings.tsx',
@@ -148,6 +157,11 @@ const DECLARED: string[] = [
   'features/settings/hooks/useDataSyncDraft.ts',
   'features/settings/screens/CreditFacilityCard.tsx',
   'features/settings/screens/DiagnosticExportCard.tsx',
+  // LOAD: the statements effect re-reads income/balance on period/token change;
+  // tokenless it reads nothing and the cards render their empty states. The
+  // mutations go through the run helper, which reports a missing session with the
+  // auth-required copy instead of returning silently.
+  'features/settings/screens/GeneralLedgerScreen.tsx',
   'features/settings/screens/LocalPaymentSettingsCard.tsx',
   'features/settings/screens/ReceiptFormatSettingsCard.tsx',
   'features/settings/screens/RegionalSettingsCard.tsx',
@@ -156,6 +170,16 @@ const DECLARED: string[] = [
   'features/settings/sections/DiagnosticsSection.tsx',
   'features/settings/sections/GeneralSection.tsx',
   'features/settings/sections/LocalApiSection.tsx',
+  // LOAD: loadKeys is the mount/invalidate effect read; the create and
+  // revoke handlers report a missing session with a toast.
+  'features/settings/sections/LocalApiKeysPanel.tsx',
+  // LOAD: refresh is the mount/poll status read; the save, rotate and
+  // cert-export handlers report a missing session with a toast.
+  'features/settings/sections/LocalApiLanPanel.tsx',
+  // LOAD: loadEndpoints/loadDeliveries are the mount effect reads; the
+  // create/edit, pause, rotate, delete, ping and requeue handlers
+  // report a missing session with a toast.
+  'features/settings/sections/LocalApiWebhooksPanel.tsx',
   'features/settings/workspace-cards/TerminalPreferencesCard.tsx',
   'features/staff/components/RoleAuthoringPanel.tsx',
   'features/staff/components/StaffTrashPanel.tsx',
@@ -184,7 +208,7 @@ function offenders(): string[] {
 
 describe('a bare sessionToken guard is a load, not a silent action', () => {
   it('the set of files with a bare guard is exactly the declared debt', () => {
-    // A DECLARED ledger, not a pass. 64 files carry 153 bare guards and the sweep is
+    // A DECLARED ledger, not a pass. 71 files carry 154 bare guards and the sweep is
     // not done, so the file states which ones rather than pretending the shape is gone.
     //
     // It fails in BOTH directions, which is what makes it a ledger rather than a

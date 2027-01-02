@@ -661,7 +661,7 @@ describe('ShiftManagementScreen write and dismissal flows', () => {
 
     // Escape is the focus trap's own onEscape callback, a different handler
     // from the X and Cancel buttons above.
-    dialog = await open();
+    await open();
     await user.keyboard('{Escape}');
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: 'Open shift' })).not.toBeInTheDocument();
@@ -692,7 +692,7 @@ describe('ShiftManagementScreen write and dismissal flows', () => {
       expect(screen.queryByRole('dialog', { name: 'Record cash payout' })).not.toBeInTheDocument();
     });
 
-    dialog = await open();
+    await open();
     await user.keyboard('{Escape}');
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: 'Record cash payout' })).not.toBeInTheDocument();
@@ -722,7 +722,7 @@ describe('ShiftManagementScreen write and dismissal flows', () => {
       expect(screen.queryByRole('dialog', { name: 'Close shift' })).not.toBeInTheDocument();
     });
 
-    dialog = await open();
+    await open();
     await user.keyboard('{Escape}');
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: 'Close shift' })).not.toBeInTheDocument();
@@ -754,7 +754,7 @@ describe('ShiftManagementScreen write and dismissal flows', () => {
       expect(screen.queryByRole('dialog', { name: 'Shift details' })).not.toBeInTheDocument();
     });
 
-    dialog = await open();
+    await open();
     await user.keyboard('{Escape}');
     await waitFor(() => {
       expect(screen.queryByRole('dialog', { name: 'Shift details' })).not.toBeInTheDocument();

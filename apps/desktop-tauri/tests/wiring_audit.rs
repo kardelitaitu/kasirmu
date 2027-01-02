@@ -450,5 +450,8 @@ fn extract_panics_on_an_unterminated_block() {
 /// assert the list is non-empty, and why this case is stated explicitly here.
 #[test]
 fn extract_returns_nothing_when_the_macro_is_absent() {
-    assert!(extract_handler_commands("fn main() {}\n").is_empty());
+    assert_eq!(
+        extract_handler_commands("fn main() {}\n"),
+        [] as [std::string::String; 0]
+    );
 }

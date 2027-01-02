@@ -41,6 +41,8 @@ fn create_shows_secret_once_and_list_carries_host_not_secret() {
     let debug = format!("{created:?}");
     assert!(debug.contains("<redacted>"), "{debug}");
     assert!(!debug.contains(&created.secret));
+    // The DTO's own Debug redacts the secret prefix and the
+    // tokenised URL query too, not just the full secret.
     assert!(
         !debug.contains(&created.endpoint.secret_prefix),
         "DTO Debug leaked secret_prefix: {debug}"
@@ -53,6 +55,10 @@ fn create_shows_secret_once_and_list_carries_host_not_secret() {
     assert!(
         !dto_debug.contains(&created.endpoint.secret_prefix),
         "WebhookEndpointDto Debug leaked secret_prefix: {dto_debug}"
+    );
+    assert!(
+        !dto_debug.contains("token="),
+        "WebhookEndpointDto Debug leaked tokenised URL query: {dto_debug}"
     );
 
     let listed = list_webhooks(&global, "store-1").unwrap();
@@ -360,7 +366,7 @@ async fn ping_delivers_to_loopback_receiver_and_audits_shape() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let captured = Arc::new(Mutex::new(String::new()));
+    let captured = Arc::new(Mutex::new(String::default()));
     let sink = Arc::clone(&captured);
     tokio::spawn(async move {
         let (mut sock, _) = listener.accept().await.unwrap();

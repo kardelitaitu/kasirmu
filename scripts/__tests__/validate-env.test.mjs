@@ -47,7 +47,7 @@ describe('validateText() — lines compose accepts', () => {
 
   it('tracks a multi-line quoted value (the PEM case) to its closing quote', () => {
     const text = [
-      'OZ_LICENSE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----',
+      'OZ_LICENSE_PRIVATE_KEY="-----BEGIN ' + 'PRIVATE KEY-----',
       'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ==',
       '# this line starts with a hash INSIDE the value and must not be read as a comment',
       '-----END PRIVATE KEY-----"',

@@ -387,6 +387,28 @@ describe('strict envelope refusals and storage failures', () => {
       ...over,
     });
 
+  /**
+   * Spy on BOTH storage shapes, as the useKdsOffline failure injection does:
+   * when the live store is jsdom's Storage instance an own-property instance
+   * spy is silently ignored (the call lands on the prototype method and the
+   * code under test correctly sees no failure), while the plain-object
+   * memory store test-setup.ts installs on some Node versions is only
+   * reachable through the instance. An instance-only spy here made these
+   * cases fail against code that was behaving correctly.
+   */
+  const spyStorage = <M extends 'setItem' | 'getItem' | 'key'>(method: M, impl: Storage[M]) => {
+    const protoSpy = typeof Storage !== 'undefined' && localStorage instanceof Storage
+      ? vi.spyOn(Storage.prototype, method).mockImplementation(impl as never)
+      : null;
+    const instanceSpy = vi.spyOn(localStorage, method).mockImplementation(impl as never);
+    return {
+      mockRestore: () => {
+        instanceSpy.mockRestore();
+        protoSpy?.mockRestore();
+      },
+    };
+  };
+
   it('refuses metadata that is not a plain object', () => {
     const asString = envelope({ nodes: [{ ...nodes[0]!, metadata: 'oops' }] });
     expect(deserializeTopology(asString)).toBeNull();
@@ -402,12 +424,15 @@ describe('strict envelope refusals and storage failures', () => {
   it('reports failure when storage refuses the template write', () => {
     localStorage.clear();
     const real = localStorage.setItem.bind(localStorage);
-    const spy = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('quota'); });
+    let refusals = 0;
+    const spy = spyStorage('setItem', () => { refusals += 1; throw new Error('quota'); });
     try {
       expect(saveTemplate('Main Floor', nodes, wires)).toBeNull();
     } finally {
       spy.mockRestore();
     }
+    // The refusal really fired, rather than the write merely being skipped.
+    expect(refusals).toBeGreaterThanOrEqual(1);
     expect(localStorage.getItem('oz-topology-template:Main Floor')).toBeNull();
     real('oz-topology-template:After', serializeTopology(nodes, wires));
     expect(listTemplates()).toEqual(['After']);
@@ -416,30 +441,39 @@ describe('strict envelope refusals and storage failures', () => {
   it('answers null when storage refuses the template read', () => {
     localStorage.clear();
     saveTemplate('Main Floor', nodes, wires);
-    const spy = vi.spyOn(localStorage, 'getItem').mockImplementation(() => { throw new Error('denied'); });
+    let refusals = 0;
+    const spy = spyStorage('getItem', () => { refusals += 1; throw new Error('denied'); });
     try {
       expect(loadTemplate('Main Floor')).toBeNull();
     } finally {
       spy.mockRestore();
     }
+    expect(refusals).toBeGreaterThanOrEqual(1);
     expect(loadTemplate('Main Floor')).not.toBeNull();
   });
 
   it('answers an empty list when the storage enumeration itself throws', () => {
     localStorage.clear();
     saveTemplate('Main Floor', nodes, wires);
-    const desc = Object.getOwnPropertyDescriptor(localStorage, 'length')
-      ?? Object.getOwnPropertyDescriptor(Object.getPrototypeOf(localStorage) as object, 'length');
-    Object.defineProperty(localStorage, 'length', {
+    // Same dual shape as spyStorage: jsdom's Storage proxy rejects an
+    // own-property 'length' on the instance, so the throwing getter goes on
+    // Storage.prototype there; the plain-object store only has the instance.
+    const target: object = typeof Storage !== 'undefined' && localStorage instanceof Storage
+      ? Storage.prototype
+      : localStorage;
+    const desc = Object.getOwnPropertyDescriptor(target, 'length');
+    let refusals = 0;
+    Object.defineProperty(target, 'length', {
       configurable: true,
-      get() { throw new Error('denied'); },
+      get() { refusals += 1; throw new Error('denied'); },
     });
     try {
       expect(listTemplates()).toEqual([]);
     } finally {
-      if (desc) Object.defineProperty(localStorage, 'length', desc);
-      else delete (localStorage as unknown as Record<string, unknown>)['length'];
+      if (desc) Object.defineProperty(target, 'length', desc);
+      else delete (target as Record<string, unknown>)['length'];
     }
+    expect(refusals).toBeGreaterThanOrEqual(1);
     expect(listTemplates()).toEqual(['Main Floor']);
   });
 
@@ -449,7 +483,7 @@ describe('strict envelope refusals and storage failures', () => {
     saveTemplate('Beta', nodes, wires);
     const realKey = localStorage.key.bind(localStorage);
     let first = true;
-    const spy = vi.spyOn(localStorage, 'key').mockImplementation((i: number) => {
+    const spy = spyStorage('key', (i: number) => {
       if (first) { first = false; return null; }
       return realKey(i);
     });
@@ -458,6 +492,8 @@ describe('strict envelope refusals and storage failures', () => {
     } finally {
       spy.mockRestore();
     }
+    // The null slot really was served (first flag consumed), not bypassed.
+    expect(first).toBe(false);
     expect(listTemplates()).toEqual(['Alpha', 'Beta']);
   });
 
@@ -465,13 +501,17 @@ describe('strict envelope refusals and storage failures', () => {
     localStorage.clear();
     saveTemplate('Main Floor', nodes, wires);
     const realGet = localStorage.getItem.bind(localStorage);
-    const spy = vi.spyOn(localStorage, 'getItem').mockImplementation((k: string) =>
-      k === 'oz-topology-template:Main Floor' ? null : realGet(k));
+    let nullReads = 0;
+    const spy = spyStorage('getItem', (k: string) => {
+      if (k === 'oz-topology-template:Main Floor') { nullReads += 1; return null; }
+      return realGet(k);
+    });
     let calls = 0;
     try {
       const result = await migrateLocalTemplates(async () => { calls += 1; });
       expect(calls).toBe(0);
       expect(result).toEqual({ migrated: [], failed: ['Main Floor'] });
+      expect(nullReads).toBeGreaterThanOrEqual(1);
     } finally {
       spy.mockRestore();
     }
@@ -480,12 +520,14 @@ describe('strict envelope refusals and storage failures', () => {
   it('fails a template whose LOCAL read throws, without calling the backend', async () => {
     localStorage.clear();
     saveTemplate('Main Floor', nodes, wires);
-    const spy = vi.spyOn(localStorage, 'getItem').mockImplementation(() => { throw new Error('denied'); });
+    let refusals = 0;
+    const spy = spyStorage('getItem', () => { refusals += 1; throw new Error('denied'); });
     let calls = 0;
     try {
       const result = await migrateLocalTemplates(async () => { calls += 1; });
       expect(calls).toBe(0);
       expect(result).toEqual({ migrated: [], failed: ['Main Floor'] });
+      expect(refusals).toBeGreaterThanOrEqual(1);
     } finally {
       spy.mockRestore();
     }

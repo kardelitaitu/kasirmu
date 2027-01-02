@@ -225,7 +225,7 @@ async fn custom_verifier_succeeds() {
 async fn custom_verifier_fails() {
     let verifier = MockVerifier {
         should_succeed: false,
-        event_type: String::new(),
+        event_type: String::default(),
     };
     let headers = HashMap::new();
     let result = verifier.verify(&headers, b"{}").await;

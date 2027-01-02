@@ -168,8 +168,8 @@ func TestActivateTrialLock_DifferentTenantRejected(t *testing.T) {
 	app, se := setupDirectApp(t)
 	defer app.Cleanup()
 
-	seedTrialKey(t, app, "OZ-TRIAL-LOCK-A", "plus", "unused", "2099-12-31 23:59:59.000Z")
-	seedTrialKey(t, app, "OZ-TRIAL-LOCK-B", "plus", "unused", "2099-12-31 23:59:59.000Z")
+	seedTrialKey(t, app, "OZ-TRIAL-LOCK-A", "plus", "unused", futureTestExpiryRFC3339())
+	seedTrialKey(t, app, "OZ-TRIAL-LOCK-B", "plus", "unused", futureTestExpiryRFC3339())
 
 	// Tenant A (new tenant, no api_key yet) activates first on this device
 	// → the claim is registered and the trial mints, 200.
@@ -206,8 +206,8 @@ func TestActivateTrialLock_SameTenantReinstallAllowed(t *testing.T) {
 	app, se := setupDirectApp(t)
 	defer app.Cleanup()
 
-	seedTrialKey(t, app, "OZ-TRIAL-LOCK-C1", "plus", "unused", "2099-12-31 23:59:59.000Z")
-	seedTrialKey(t, app, "OZ-TRIAL-LOCK-C2", "plus", "unused", "2099-12-31 23:59:59.000Z")
+	seedTrialKey(t, app, "OZ-TRIAL-LOCK-C1", "plus", "unused", futureTestExpiryRFC3339())
+	seedTrialKey(t, app, "OZ-TRIAL-LOCK-C2", "plus", "unused", futureTestExpiryRFC3339())
 
 	// First activation creates the tenant and mints the trial.
 	rec1 := servePost(t, se, "/api/v1/license/activate", "", nil,
@@ -244,7 +244,7 @@ func TestActivateTrialLock_PaidKeyUnaffected(t *testing.T) {
 	seedTenant(t, app, "trialtenantd001", "trialtenantd001-key", "active")
 	seedTrialRegistration(t, app, trialFP1, "trialtenantd001")
 	seedTenant(t, app, "paidtenant00001", "paidtenant00001-key", "active")
-	seedLicenseKey(t, app, "OZ-PAID-LOCK-E1", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-PAID-LOCK-E1", "pro", "unused", futureTestExpiryRFC3339())
 
 	// The paid tenant authenticates with its api_key; the trial lock must
 	// not fire for a PAID key on an already-claimed device.
@@ -294,8 +294,8 @@ func TestTrialClaims_RepeatEmailDetected(t *testing.T) {
 	app, se := setupDirectApp(t)
 	defer app.Cleanup()
 
-	seedTrialKey(t, app, "OZ-CLAIM-REP-01", "plus", "unused", "2099-12-31 23:59:59.000Z")
-	seedTrialKey(t, app, "OZ-CLAIM-REP-02", "plus", "unused", "2099-12-31 23:59:59.000Z")
+	seedTrialKey(t, app, "OZ-CLAIM-REP-01", "plus", "unused", futureTestExpiryRFC3339())
+	seedTrialKey(t, app, "OZ-CLAIM-REP-02", "plus", "unused", futureTestExpiryRFC3339())
 
 	// First claim: new tenant, no api_key yet, mints normally.
 	rec1 := servePost(t, se, "/api/v1/license/activate", "", nil,
@@ -358,8 +358,8 @@ func TestTrialClaims_SameEmailDifferentDeviceNotFlagged(t *testing.T) {
 	app, se := setupDirectApp(t)
 	defer app.Cleanup()
 
-	seedTrialKey(t, app, "OZ-CLAIM-DEV-01", "plus", "unused", "2099-12-31 23:59:59.000Z")
-	seedTrialKey(t, app, "OZ-CLAIM-DEV-02", "plus", "unused", "2099-12-31 23:59:59.000Z")
+	seedTrialKey(t, app, "OZ-CLAIM-DEV-01", "plus", "unused", futureTestExpiryRFC3339())
+	seedTrialKey(t, app, "OZ-CLAIM-DEV-02", "plus", "unused", futureTestExpiryRFC3339())
 
 	rec1 := servePost(t, se, "/api/v1/license/activate", "", nil,
 		`{"key":"OZ-CLAIM-DEV-01","email":"devices@example.com","machine_id":"`+trialFP1+`","phone":"081234567895"}`)
@@ -457,7 +457,7 @@ func TestTrialClaims_PaidKeyNotRecorded(t *testing.T) {
 		t.Fatalf("expected 200 on trial claim, got %d: %s", rec0.Code, rec0.Body.String())
 	}
 
-	seedLicenseKey(t, app, "OZ-PAID-CLAIM-F1", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-PAID-CLAIM-F1", "pro", "unused", futureTestExpiryRFC3339())
 	rec := servePost(t, se, "/api/v1/license/activate", "Bearer paidclaim-key", nil,
 		`{"key":"OZ-PAID-CLAIM-F1","email":"paidclaim@example.com","machine_id":"`+trialFP1+`","phone":"081234567896"}`)
 	if rec.Code != http.StatusOK {

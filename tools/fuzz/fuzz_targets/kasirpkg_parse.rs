@@ -17,7 +17,8 @@
 //!   layer above it) and re-derives the verdict from the documented
 //!   rules: at most 512 central-directory entries (directories
 //!   included in the count, then skipped — but their names are
-//!   sanitised like any other entry), entry-name sanitisation
+//!   sanitised like any other entry), unreadable (non-UTF-8) entry
+//!   names refuse, entry-name sanitisation
 //!   (absolute/UNC/drive prefixes, empty/dot/dotdot components,
 //!   Windows-rewritten components, reserved device names including
 //!   `CONIN$`/`CONOUT$` and `COM0`/`LPT0`, control/bidi/Windows-
@@ -25,7 +26,10 @@
 //!   under exact or case-folded identity, no file/directory ancestor
 //!   collision, exactly one `manifest.json` basename and no
 //!   case-variant lookalike, no case-variant flattened script or
-//!   migration basename, no non-regular unix file type (symlink,
+//!   migration basename (script/migration extensions matched in any
+//!   ASCII case, as the Lua loader matches them: `SCRIPT.LUA` is a
+//!   script, `001_Init.SQL` a migration, never a silently-skipped
+//!   other file), no non-regular unix file type (symlink,
 //!   fifo, device, socket) when a mode is recorded, per-entry caps
 //!   (8 MiB compressed, 16 MiB uncompressed, compression ratio at
 //!   most exactly 100x), 64 MiB total uncompressed, and a manifest
@@ -249,6 +253,17 @@ fn reference_manifest(data: &[u8]) -> Option<serde_json::Value> {
     Some(value)
 }
 
+/// Whether `filename` carries `extension` (spelled with its dot) in
+/// any ASCII case — the documented classification rule. Byte
+/// comparison, so a multibyte filename cannot split a character at
+/// the extension boundary.
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+fn reference_has_extension(filename: &str, extension: &str) -> bool {
+    let name = filename.as_bytes();
+    let ext = extension.as_bytes();
+    name.len() >= ext.len() && name[name.len() - ext.len()..].eq_ignore_ascii_case(ext)
+}
+
 #[cfg(feature = "kasirmu-plugin-fuzz")]
 #[derive(Debug, PartialEq)]
 enum RefKind {
@@ -294,6 +309,10 @@ fn reference(data: &[u8]) -> Option<RefArchive> {
         }
         let mut file = archive.by_index(i).ok()?;
 
+        // zip 9: `name()` is fallible — a name that is not valid
+        // UTF-8 refuses, mirroring the production parser.
+        let raw_name = file.name().ok()?;
+
         // A recorded unix file type must be regular or directory;
         // symlink/fifo/device/socket entries refuse. Writers that
         // record only permission bits (type bits zero) stay legal.
@@ -307,11 +326,11 @@ fn reference(data: &[u8]) -> Option<RefArchive> {
         if file.is_dir() {
             // Directories are skipped, not stored — but the name is
             // still sanitised (one trailing slash stripped).
-            reference_sanitise(file.name().strip_suffix('/').unwrap_or(file.name()))?;
+            reference_sanitise(raw_name.strip_suffix('/').unwrap_or(&raw_name))?;
             continue;
         }
 
-        let name = reference_sanitise(file.name())?;
+        let name = reference_sanitise(&raw_name)?;
         let filename = name.rsplit('/').next().unwrap_or(&name).to_string();
 
         if entries.iter().any(|e| e.name == name) {
@@ -340,9 +359,9 @@ fn reference(data: &[u8]) -> Option<RefArchive> {
         if filename != "manifest.json" && filename.eq_ignore_ascii_case("manifest.json") {
             return None;
         }
-        let flattened = if filename.ends_with(".lua") {
+        let flattened = if reference_has_extension(&filename, ".lua") {
             Some(&mut flattened_scripts)
-        } else if filename.ends_with(".sql") {
+        } else if reference_has_extension(&filename, ".sql") {
             Some(&mut flattened_migrations)
         } else {
             None
@@ -379,9 +398,9 @@ fn reference(data: &[u8]) -> Option<RefArchive> {
         let kind = if filename == "manifest.json" {
             manifest = Some(reference_manifest(&contents)?);
             RefKind::Manifest
-        } else if filename.ends_with(".lua") {
+        } else if reference_has_extension(&filename, ".lua") {
             RefKind::Script
-        } else if filename.ends_with(".sql") {
+        } else if reference_has_extension(&filename, ".sql") {
             RefKind::Migration
         } else {
             RefKind::Other

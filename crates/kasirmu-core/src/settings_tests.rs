@@ -841,16 +841,13 @@ fn wave2_printer_and_scanner_defaults_and_distinct_keys() {
     assert_eq!(Settings::get_scanner_device_id(&conn).unwrap(), "");
     assert_eq!(Settings::get_scanner_input_mode(&conn).unwrap(), "auto");
 
-    Settings::set_printer_connection(&conn, "usb-sentinel").unwrap();
+    Settings::set_printer_connection(&conn, "usb").unwrap(); // closed-set value
     Settings::set_printer_device_path(&conn, "/dev/printer-sentinel").unwrap();
     Settings::set_printer_paper_size(&conn, "58").unwrap();
     Settings::set_scanner_device_id(&conn, "scanner-sentinel").unwrap();
-    Settings::set_scanner_input_mode(&conn, "hid-sentinel").unwrap();
+    Settings::set_scanner_input_mode(&conn, "keyboard").unwrap();
 
-    assert_eq!(
-        Settings::get_printer_connection(&conn).unwrap(),
-        "usb-sentinel"
-    );
+    assert_eq!(Settings::get_printer_connection(&conn).unwrap(), "usb");
     assert_eq!(
         Settings::get_printer_device_path(&conn).unwrap(),
         "/dev/printer-sentinel"
@@ -860,10 +857,7 @@ fn wave2_printer_and_scanner_defaults_and_distinct_keys() {
         Settings::get_scanner_device_id(&conn).unwrap(),
         "scanner-sentinel"
     );
-    assert_eq!(
-        Settings::get_scanner_input_mode(&conn).unwrap(),
-        "hid-sentinel"
-    );
+    assert_eq!(Settings::get_scanner_input_mode(&conn).unwrap(), "keyboard");
 }
 
 #[test]
@@ -997,7 +991,10 @@ fn wave2_pg_sync_family_tls_refusal_and_encrypted_password() {
     // A corrupt TLS row refuses instead of silently dropping TLS.
     Settings::set(&conn, keys::PG_SYNC_REQUIRE_TLS, "yes").unwrap();
     let err = Settings::get_pg_sync_require_tls(&conn).unwrap_err();
-    assert!(matches!(err, CoreError::Platform(_)), "got {err:?}");
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == keys::PG_SYNC_REQUIRE_TLS),
+        "got {err:?}"
+    );
     Settings::set_pg_sync_require_tls(&conn, false).unwrap();
     assert!(!Settings::get_pg_sync_require_tls(&conn).unwrap());
 }

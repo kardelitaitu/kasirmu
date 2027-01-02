@@ -1,12 +1,12 @@
 # Engineering Journal - part 16
 
-**Continues [part 15](JOURNAL-part-15.md) from 2026-12-31.** Part 15 was frozen at 1861 lines under the AGENTS.md E4 cap (2,000 lines) after taking every lane's appends; new entries are appended here instead of there. This part rotates at the cap: `scripts/checks/check-docs-budget.py` enforces 2,000 lines (this file is deliberately not allowlisted) and the pre-commit hook warns from 1,900. The parent index is [JOURNAL.md](JOURNAL.md).
+**Continues [part 15](JOURNAL-part-15.md) from 2026-12-31.** Part 15 was frozen at 1889 lines under the AGENTS.md E4 cap (2,000 lines) after taking every lane's appends; new entries are appended here instead of there. This part rotates at the cap: `scripts/checks/check-docs-budget.py` enforces 2,000 lines (this file is deliberately not allowlisted) and the pre-commit hook warns from 1,900. The parent index is [JOURNAL.md](JOURNAL.md).
 
 ---
 
 ## 2026-12-31 — Journal rotation: part 15 frozen, part 16 opened
 
-**Problem:** Part 15 reached 1861 lines, past the 1,850 rotation trigger, with lanes appending uncommitted.
+**Problem:** Part 15 reached 1889 lines, past the 1,850 rotation trigger, with lanes appending uncommitted.
 **Solution:** Verified pure-append diff (210 additions, 0 deletions against HEAD) and a clean owner-name sweep, froze part 15 with an explicit sweep of all lanes' finished entries, opened part 16 as the live append surface, updated the journal index. Part 16 is not budget-allowlisted.
 **Commits:** rotation commit named in close-out report.
 
@@ -1948,3 +1948,8 @@ Three disjoint slices, all landed, nothing pushed; scoped only, no llvm-cov/ratc
 
 ## 2027-01-02 19:08 WIB — Coding Agent #3 bug hunt (topology replication load-shape, plugin SQL nesting, tax rounding directive)
 Three disjoint slices, pathspec commits only, nothing pushed; coordinator-verified ancestors at HEAD 52232e6207, isolated External targets deleted, load ~30-61. A topology P1 0065af4a97: signed replicated revision with id-less/non-object node or id-less wire applied whole and bricked the live diagram (editor load door refuses, replication verify never ran load-shape); verify now calls validate_load_shape, refusal leaves watermark unmoved, Red + mutant killed, 191/191. Residual: API publish door still mints id-less elements (api lane); template_list non-canonical names hide-vs-refuse ruling. B plugin P1 06a1ed3c63: ~40KiB statement nested 20000 parentheses deep overflowed host stack (SIGABRT) in scan_table_clause recursion; MAX_SQL_NESTING_DEPTH=512 refusal on literal-blanked text, guard extracted to db_operands.rs past size gate, Red abort + mutant killed, 411+1+2, 1 ignored. Residual: SQL-text length cap decision; iterative scan could lift cap. C tax P1 2fd8799cf3: corrupt non-boolean is_active (2/-1) on a rate with statutory rounding directive read as None via WHERE is_active=1, silently dropping directive; module door exact-projection refusal naming rate, archived/unknown keep None, Red + mutant killed, 91+11+9+1doc. Residuals: dependency-counts/delete/update NotFound masking, category-assignment list archived/dangling ids. Dirty 56 other lanes (bridge memo staged, core recovery/sales_crud, fuzz, UI tables, junk untracked). Next ranked: rotate away topology/plugin/tax to reporting/sales/loyalty or giftcards/kitchen/currency, fuzz once clear; bridge list_staff_scoped P1 when bridge clean; core twins when clean.
+
+## 2027-01-01 — Accounting-period IPC doors registered; census pins raised (PR #194)
+
+**Problem:** The accounting-period batch registered three new gated bridge doors — `list_ledger_periods_scoped` (SETTINGS_READ), `close_ledger_period_scoped` and `reopen_ledger_period_scoped` (SETTINGS_EDIT) — on both shells, but the desktop command census pin (ledger 11) and the registration floor (525) still described the pre-period tree, so Nextest and Coverage shard legs went red on the drift pins.
+**Solution:** Raised the pins deliberately in the PR #194 repair pass: ledger census 11 -> 14 and REGISTERED_FLOOR 525 -> 528, each naming the three additions beside the number. No shipped UI screen invokes the period doors yet; they are recorded as scoped orphans in the IPC parity allowlist with the period-management UI wiring as the owed follow-up. Raising the pins records what landed; it does not approve it.

@@ -210,15 +210,7 @@ fn kds_placed_event(
     mut items: Vec<kasirmu_core::KdsLineItem>,
     occurred_at: String,
 ) -> Option<KdsSyncEvent> {
-    if items.is_empty()
-        || order.display_number.is_some_and(|n| n < 1)
-        || order.ticket_prefix.trim() != order.ticket_prefix
-        || order.ticket_prefix.to_ascii_uppercase() != order.ticket_prefix
-        || order
-            .table_number
-            .as_deref()
-            .is_some_and(|table| table.trim().is_empty())
-    {
+    if placed_header_refused(order, items.is_empty()) {
         return None;
     }
     let kds_order_id = carried_identity(&order.id)?;
@@ -230,35 +222,8 @@ fn kds_placed_event(
     let mut line_positions = HashSet::with_capacity(items.len());
     let mut quantity_sum = 0i64;
     for item in &mut items {
-        item.id = carried_identity(&item.id)?;
-        item.kds_order_id = carried_identity(&item.kds_order_id)?;
-        item.sku = carried_identity(&item.sku)?;
-        if item.kds_order_id != kds_order_id
-            || item.item_status != "pending"
-            || item.course.as_deref().is_some_and(|course| {
-                course.trim().is_empty() || course.trim() != course || course == "drinks"
-            })
-            || item.display_name.trim().is_empty()
-            || item.display_name.trim() != item.display_name
-            || item.display_name.chars().count() > 255
-            || item.qty < 1
-            || item.line_position < 0
-            || !line_ids.insert(item.id.clone())
-            || !line_positions.insert(item.line_position)
-        {
-            return None;
-        }
-        quantity_sum = quantity_sum.checked_add(item.qty)?;
-        item.created_at = foundation::timestamp::bounded_stamp(&item.created_at).ok()?;
-        for stamp in [
-            &mut item.started_at,
-            &mut item.ready_at,
-            &mut item.served_at,
-        ] {
-            if let Some(value) = stamp.as_deref().filter(|v| !v.trim().is_empty()) {
-                *stamp = Some(foundation::timestamp::bounded_stamp(value).ok()?);
-            }
-        }
+        let qty = normalize_placed_line(item, &kds_order_id, &mut line_ids, &mut line_positions)?;
+        quantity_sum = quantity_sum.checked_add(qty)?;
     }
     if quantity_sum < 1 {
         return None;
@@ -276,6 +241,79 @@ fn kds_placed_event(
         priority: order.priority,
         occurred_at,
     }))
+}
+
+/// Header-shape refusal for [`kds_placed_event`], extracted for
+/// RS-R1000 complexity: no lines, a non-positive display number, a
+/// whitespace-only/padded/ASCII-lowercase `ticket_prefix`, or a
+/// blank `table_number` publish nothing.
+fn placed_header_refused(order: &KdsOrder, items_empty: bool) -> bool {
+    items_empty
+        || order.display_number.is_some_and(|n| n < 1)
+        || order.ticket_prefix.trim() != order.ticket_prefix
+        || order.ticket_prefix.to_ascii_uppercase() != order.ticket_prefix
+        || order
+            .table_number
+            .as_deref()
+            .is_some_and(|table| table.trim().is_empty())
+}
+
+/// Normalise one carried line of [`kds_placed_event`] in place, or
+/// `None` when peer ingest would refuse the frame whole over it:
+/// a line naming another ticket, a line not in `pending`, a
+/// blank/padded/legacy-spelled (`drinks`) `course`, a
+/// blank/padded/over-255-character `display_name`, an impossible
+/// quantity, a negative position, one line id or position carried
+/// twice, or an unbelievable line stamp. Returns the line quantity
+/// for the caller's checked sum. Extracted for RS-R1000 complexity.
+fn normalize_placed_line(
+    item: &mut kasirmu_core::KdsLineItem,
+    kds_order_id: &str,
+    line_ids: &mut HashSet<String>,
+    line_positions: &mut HashSet<i64>,
+) -> Option<i64> {
+    item.id = carried_identity(&item.id)?;
+    item.kds_order_id = carried_identity(&item.kds_order_id)?;
+    item.sku = carried_identity(&item.sku)?;
+    if placed_line_refused(item, kds_order_id, line_ids, line_positions) {
+        return None;
+    }
+    item.created_at = foundation::timestamp::bounded_stamp(&item.created_at).ok()?;
+    for stamp in [
+        &mut item.started_at,
+        &mut item.ready_at,
+        &mut item.served_at,
+    ] {
+        if let Some(value) = stamp.as_deref().filter(|v| !v.trim().is_empty()) {
+            *stamp = Some(foundation::timestamp::bounded_stamp(value).ok()?);
+        }
+    }
+    Some(item.qty)
+}
+
+/// The refusal predicate of [`normalize_placed_line`], split out so
+/// neither half carries the whole RS-R1000 complexity. The id and
+/// position inserts happen here, in the same order as before, so a
+/// refused line still consumes its id/position slots exactly as the
+/// inline form did.
+fn placed_line_refused(
+    item: &kasirmu_core::KdsLineItem,
+    kds_order_id: &str,
+    line_ids: &mut HashSet<String>,
+    line_positions: &mut HashSet<i64>,
+) -> bool {
+    item.kds_order_id != kds_order_id
+        || item.item_status != "pending"
+        || item.course.as_deref().is_some_and(|course| {
+            course.trim().is_empty() || course.trim() != course || course == "drinks"
+        })
+        || item.display_name.trim().is_empty()
+        || item.display_name.trim() != item.display_name
+        || item.display_name.chars().count() > 255
+        || item.qty < 1
+        || item.line_position < 0
+        || !line_ids.insert(item.id.clone())
+        || !line_positions.insert(item.line_position)
 }
 
 /// Build the line-bump frame, or `None` when a carried identity is
@@ -304,9 +342,7 @@ fn kds_line_bumped_event(
     bumped_by: Option<String>,
     occurred_at: String,
 ) -> Option<KdsSyncEvent> {
-    if kasirmu_core::KdsStatus::from_str(&item.item_status).is_none() {
-        return None;
-    }
+    kasirmu_core::KdsStatus::from_str(&item.item_status)?;
     let occurred_at = foundation::timestamp::bounded_stamp(&occurred_at).ok()?;
     Some(KdsSyncEvent::LineItemBumped(KdsLineItemBumped {
         kds_order_id: carried_identity(&item.kds_order_id)?,
@@ -550,7 +586,7 @@ pub async fn create_kds_order_from_sale_scoped(
             let items = bridge_kds_lines(&ctx, &session_token, &order.id)
                 .await
                 .unwrap_or_default();
-            match kds_placed_event(&order, stations, items, chrono::Utc::now().to_rfc3339()) {
+            match kds_placed_event(order, stations, items, chrono::Utc::now().to_rfc3339()) {
                 Some(event) => publish_kds_sync(&state, event).await,
                 None => tracing::warn!(
                     kds_order_id = %order.id,

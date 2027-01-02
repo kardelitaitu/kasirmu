@@ -716,7 +716,7 @@ async fn ping_door_delivers_to_loopback_receiver() {
     let state = app.state::<crate::state::AppState>();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let captured = Arc::new(Mutex::new(String::new()));
+    let captured = Arc::new(Mutex::new(String::default()));
     let sink = Arc::clone(&captured);
     tokio::spawn(async move {
         let (mut sock, _) = listener.accept().await.unwrap();
@@ -1419,7 +1419,7 @@ async fn a_blank_store_target_resolves_the_primary_store() {
     assert_eq!(created.endpoint.store_id, primary);
     // An empty target on the read door resolves the same way.
     let listed =
-        local_api_list_webhooks_scoped("editor-token".into(), String::new(), state.clone())
+        local_api_list_webhooks_scoped("editor-token".into(), String::default(), state.clone())
             .await
             .unwrap();
     assert!(

@@ -63,7 +63,7 @@ func TestSliceD_RenewRejectsMalformedAndUnbounded(t *testing.T) {
 	tenantID, _ := seedDashboardTenant(t, app, "renew-sliced@test.com")
 	seededExpiry := formatDateField(findSubFor(t, app, tenantID), "expires_at")
 	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
-	for _, body := range []string{`{oops`, `{"days":-5}`, `{"days":99999}`, `{"expires_at":"2999-01-01"}`} {
+	for _, body := range []string{`{oops`, `{"days":-5}`, `{"days":99999}`, "{\"expires_at\":\"" + beyondCapTestDate() + "\"}"} {
 		rec := doJSON(mux, http.MethodPost, "/api/v1/admin/tenants/"+tenantID+"/renew", sliceDAdmin, body)
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("renew body %s: got %d, want 400 (%s)", body, rec.Code, rec.Body.String())
@@ -112,7 +112,7 @@ func TestSliceD_ListTenantsMasksLicenseKeys(t *testing.T) {
 	t.Setenv("OZ_ADMIN_KEY", "secret-admin-key")
 	seedErasureRecord(t, app, "license_keys", map[string]any{
 		"key": "OZ-PRO-LIST-LIST-LIST-LIST", "tier_key": "pro", "status": "activated",
-		"expires_at": futureSeedExpiryString(), "activated_by": tenantID,
+		"expires_at": futureTestExpiryRFC3339(), "activated_by": tenantID,
 	})
 	rec := doJSON(mux, http.MethodGet, "/api/v1/admin/tenants", sliceDAdmin, "")
 	if rec.Code != http.StatusOK {
@@ -184,7 +184,7 @@ func TestSliceD_ErasureRevokesProviderLinkedUnusedKey(t *testing.T) {
 	}
 	key := seedErasureRecord(t, app, "license_keys", map[string]any{
 		"key": "OZ-PRO-ERAS-ERAS-ERAS-ERAS", "tier_key": "pro", "status": "unused",
-		"expires_at": futureSeedExpiryString(), "paddle_sub_id": "paddle-sub-sliced",
+		"expires_at": futureTestExpiryRFC3339(), "paddle_sub_id": "paddle-sub-sliced",
 		"notes": "paid by " + email,
 	})
 	other := seedLifecycleTenant(t, app, "other-sliced@test.com", "active")
@@ -229,7 +229,7 @@ func TestSliceD_StatsExpiredKeyMaskedAndFound(t *testing.T) {
 	}
 	seedErasureRecord(t, app, "license_keys", map[string]any{
 		"key": "OZ-PRO-STAT-STAT-STAT-STAT", "tier_key": "pro", "status": "activated",
-		"expires_at": futureSeedExpiryString(), "activated_by": tenantID,
+		"expires_at": futureTestExpiryRFC3339(), "activated_by": tenantID,
 		"paddle_sub_id": "paddle-sub-stats",
 	})
 	rec := doJSON(mux, http.MethodGet, "/api/v1/admin/stats", sliceDAdmin, "")

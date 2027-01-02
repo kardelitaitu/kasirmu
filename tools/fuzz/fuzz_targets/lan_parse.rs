@@ -185,7 +185,7 @@ fn top_level_keys(line: &str) -> Option<Vec<String>> {
             return None;
         }
         *i += 1;
-        let mut out = String::new();
+        let mut out = String::default();
         loop {
             let byte = *bytes.get(*i)?;
             *i += 1;
@@ -530,9 +530,23 @@ fn typed_expected(trimmed: &str) -> Option<bool> {
         return None;
     }
     let keys = top_level_keys(trimmed)?;
+    // Only the nested payload this variant actually carries is a
+    // known key: `items` on order_placed, `batch` on the CRDT
+    // broadcast, `table` on status_changed. The other nested names
+    // are unknown fields on this variant, and the struct
+    // deserializers ignore unknown fields, duplicates included —
+    // counting all three for every tag refused lines production
+    // rightly parses typed (Fuzz Nightly crash 9a362a2c: a repeated
+    // escaped `batch` on a kds.order_placed line).
+    let nested: &[&str] = match tag {
+        "kds.order_placed" => &["items"],
+        "crdt.delta_broadcast" => &["batch"],
+        "table.status_changed" => &["table"],
+        _ => &[],
+    };
     let known: Vec<&str> = std::iter::once("type")
         .chain(spec.iter().map(|(name, _)| *name))
-        .chain(["table", "items", "batch"])
+        .chain(nested.iter().copied())
         .collect();
     if repeats_known(&keys, &known) {
         return Some(false);
@@ -592,7 +606,7 @@ fn check_scalar_fidelity(trimmed: &str, tag: &str, wire: &str) {
                 FieldKind::DefU32 => serde_json::json!(1),
                 FieldKind::DefPriority => serde_json::json!("Normal"),
                 FieldKind::OptStr | FieldKind::OptI64 => serde_json::Value::Null,
-                FieldKind::DefStr => serde_json::Value::String(String::new()),
+                FieldKind::DefStr => serde_json::Value::String(String::default()),
                 FieldKind::DefBool => serde_json::Value::Bool(false),
                 FieldKind::Stations => serde_json::Value::Array(Vec::new()),
                 // The only DefU64 field is lease_ttl_ms, whose

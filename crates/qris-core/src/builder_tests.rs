@@ -852,7 +852,7 @@ fn builder_refuses_display_control_characters_in_free_text_fields() {
     let mut p = base().build().unwrap();
     p.additional_data = Some(AdditionalData {
         extra: vec![(9, "A\nB".to_string())],
-        ..Default::default()
+        ..AdditionalData::default()
     });
     assert!(matches!(
         QrisBuilder::from_payload(p).build(),

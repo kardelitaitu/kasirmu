@@ -215,7 +215,7 @@ impl RateSyncDaemon {
             if !self.stopping.load(Ordering::Acquire) {
                 break;
             }
-            drop(_start_guard);
+            drop(_start_guard); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
             tokio::task::yield_now().await;
         }
         let _start_guard = self.start_gate.lock().await;

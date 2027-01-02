@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use kasirmu_core::{Feature, FeatureGuardRegistry, Store, Terminal};
 
-use platform_kernel::ModuleStatus;
+use platform_kernel::{KernelError, ModuleStatus};
 
 use crate::ctx::BridgeCtx;
 use crate::error::BridgeError;
@@ -182,9 +182,10 @@ pub async fn set_features_bulk(
 ///
 /// When the feature corresponds to a registered kernel module, the
 /// module is started (on enable) or stopped (on disable) via
-/// `kernel.start_module` / `kernel.stop_module`. Module lifecycle
-/// failures are logged but do not prevent the feature toggle from
-/// succeeding — the feature registry is persisted regardless.
+/// `kernel.start_module` / `kernel.stop_module`. A lifecycle failure
+/// aborts the toggle unpersisted, so the registry and the kernel
+/// never disagree; only a refusal because the module is already in
+/// the target state is tolerated.
 pub async fn set_feature(
     ctx: &BridgeCtx<'_>,
     session_token: &str,
@@ -257,8 +258,20 @@ pub async fn set_feature(
                 }
                 Err(e) => {
                     let status = kernel.module_status(module_id);
-                    if status != Some(ModuleStatus::Stopped)
-                        && status != Some(ModuleStatus::Registered)
+                    // Status alone cannot judge this refusal:
+                    // stop_module completes teardown (handlers
+                    // removed, status Stopped) even when on_stop
+                    // fails, so a failed stop and an
+                    // already-stopped refusal both read
+                    // Err + Stopped. Only the error kind tells
+                    // them apart -- a LifecycleError means on_stop
+                    // ran and failed, and the disable must abort
+                    // unpersisted rather than persist a flag whose
+                    // module never cleanly stopped.
+                    let lifecycle_failed = matches!(e, KernelError::LifecycleError { .. });
+                    if lifecycle_failed
+                        || (status != Some(ModuleStatus::Stopped)
+                            && status != Some(ModuleStatus::Registered))
                     {
                         tracing::warn!(
                             module = module_id,

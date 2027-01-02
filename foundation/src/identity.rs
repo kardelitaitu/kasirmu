@@ -74,6 +74,24 @@ pub fn trimmed_identity_ref(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|v| !v.is_empty())
 }
 
+/// A blank value is absent, a present value is verbatim: for exact
+/// credential material (a stored terminal secret) where padding is
+/// part of the spelling a presenter must match byte-for-byte, so
+/// [`trimmed_identity`] would silently re-spell the credential, yet
+/// presenting `Some("")` would hand callers an empty credential any
+/// blank presentation matches. Blank reads absent; anything with a
+/// non-whitespace character round-trips exactly as stored.
+pub fn present_verbatim(value: Option<String>) -> Option<String> {
+    present_verbatim_ref(value.as_deref()).map(str::to_owned)
+}
+
+/// [`present_verbatim`] over a borrowed value, for write doors that
+/// land a blank secret as NULL without allocating to learn whether
+/// it names a credential.
+pub fn present_verbatim_ref(value: Option<&str>) -> Option<&str> {
+    value.filter(|v| !v.trim().is_empty())
+}
+
 /// [`trimmed_identity`], plus control characters refused outright.
 ///
 /// For device/terminal identities: padding is repaired by trimming,

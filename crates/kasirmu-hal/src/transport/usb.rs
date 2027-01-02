@@ -219,7 +219,7 @@ fn walk_bus(classes: &[u8], visit: &mut impl FnMut(u8, UsbDeviceInfo)) -> Result
                             .read_serial_number_string_ascii(&desc)
                             .unwrap_or_default(),
                     ),
-                    Err(_) => (String::new(), String::new(), String::new()),
+                    Err(_) => (String::default(), String::default(), String::default()),
                 };
 
                 let (category, label) = classify_device(desc.vendor_id(), desc.product_id());
@@ -473,7 +473,7 @@ pub fn classify_device(vid: u16, pid: u16) -> (DeviceCategory, String) {
             return (DeviceCategory::Scale, name.to_owned());
         }
     }
-    (DeviceCategory::Other, String::new())
+    (DeviceCategory::Other, String::default())
 }
 
 /// Helper to open a USB device and claim an interface.

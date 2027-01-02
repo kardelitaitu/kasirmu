@@ -300,7 +300,7 @@ async fn fixture(name: &str) -> Fixture {
     kasirmu_core::migrations::run(&mut global).unwrap();
     global.pragma_update(None, "journal_mode", "WAL").unwrap();
     global
-        .busy_timeout(std::time::Duration::from_secs(5))
+        .busy_timeout(std::time::Duration::from_secs(30))
         .unwrap();
     global
         .execute("UPDATE locations SET is_primary = 0", [])
@@ -381,7 +381,7 @@ async fn fixture(name: &str) -> Fixture {
 fn create_key_on_global(fx: &Fixture, name: &str, store_id: &str, preset: &str) -> String {
     let global = rusqlite::Connection::open(&fx.global_path).unwrap();
     global
-        .busy_timeout(std::time::Duration::from_secs(5))
+        .busy_timeout(std::time::Duration::from_secs(30))
         .unwrap();
     let created = api_key_doors::create_key(
         &global,
@@ -593,7 +593,7 @@ async fn tls_request(
 }
 
 fn decode_chunked(body: &str) -> String {
-    let mut out = String::new();
+    let mut out = String::default();
     let mut rest = body;
     while let Some((size_line, after)) = rest.split_once("\r\n") {
         let Ok(size) = usize::from_str_radix(size_line.trim(), 16) else {
@@ -851,7 +851,7 @@ async fn lan_tls_end_to_end_keys_only() {
         let read = tcp.read(&mut buf);
         let received = match read {
             Ok(n) => String::from_utf8_lossy(&buf[..n]).into_owned(),
-            Err(_) => String::new(),
+            Err(_) => String::default(),
         };
         assert!(
             !received.contains("HTTP/"),
@@ -1282,7 +1282,7 @@ async fn a_refused_lan_start_records_lan_start_failed() {
         fx.api_db.clone(),
         fx.api_path.clone(),
         fx.dir.join("images"),
-        String::new(),
+        String::default(),
         Some(collector.clone() as Arc<dyn kasirmu_api::api_audit::AuditSink>),
         ApiKeyMount::new(fx.global_path.clone(), STORE_ID),
         LanConfig {
@@ -1564,8 +1564,11 @@ async fn cert_rotation_breaks_old_pem_and_serves_new_pem() {
                 {
                     let global =
                         rusqlite::Connection::open(&global_path).map_err(|e| e.to_string())?;
+                    // 30s, not 5: under nextest shard load a transient
+                    // writer on the global DB held the lock past 5s and
+                    // rotation failed `database is locked` (retry passed).
                     global
-                        .busy_timeout(std::time::Duration::from_secs(5))
+                        .busy_timeout(std::time::Duration::from_secs(30))
                         .map_err(|e| e.to_string())?;
                     crate::tls_identity::rotate_identity(&global, ip(LAN_BIND))
                         .map_err(|e| e.to_string())?;
@@ -1655,7 +1658,7 @@ async fn store_switch_restart_serves_new_store_only() {
     {
         let global = rusqlite::Connection::open(&fx.global_path).unwrap();
         global
-            .busy_timeout(std::time::Duration::from_secs(5))
+            .busy_timeout(std::time::Duration::from_secs(30))
             .unwrap();
         global
             .execute(
@@ -1935,7 +1938,7 @@ async fn extending_7_8_recipes_run_verbatim_against_real_lan_bind() {
     // stands in for the operator's 3100 (probed free, retried —
     // the probe/drop/bind race is the only concession).
     let mut handle = None;
-    let mut last_error = String::new();
+    let mut last_error = String::default();
     for _ in 0..3 {
         let probe = std::net::TcpListener::bind((bind, 0)).unwrap();
         let port = probe.local_addr().unwrap().port();

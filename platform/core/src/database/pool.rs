@@ -39,12 +39,13 @@ impl Pool {
     /// `PRAGMA foreign_keys = ON` on the underlying connection.
     pub fn open(path: &str) -> Result<Self, PlatformError> {
         let db_path = std::path::Path::new(path);
-        if let Ok(metadata) = std::fs::symlink_metadata(db_path) {
-            if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
-                return Err(PlatformError::Internal(format!(
-                    "refusing database path that is not a regular file: {path}"
-                )));
-            }
+        // skipcq: RS-A1000, RS-E1015 -- symlink_metadata (not metadata) is the point: a planted symlink must refuse, not resolve to its target
+        if let Ok(metadata) = std::fs::symlink_metadata(db_path)
+            && (metadata.file_type().is_symlink() || !metadata.file_type().is_file())
+        {
+            return Err(PlatformError::Internal(format!(
+                "refusing database path that is not a regular file: {path}"
+            )));
         }
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;

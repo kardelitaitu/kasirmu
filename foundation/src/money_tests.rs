@@ -1234,3 +1234,20 @@ fn refund_claim_ceiling_negative_prior_claimed_never_mints() {
         "full refund with negative prior is exactly booked + 1"
     );
 }
+
+#[test]
+fn money_unknown_field_with_unmaterialisable_value_is_skipped() {
+    // Twin of the cart pin above: `Money` tolerates unknown fields
+    // for forward compatibility and skips them unmaterialised, so
+    // a value only the ignored-any skip tolerates (a number
+    // outside `f64` range, a lone-surrogate escape) must not
+    // refuse an otherwise exact amount.
+    for json in [
+        r#"{"minor_units":5,"currency":"USD","future":5e1000}"#,
+        r#"{"minor_units":5,"currency":"USD","future":"\ud800"}"#,
+    ] {
+        let money: Money = serde_json::from_str(json).expect("unknown field is skipped");
+        assert_eq!(money.minor_units, 5);
+        assert_eq!(money.currency, usd());
+    }
+}

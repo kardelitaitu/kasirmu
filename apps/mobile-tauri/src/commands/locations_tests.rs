@@ -181,8 +181,8 @@ async fn a_created_location_gets_a_code_and_an_update_sticks() {
         UpdateLocationArgs {
             id: "loc-ghost".into(),
             name: "Nowhere".into(),
-            address: String::new(),
-            tax_id: String::new(),
+            address: String::default(),
+            tax_id: String::default(),
             currency: "IDR".into(),
             timezone: "UTC".into(),
         },
@@ -344,8 +344,8 @@ async fn the_ticket_prefix_round_trips_and_each_write_needs_the_edit_grant() {
             UpdateLocationArgs {
                 id: "default".into(),
                 name: "Nope".into(),
-                address: String::new(),
-                tax_id: String::new(),
+                address: String::default(),
+                tax_id: String::default(),
                 currency: "IDR".into(),
                 timezone: "UTC".into(),
             },

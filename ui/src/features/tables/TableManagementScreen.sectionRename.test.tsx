@@ -365,4 +365,45 @@ describe('TableManagementScreen section rename', () => {
     const lists = persistedSectionLists();
     expect(lists[lists.length - 1]).toBe('["Main","Patio"]');
   });
+
+  it('keeps a section added while the rename row move is in flight (snapshot-before-await clobber)', async () => {
+    // The rename awaits a row write per table before it computes the
+    // new section list. A snapshot taken before that await (the
+    // render closure) does not name a section added inside the
+    // window, and replacing the list from it dropped the new section
+    // with no message -- add Teras mid-rename and it vanished.
+    let releaseMove: () => void = () => {};
+    mockUpdateTable.mockImplementation(
+      (table: Table) =>
+        new Promise<Table>((resolve) => {
+          releaseMove = () => resolve(table);
+        }),
+    );
+    await renderAndOpenManageSections();
+
+    await renameSection('Terrace', 'Patio');
+    // Row move still in flight: nothing persisted yet.
+    expect(persistedSectionLists()).toEqual([]);
+
+    const addInput = screen.getByTestId('tables-new-section-input');
+    await userEvent.type(addInput, 'Teras');
+    await userEvent.click(screen.getByTestId('tables-add-section-btn'));
+    expect(screen.getByTestId('tables-manage-section-Teras')).toBeInTheDocument();
+
+    await act(async () => {
+      releaseMove();
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    expect(
+      screen.getByTestId('tables-manage-section-Teras'),
+      'a section added during the rename row move was clobbered by the pre-await snapshot',
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('tables-manage-section-Patio')).toBeInTheDocument();
+    expect(screen.queryByTestId('tables-manage-section-Terrace')).toBeNull();
+    const lists = persistedSectionLists();
+    expect(lists[lists.length - 1]).toBe('["Main","Patio","Teras"]');
+  });
 });

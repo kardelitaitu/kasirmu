@@ -419,10 +419,32 @@ impl Kernel {
     ///
     /// Auto-loads if `load_all` was not called explicitly.
     ///
+    /// A replay after a fully successful start is refused: every
+    /// module is already [`Started`](ModuleStatus::Started), so
+    /// there is nothing to resume and silently succeeding would
+    /// mask a double boot. A retry after a partial failure is
+    /// different -- `started` is only set once every module and
+    /// service is up -- and resumes where the failed attempt left
+    /// off, skipping modules and services that already started.
+    /// Likewise, a module stopped individually (`stop_module`)
+    /// after a successful start is restarted by the next
+    /// `start_all`, which skips the modules still running.
+    ///
     /// # Errors
     ///
-    /// Propagates errors from module or service start.
+    /// Returns [`KernelError::Internal`] on a double start (see
+    /// above). Propagates errors from module or service start.
     pub fn start_all(&mut self) -> Result<(), KernelError> {
+        if self.started
+            && self
+                .statuses
+                .values()
+                .all(|status| *status == ModuleStatus::Started)
+        {
+            return Err(KernelError::Internal(
+                "kernel is already started; stop_all before starting again".to_string(),
+            ));
+        }
         if !self.loaded {
             if self
                 .statuses
@@ -634,8 +656,8 @@ impl Kernel {
                     }
                     // Remove this module's event-bus handlers so a stopped
                     // module doesn't keep receiving events. Done regardless of
-                    // on_stop outcome: stop_all tears down the entire kernel,
-                    // so every module is marked Stopped below.
+                    // on_stop outcome; a failed module keeps its Started
+                    // status below so a later stop_all can retry on_stop.
                     self.event_bus.unsubscribe_module(id);
                 }
             }
@@ -960,9 +982,13 @@ impl Kernel {
             operation: "stop",
             source: e,
         });
-        // Remove handlers even when on_stop fails so the module cannot receive
-        // events during cleanup. Preserve Started on failure so the caller can
-        // retry on_stop; only successful cleanup transitions to Stopped.
+        // Remove handlers even when on_stop fails so the module cannot
+        // receive events during cleanup. Preserve Started on failure --
+        // matching stop_all -- so the caller can retry on_stop; only
+        // successful cleanup transitions to Stopped. The returned
+        // LifecycleError, as opposed to the Internal not-Started
+        // refusal above, tells a failed on_stop apart from a module
+        // that was never Started in the first place.
         self.event_bus.unsubscribe_module(id);
         if stop_result.is_ok() {
             self.statuses.insert(id, ModuleStatus::Stopped);

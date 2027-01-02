@@ -745,7 +745,7 @@ fn build_identity_refuses_each_malformed_piece() {
         Ok(_) => panic!("malformed identity must refuse"),
     };
 
-    assert!(detail(String::new(), &key_pem).contains("PEM chain"));
+    assert!(detail(String::default(), &key_pem).contains("PEM chain"));
     assert!(
         detail(format!("{garbage_block}{}", blocks[1].0), &key_pem).contains("leaf"),
         "garbage leaf named"

@@ -181,7 +181,7 @@
   border-bottom-color: var(--color-border);
 }
 
-/* Warning row -- the paused-subscription band at LicenseSettings.tsx:526, whose class
+/* Warning row -- the paused-subscription band at LicenseSettings.tsx:423, whose class
    had no rule anywhere in the repo. Ported from the sibling row modifier above, which
    overrides only the border colour, and from the base .settings-license-section
    .settings-license-row at :3, whose four layout declarations this inherits rather than

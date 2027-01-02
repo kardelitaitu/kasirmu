@@ -344,7 +344,7 @@ def _neighbour_search(lines, i, line, full):
     nbrs = _neighbour_lines(lines, i)
     # A neighbour anchor is used ONLY when the doc line carries no other
     # backticked token at all. Without this gate the neighbour recovers
-    # the WRONG symbol: `apps/cloud-server/src/main.rs:630` ("the field
+    # the WRONG symbol: `apps/cloud-server/src/main.rs:111` ("the field
     # is `db`") picked up `db_kind` from the next line and was reported
     # SYMBOL-GONE, and `apps/mobile-tauri/src/lib.rs` picked up a fiscal command
     # from the line below. Both citations were exactly right. A line that

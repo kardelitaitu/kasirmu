@@ -325,7 +325,7 @@ pub async fn preview_promoted_total_from_lines_scoped(
 /// After `complete_sale_scoped` returns a `PartialStockResult` error,
 /// the cashier resolves shortfalls via the Stock Shortfall dialog.
 /// This command re-checks stock at the resolved locations and deducts
-/// accordingly — using [`Store::complete_sale_with_resolved_shortfalls`].
+/// accordingly — using [`kasirmu_core::db::Store::complete_sale_with_resolved_shortfalls`].
 /// The front-end passes cart line data since the original cart was deleted
 /// in the first `complete_sale_scoped` call.
 #[tauri::command]

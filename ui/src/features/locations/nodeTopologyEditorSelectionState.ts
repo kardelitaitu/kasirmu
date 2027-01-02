@@ -17,6 +17,15 @@ import { useCallback, useReducer } from 'react';
  * `clear-nodes` intentionally leaves the wire selection alone (it is the
  * "deselect nodes" primitive), and `prune` drops dangling ids after undo,
  * redo, preset loads, or topology reloads.
+ *
+ * `prune` names the DANGLING ids, never the valid set: the dispatching
+ * effect's closure is a render snapshot, and a passive effect can flush
+ * AFTER a discrete event (a wire click landing between the load commit
+ * and the effect flush) has already queued a fresh selection. A
+ * valid-set prune from that stale snapshot cleared the fresh selection —
+ * the click cycled the wire direction but the wire never stayed selected
+ * (the bend handle never rendered). Removing only the exact ids the
+ * snapshot proved dangling can never clobber a selection made since.
  */
 export type TopologySelectionState = {
   /** Primary node id (inspector target / last-picked), or null. */
@@ -35,7 +44,7 @@ export type TopologySelectionAction =
   | { type: 'clear-nodes' }
   | { type: 'clear-wire' }
   | { type: 'clear-all' }
-  | { type: 'prune'; validNodeIds: Set<string>; validWireId: string | null };
+  | { type: 'prune'; danglingNodeIds: Set<string>; danglingWireId: string | null };
 
 export const initialTopologySelectionState: TopologySelectionState = {
   nodeId: null,
@@ -66,9 +75,22 @@ export function topologySelectionReducer(
     case 'clear-all':
       return { nodeId: null, nodeIds: new Set<string>(), wireId: null };
     case 'prune': {
-      const nodeIds = new Set([...state.nodeIds].filter((id) => action.validNodeIds.has(id)));
-      const nodeId = state.nodeId !== null && action.validNodeIds.has(state.nodeId) ? state.nodeId : null;
-      const wireId = state.wireId !== null && action.validWireId === state.wireId ? state.wireId : null;
+      const nodeIds = new Set(
+        [...state.nodeIds].filter((id) => !action.danglingNodeIds.has(id)),
+      );
+      const nodeId = state.nodeId !== null && action.danglingNodeIds.has(state.nodeId)
+        ? null
+        : state.nodeId;
+      const wireId = state.wireId !== null && state.wireId === action.danglingWireId
+        ? null
+        : state.wireId;
+      if (
+        nodeId === state.nodeId
+        && wireId === state.wireId
+        && nodeIds.size === state.nodeIds.size
+      ) {
+        return state;
+      }
       return { nodeId, nodeIds, wireId };
     }
   }
@@ -104,9 +126,12 @@ export function useTopologyEditorSelection() {
   const clearAll = useCallback(() => {
     dispatch({ type: 'clear-all' });
   }, []);
-  const pruneSelection = useCallback((validNodeIds: Set<string>, validWireId: string | null) => {
-    dispatch({ type: 'prune', validNodeIds, validWireId });
-  }, []);
+  const pruneSelection = useCallback(
+    (danglingNodeIds: Set<string>, danglingWireId: string | null) => {
+      dispatch({ type: 'prune', danglingNodeIds, danglingWireId });
+    },
+    [],
+  );
 
   return {
     ...state,

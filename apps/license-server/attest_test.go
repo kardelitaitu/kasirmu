@@ -135,10 +135,10 @@ func TestAttestHasItsOwnRateLimitBudget(t *testing.T) {
 	}
 
 	// The same IP's credential budget is untouched by those requests.
-	seedLicenseKey(t, app, "OZ-ATTEST-SPLIT01", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-ATTEST-SPLIT01", "pro", "unused", futureTestExpiryRFC3339())
 	activate := func() int {
 		req := httptest.NewRequest("POST", "/api/v1/license/activate",
-			strings.NewReader(`{"key":"OZ-ATTEST-SPLIT01","email":"attestsplit0001@example.com","machine_id":"attestsplitmac1"}`))
+			strings.NewReader(`{"key":"OZ-ATTEST-SPLIT01","email":"attestsplit0001@example.com","machine_id":"attestsplitm001"}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.RemoteAddr = testAddr
 		rec := httptest.NewRecorder()
@@ -199,10 +199,10 @@ func TestStatusPollHasItsOwnRateLimitBudget(t *testing.T) {
 	}
 
 	// The same IP's credential budget is untouched by those polls.
-	seedLicenseKey(t, app, "OZ-STATUS-SPLIT01", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-STATUS-SPLIT01", "pro", "unused", futureTestExpiryRFC3339())
 	activate := func() int {
 		req := httptest.NewRequest("POST", "/api/v1/license/activate",
-			strings.NewReader(`{"key":"OZ-STATUS-SPLIT01","email":"statuspoll0001@example.com","machine_id":"statuspollmac01"}`))
+			strings.NewReader(`{"key":"OZ-STATUS-SPLIT01","email":"statuspoll0001@example.com","machine_id":"statuspollmach1"}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.RemoteAddr = testAddr
 		rec := httptest.NewRecorder()

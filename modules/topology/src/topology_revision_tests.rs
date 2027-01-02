@@ -802,6 +802,41 @@ fn the_listing_is_newest_first_and_carries_the_record() {
 }
 
 #[test]
+fn the_listing_refuses_a_corrupt_pinned_boolean() {
+    // `pinned` is an exact boolean: a stored 2 (only a rebuilt or
+    // hand-edited table can hold one) must fault the listing whole
+    // rather than read as pinned-or-not by truthiness -- the pin
+    // flag decides what the retention sweep may deflate, so a
+    // guessed reading could prune a revision the operator pinned.
+    let conn = fresh_conn();
+    apply_n_times(&conn, 2);
+    assert_eq!(
+        list_topology_revision_summaries(&conn, "", 50)
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // The schema CHECK refuses pinned = 2; ignore it to stand in
+    // for a table rebuilt/restored without the constraint.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    conn.execute(
+        "UPDATE topology_revisions SET pinned = 2 WHERE revision = 1",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+    let err = list_topology_revision_summaries(&conn, "", 50)
+        .expect_err("a corrupt pinned value must fault the listing");
+    assert!(
+        matches!(err, TopologyError::Db(_)),
+        "expected the row fault to surface, got {err:?}"
+    );
+}
+
+#[test]
 fn the_listing_marks_pruned_rows_without_dropping_them() {
     let conn = fresh_conn();
     apply_n_times(&conn, 25);

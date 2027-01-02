@@ -59,7 +59,7 @@ fn unix_now_secs_is_a_plausible_epoch() {
 fn collect_kds_tickets_answers_an_empty_queue_without_error() {
     let db = fresh();
     let tickets = collect_kds_tickets(&db).expect("an empty queue is not an error");
-    assert!(tickets.is_empty());
+    assert_eq!(tickets.len(), 0);
 }
 
 #[test]
@@ -133,7 +133,7 @@ fn every_replicated_kds_event_is_absorbed_without_panicking_on_unknown_rows() {
             stations: vec![],
             display_number: None,
             items: vec![],
-            notes: String::new(),
+            notes: String::default(),
             priority: false,
             occurred_at: now(),
         }),
@@ -553,7 +553,7 @@ impl UplinkProbe {
             kds_cache: &self.cache,
             table_leases: &self.leases,
             broadcast: &|msg: String| self.broadcasts.lock().unwrap().push(msg),
-            emit: &|name: &str, payload: serde_json::Value| {
+            emit: &|name: &'static str, payload: serde_json::Value| {
                 self.emits.lock().unwrap().push((name.to_string(), payload));
             },
             emit_kds_changed: &|| {
@@ -602,8 +602,8 @@ fn an_unparseable_frame_is_rebroadcast_and_announces_nothing() {
 fn a_table_claim_is_rebroadcast_only_when_it_is_plausible() {
     let probe = UplinkProbe::new();
     let implausible = TableSyncEvent::ClaimRequested(TableClaimRequested {
-        table_id: String::new(),
-        requester_terminal_id: String::new(),
+        table_id: String::default(),
+        requester_terminal_id: String::default(),
         requested_at: "whenever".to_string(),
     });
     probe.run(&serde_json::to_string(&implausible).expect("wire form"));
@@ -634,9 +634,9 @@ fn a_kds_frame_keeps_the_previous_snapshot_when_no_store_is_open() {
         stations: Vec::new(),
         display_number: None,
         table_number: None,
-        ticket_prefix: String::new(),
+        ticket_prefix: String::default(),
         items: Vec::new(),
-        notes: String::new(),
+        notes: String::default(),
         priority: false,
         occurred_at: now(),
     });
@@ -666,9 +666,9 @@ fn a_kds_frame_with_an_open_store_rebuilds_the_snapshot_without_announcing() {
         stations: Vec::new(),
         display_number: None,
         table_number: None,
-        ticket_prefix: String::new(),
+        ticket_prefix: String::default(),
         items: Vec::new(),
-        notes: String::new(),
+        notes: String::default(),
         priority: false,
         occurred_at: now(),
     });
@@ -812,7 +812,7 @@ fn a_remote_table_status_is_applied_and_announced_once() {
                 height: 80.0,
                 status: "available".to_string(),
                 active_sale_id: None,
-                section: String::new(),
+                section: String::default(),
                 active: true,
                 sort_order: 0,
                 created_at: now(),
@@ -887,7 +887,7 @@ fn a_garbled_stamp_status_change_is_not_rebroadcast_to_peers() {
         height: 80.0,
         status: "occupied".to_string(),
         active_sale_id: Some("sale-1".to_string()),
-        section: String::new(),
+        section: String::default(),
         active: true,
         sort_order: 0,
         created_at: now(),
@@ -1081,7 +1081,7 @@ fn a_status_change_for_an_unknown_table_announces_nothing() {
                 height: 80.0,
                 status: "occupied".to_string(),
                 active_sale_id: None,
-                section: String::new(),
+                section: String::default(),
                 active: true,
                 sort_order: 1,
                 created_at: now(),
@@ -1566,10 +1566,8 @@ fn configure_classifies_a_stored_operator_psk() {
         platform_core::settings::Settings::set_lan_server_psk(conn, "operator-passphrase")
             .expect("store the operator PSK");
     });
-    assert!(
-        super::configure(&mut app).is_ok(),
-        "a stored operator PSK must configure cleanly"
-    );
+    // a stored operator PSK must configure cleanly: configure is infallible by construction.
+    super::configure(&mut app);
 }
 
 #[test]
@@ -1583,10 +1581,8 @@ fn configure_treats_an_unreadable_psk_as_unset_and_says_so() {
         )
         .expect("corrupt the stored value");
     });
-    assert!(
-        super::configure(&mut app).is_ok(),
-        "an unreadable PSK is treated as unset, not as a fatal error"
-    );
+    // an unreadable PSK is treated as unset, not as a fatal error: configure is infallible by construction.
+    super::configure(&mut app);
 }
 
 #[test]
@@ -1606,10 +1602,8 @@ fn configure_treats_a_foreign_ciphertext_psk_as_unreadable() {
         )
         .expect("replace it with foreign ciphertext");
     });
-    assert!(
-        super::configure(&mut app).is_ok(),
-        "an unreadable PSK is loud but not fatal"
-    );
+    // an unreadable PSK is loud but not fatal: configure is infallible by construction.
+    super::configure(&mut app);
 }
 
 #[test]

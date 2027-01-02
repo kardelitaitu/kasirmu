@@ -141,7 +141,7 @@ fn inventory_transaction_serializes_frontend_contract_fields() {
         staff_id: "staff-1".into(),
         transfer_id: None,
         purchase_order_id: None,
-        notes: String::new(),
+        notes: String::default(),
         created_at: "2026-01-01T00:00:00.000Z".into(),
     };
 

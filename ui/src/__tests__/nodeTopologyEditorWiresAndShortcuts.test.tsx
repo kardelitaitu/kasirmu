@@ -573,17 +573,49 @@ describe('NodeTopologyEditor — wire bend editing', () => {
       ],
     });
     renderEditor();
-    await waitFor(() => expect(getNodeCount()).toBe(2));
+    // Wait for the bend in the drawn wire geometry, not just the node
+    // count: the selection below must land on the fully settled loaded
+    // wire, not the retail seed it replaces (same pattern as the
+    // authoritative-reload bend test below).
+    await waitFor(() => {
+      expect(getNodeCount()).toBe(2);
+      expect(document.querySelector('path.wire-path')?.getAttribute('d')).toContain('200 200');
+    });
 
-    // Select the wire: the click cycles direction (one entry, dirties the
-    // canvas). Undo the cycle to return to the CLEAN baseline — undo keeps
-    // the selection and the bend survives.
+    // Select the wire WITHOUT cycling its direction: hover reveals the
+    // segment ghosts, and a mousedown+mouseup on a ghost with no movement
+    // selects the wire while leaving no trace (deferred insertion — no
+    // phantom bend, no dirty, no entry; pinned by the ghost-click test
+    // below). The previous setup clicked the wire (direction cycle: one
+    // entry, dirty canvas) and undid the cycle to regain the clean
+    // baseline, then waited for the bend handle to re-render on the
+    // surviving selection. That post-undo handle wait is the CI flake
+    // that survived three wait-shaped repairs (settled handle still
+    // null at the 5s budget on an already-clean canvas, while the same
+    // sequence renders the handle synchronously locally, even under
+    // CPU saturation). Selecting through the ghost reaches the same
+    // clean, selected, bent wire with no history entry to undo and no
+    // post-undo settle for the assertion to depend on.
     const hitbox = document.querySelector('.wire-hitbox') as Element;
-    fireEvent.click(hitbox);
-    openRackPanel('edit'); fireEvent.click(screen.getByText('Undo (Ctrl+Z)'));
-    expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument();
+    fireEvent.mouseEnter(hitbox.parentElement as Element); // the wire group
+    const ghost = document.querySelector('.wire-bend-ghost') as Element;
+    expect(ghost).not.toBeNull();
+    fireEvent.mouseDown(ghost, { button: 0, clientX: 260, clientY: 268 });
+    fireEvent.mouseUp(document, { button: 0 });
+
+    // The selection commit renders the existing bend's handle; wait for
+    // it rather than reading the DOM in the same tick. The budget is
+    // explicit because the failing CI runs were CPU-starved (mock
+    // invokes resolving in 1.2-1.6s during this test), which can eat
+    // waitFor's default 1s before the commit lands.
+    await waitFor(() => {
+      expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument();
+      const settled = document.querySelector('.wire-bend-handle');
+      expect(settled).not.toBeNull();
+      expect(settled?.getAttribute('cx')).toBe('200');
+      expect(settled?.getAttribute('cy')).toBe('200');
+    }, { timeout: 5000 });
     const handle = document.querySelector('.wire-bend-handle') as Element;
-    expect(handle).not.toBeNull();
 
     // Drag the bend away and return the cursor to the exact start: the
     // bend lands back at (200, 200) — a completed no-op drag must pop the
@@ -595,6 +627,7 @@ describe('NodeTopologyEditor — wire bend editing', () => {
 
     expect(handle.getAttribute('cx')).toBe('200');
     expect(handle.getAttribute('cy')).toBe('200');
+    openRackPanel('edit');
     expect(screen.queryByText('Undo (Ctrl+Z)')).not.toBeInTheDocument();
     expect(screen.queryByText('Unsaved changes') === null).toBe(true);
   });
@@ -702,7 +735,14 @@ describe('NodeTopologyEditor — wire bend editing', () => {
 
     // Initial legacy load renders the fixture (POS One/POS Two); the
     // reload rebuilds from instances (POS Reloaded marks completion).
-    await waitFor(() => expect(screen.getByText('POS One')).toBeInTheDocument());
+    // Wait for the bend in the drawn wire geometry, not just the node
+    // label: the load can paint the nodes a render before the saved
+    // bends merge in, and clicking in that window selects a bend-less
+    // wire whose handle never renders — the flake this wait removes.
+    await waitFor(() => {
+      expect(screen.getByText('POS One')).toBeInTheDocument();
+      expect(document.querySelector('path.wire-path')?.getAttribute('d')).toContain('200 200');
+    });
 
     // Select the wire so its bend handle renders, then start the drag.
     // (This also pins the legacy-load bend preservation — the fixture's

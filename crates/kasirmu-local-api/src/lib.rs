@@ -428,24 +428,24 @@ async fn mark_single_tenant(
     next.run(req).await
 }
 
-/// The host names this loopback surface answers to.
-///
-/// THE HAZARD is DNS rebinding, and the loopback BIND does not stop it. Binding
-/// `127.0.0.1` keeps a remote machine out, but not a browser on this machine: a
-/// page served from `attacker.example` whose A record is re-pointed at
-/// 127.0.0.1 can then fetch `http://attacker.example:3099/...`, the packet
-/// arrives here with `Host: attacker.example`, and the browser treats the
-/// answer as same-origin with the attacker's page. Validating the Host against
-/// the names this service is FOR is what separates the two.
-///
-/// The list is exact: the two literal loopback addresses and the conventional
-/// name. A LAN address, `0.0.0.0`, a trailing attacker domain, or any name that
-/// merely contains one of these is not a match.
-///
-/// There is deliberately NO escape hatch. `start_with_audit` binds
-/// 127.0.0.1 unconditionally, so a non-loopback dev bind would need its own
-/// listener anyway, and an env flag here could only weaken a check the product
-/// never needs to relax.
+// The host names this loopback surface answers to.
+//
+// THE HAZARD is DNS rebinding, and the loopback BIND does not stop it. Binding
+// `127.0.0.1` keeps a remote machine out, but not a browser on this machine: a
+// page served from `attacker.example` whose A record is re-pointed at
+// 127.0.0.1 can then fetch `http://attacker.example:3099/...`, the packet
+// arrives here with `Host: attacker.example`, and the browser treats the
+// answer as same-origin with the attacker's page. Validating the Host against
+// the names this service is FOR is what separates the two.
+//
+// The list is exact: the two literal loopback addresses and the conventional
+// name. A LAN address, `0.0.0.0`, a trailing attacker domain, or any name that
+// merely contains one of these is not a match.
+//
+// There is deliberately NO escape hatch. `start_with_audit` binds
+// 127.0.0.1 unconditionally, so a non-loopback dev bind would need its own
+// listener anyway, and an env flag here could only weaken a check the product
+// never needs to relax.
 
 /// True when `value` names this service: a loopback host,
 /// optionally with a port. Delegates to the shared allowlist

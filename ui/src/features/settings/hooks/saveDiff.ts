@@ -217,6 +217,112 @@ function planDtoTask(opts: {
   });
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function planPrefsTask(draft: SavePlanDraft, saved: SettingsSaveSnapshot, server: SavePlanServer): SaveTaskPlan {
+  // Preferences: three string keys on the server, numbers in the draft.
+  if (!server.prefs) {
+    return { name: 'prefs', payload: null, fires: false, reason: 'read-failed' };
+  } else {
+    const serverPrefs = server.prefs;
+    const draftPrefs: Flat = {
+      cardsize: String(draft.displayCardSize),
+      fontsize: String(draft.displayFontSize),
+      'font-smoothing': draft.displayFontSmoothing,
+    };
+    const savedPrefs: Flat = {
+      cardsize: String(saved.displayCardSize),
+      fontsize: String(saved.displayFontSize),
+      'font-smoothing': saved.displayFontSmoothing,
+    };
+    const mergedPrefs: Flat = {};
+    for (const k of PREF_KEYS) {
+      mergedPrefs[k] = draftPrefs[k] !== savedPrefs[k]
+      ? draftPrefs[k]
+      : (serverPrefs[k] ?? draftPrefs[k]);
+    }
+    const differs = PREF_KEYS.some((k) => mergedPrefs[k] !== serverPrefs[k]);
+    return verdict({
+      name: 'prefs',
+      readFailed: false,
+      // The merge already carries the server's value for every key the page
+      // did NOT touch, so a diff on an untouched key is only possible when
+      // the server holds no value for it at all - which the old code wrote
+      // rather than skipped, and this '||' keeps that behaviour exactly.
+      edited: PREF_KEYS.some((k) => draftPrefs[k] !== savedPrefs[k]) || differs,
+      differs,
+      payload: mergedPrefs,
+    });
+  }
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function planSyncTask(draft: SavePlanDraft, saved: SettingsSaveSnapshot, server: SavePlanServer): SaveTaskPlan {
+  // Sync: serverUrl is written UNCONDITIONALLY server-side, so the merged
+  // payload has to carry the server's own URL unless the page edited the
+  // field - that is what stops a partial load (an empty draft URL) from
+  // clearing a configured one. apiKey is still only sent when the user typed
+  // one, and a typed key is by itself an edit worth writing.
+  if (!server.sync) {
+    return { name: 'sync', payload: null, fires: false, reason: 'read-failed' };
+  } else {
+    const serverSync = server.sync;
+    const draftUrl = normUrl(draft.syncServerUrl);
+    const savedUrl = normUrl(saved.syncServerUrl);
+    const serverUrl = normUrl(serverSync.serverUrl);
+    const typedKey = draft.syncApiKey !== '';
+    const payload: UpdateSyncSettingsArgs = {
+      serverUrl: draftUrl !== savedUrl ? draftUrl : serverUrl,
+      enabled: draft.sync.enabled !== saved.sync.enabled ? draft.sync.enabled : serverSync.enabled,
+    };
+    if (typedKey) payload.apiKey = draft.syncApiKey;
+    return verdict({
+      name: 'sync',
+      readFailed: false,
+      // A typed key is an edit by itself; URL and enabled read through
+      // normUrl, so '' and '   ' are the same server state as null and cannot
+      // look like an edit. Every field the page left alone took the server's
+      // own value into the payload above, so differs can only be true when
+      // edited is too - which is why the AND below is the old fires
+      // expression, not a new gate.
+      edited:
+        typedKey || draftUrl !== savedUrl || draft.sync.enabled !== saved.sync.enabled,
+      differs:
+        typedKey || payload.serverUrl !== serverUrl || payload.enabled !== serverSync.enabled,
+      payload: { ...payload } as Flat,
+    });
+  }
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function planBrandTasks(draft: SavePlanDraft, saved: SettingsSaveSnapshot, server: SavePlanServer): SaveTaskPlan[] {
+  // Brand: two independent single-column writes; each merges to the server's
+  // value unless the page edited it.
+  if (!server.brand) {
+    return [
+      { name: 'brandColour', payload: null, fires: false, reason: 'read-failed' },
+      { name: 'brandName', payload: null, fires: false, reason: 'read-failed' },
+    ];
+  } else {
+    const brand = server.brand;
+    return [
+      verdict({
+        name: 'brandColour',
+        readFailed: false,
+        edited: draft.brandColour !== saved.brandColour,
+        differs: draft.brandColour !== brand.primary_colour,
+        payload: { value: draft.brandColour },
+      }),
+      verdict({
+        name: 'brandName',
+        readFailed: false,
+        edited: draft.brandStoreName !== saved.brandStoreName,
+        differs: draft.brandStoreName !== brand.store_name,
+        payload: { value: draft.brandStoreName },
+      }),
+    ];
+  }
+}
+
 /**
  * The whole plan: seven named tasks over five read-back families, in the order
  * the hook sends them. No IPC, no setters, no toast - the hook turns each write
@@ -274,106 +380,11 @@ export function planSaveTasks({
     }),
   );
 
-  // Preferences: three string keys on the server, numbers in the draft.
-  if (!server.prefs) {
-    planned.push({ name: 'prefs', payload: null, fires: false, reason: 'read-failed' });
-  } else {
-    const serverPrefs = server.prefs;
-    const draftPrefs: Flat = {
-      cardsize: String(draft.displayCardSize),
-      fontsize: String(draft.displayFontSize),
-      'font-smoothing': draft.displayFontSmoothing,
-    };
-    const savedPrefs: Flat = {
-      cardsize: String(saved.displayCardSize),
-      fontsize: String(saved.displayFontSize),
-      'font-smoothing': saved.displayFontSmoothing,
-    };
-    const mergedPrefs: Flat = {};
-    for (const k of PREF_KEYS) {
-      mergedPrefs[k] = draftPrefs[k] !== savedPrefs[k]
-        ? draftPrefs[k]
-        : (serverPrefs[k] ?? draftPrefs[k]);
-    }
-    const differs = PREF_KEYS.some((k) => mergedPrefs[k] !== serverPrefs[k]);
-    planned.push(
-      verdict({
-        name: 'prefs',
-        readFailed: false,
-        // The merge already carries the server's value for every key the page
-        // did NOT touch, so a diff on an untouched key is only possible when
-        // the server holds no value for it at all - which the old code wrote
-        // rather than skipped, and this '||' keeps that behaviour exactly.
-        edited: PREF_KEYS.some((k) => draftPrefs[k] !== savedPrefs[k]) || differs,
-        differs,
-        payload: mergedPrefs,
-      }),
-    );
-  }
+  planned.push(planPrefsTask(draft, saved, server));
 
-  // Sync: serverUrl is written UNCONDITIONALLY server-side, so the merged
-  // payload has to carry the server's own URL unless the page edited the
-  // field - that is what stops a partial load (an empty draft URL) from
-  // clearing a configured one. apiKey is still only sent when the user typed
-  // one, and a typed key is by itself an edit worth writing.
-  if (!server.sync) {
-    planned.push({ name: 'sync', payload: null, fires: false, reason: 'read-failed' });
-  } else {
-    const serverSync = server.sync;
-    const draftUrl = normUrl(draft.syncServerUrl);
-    const savedUrl = normUrl(saved.syncServerUrl);
-    const serverUrl = normUrl(serverSync.serverUrl);
-    const typedKey = draft.syncApiKey !== '';
-    const payload: UpdateSyncSettingsArgs = {
-      serverUrl: draftUrl !== savedUrl ? draftUrl : serverUrl,
-      enabled: draft.sync.enabled !== saved.sync.enabled ? draft.sync.enabled : serverSync.enabled,
-    };
-    if (typedKey) payload.apiKey = draft.syncApiKey;
-    planned.push(
-      verdict({
-        name: 'sync',
-        readFailed: false,
-        // A typed key is an edit by itself; URL and enabled read through
-        // normUrl, so '' and '   ' are the same server state as null and cannot
-        // look like an edit. Every field the page left alone took the server's
-        // own value into the payload above, so differs can only be true when
-        // edited is too - which is why the AND below is the old fires
-        // expression, not a new gate.
-        edited:
-          typedKey || draftUrl !== savedUrl || draft.sync.enabled !== saved.sync.enabled,
-        differs:
-          typedKey || payload.serverUrl !== serverUrl || payload.enabled !== serverSync.enabled,
-        payload: { ...payload } as Flat,
-      }),
-    );
-  }
+  planned.push(planSyncTask(draft, saved, server));
 
-  // Brand: two independent single-column writes; each merges to the server's
-  // value unless the page edited it.
-  if (!server.brand) {
-    planned.push({ name: 'brandColour', payload: null, fires: false, reason: 'read-failed' });
-    planned.push({ name: 'brandName', payload: null, fires: false, reason: 'read-failed' });
-  } else {
-    const brand = server.brand;
-    planned.push(
-      verdict({
-        name: 'brandColour',
-        readFailed: false,
-        edited: draft.brandColour !== saved.brandColour,
-        differs: draft.brandColour !== brand.primary_colour,
-        payload: { value: draft.brandColour },
-      }),
-    );
-    planned.push(
-      verdict({
-        name: 'brandName',
-        readFailed: false,
-        edited: draft.brandStoreName !== saved.brandStoreName,
-        differs: draft.brandStoreName !== brand.store_name,
-        payload: { value: draft.brandStoreName },
-      }),
-    );
-  }
+  planned.push(...planBrandTasks(draft, saved, server));
 
   return planned;
 }

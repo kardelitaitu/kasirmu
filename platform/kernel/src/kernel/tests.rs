@@ -463,7 +463,7 @@ fn kernel_new_initial_state() {
     assert_eq!(kernel.module_count(), 0);
     assert!(!kernel.is_loaded());
     assert!(!kernel.is_started());
-    assert!(kernel.module_ids().is_empty());
+    assert_eq!(kernel.module_ids(), [] as [&str; 0]);
 }
 
 #[test]
@@ -2531,6 +2531,65 @@ fn start_all_retry_skips_modules_started_before_a_later_failure() {
         2,
         "failed module should be retried"
     );
+}
+
+/// The partial-start retry above must not turn a replay after a
+/// fully successful start into a silent success: with every module
+/// Started there is nothing to resume, so the second `start_all`
+/// is refused and no `on_start` re-runs. The refusal leaves the
+/// kernel started, so a clean stop/restart cycle still works.
+#[test]
+fn start_all_replay_after_full_start_is_refused() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[derive(Debug)]
+    struct CountingModule {
+        starts: Arc<AtomicUsize>,
+    }
+
+    impl Module for CountingModule {
+        fn id(&self) -> &'static str {
+            "counting"
+        }
+        fn on_load(&mut self) -> ModuleResult {
+            Ok(())
+        }
+        fn on_start(&mut self) -> ModuleResult {
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn on_stop(&mut self) -> ModuleResult {
+            Ok(())
+        }
+    }
+
+    let starts = Arc::new(AtomicUsize::new(0));
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(CountingModule {
+            starts: starts.clone(),
+        }))
+        .unwrap();
+
+    kernel.start_all().expect("first start succeeds");
+    match kernel.start_all() {
+        Err(KernelError::Internal(_)) => {}
+        other => panic!("expected Internal refusal on double start, got {other:?}"),
+    }
+    assert_eq!(
+        starts.load(Ordering::SeqCst),
+        1,
+        "double start must not re-run on_start"
+    );
+    assert!(kernel.is_started(), "refusal must leave kernel started");
+
+    kernel.stop_all().expect("stop after refused replay");
+    kernel.start_all().expect("restart after stop");
+    assert_eq!(starts.load(Ordering::SeqCst), 2);
+    kernel.stop_all().expect("final stop");
 }
 
 /// A restart whose reload succeeds but whose `on_start` fails has still

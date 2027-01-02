@@ -753,43 +753,12 @@ pub fn enforce_role_authoring_grants(
     Ok(())
 }
 
-/// Enforce role-assignment policy (STAFF-02).
-///
-/// - Assigning a role whose grant set is not a subset of the caller's
-///   own grants requires `staff:manage_roles`. The Owner role (`*`) is
-///   the extreme case — a subset only of another `*` caller — and the
-///   Admin preset is the everyday one: a Manager (who holds
-///   `staff:create`/`staff:update` but not `staff:manage_roles`) may
-///   not create an Admin account with a caller-chosen PIN, nor promote
-///   a confederate to Admin, nor assign an authored role carrying keys
-///   the Manager lacks.
-/// - Editing an account whose CURRENT role already exceeds the
-///   caller's grants likewise requires `staff:manage_roles`, even when
-///   the target role is unchanged: resetting that account's PIN is
-///   taking over every grant it holds.
-/// - A caller may not change their own role (no self-promotion).
-/// - The last active Owner may not be deactivated, demoted, or edited away.
-/// - A full-access (`*`) role may only be ASSIGNED by a caller who
-///   already holds `*`: `staff:manage_roles` lets an Admin assign roles
-///   beyond their own grants, but minting a new Owner is ownership
-///   transfer — the one thing the Admin preset excludes — and the
-///   authoring ceiling already refuses a non-Owner a `*` grant, so
-///   assignment must not be the way around it. A role whose stored
-///   grants cannot be read is judged the same way — a mixed array
-///   can hide a literal `*` behind the parse failure, so its grants
-///   cannot be proven short of full access — and so is a preset row
-///   narrowed below its preset: the seeder re-syncs preset grants,
-///   so the Owner preset is full access however empty its stored
-///   row currently reads (`judged_role_grants`). Editing an account that
-///   already holds the role mints nothing and stays on the
-///   manage-roles arm above.
-pub fn enforce_role_assignment_policy(
+/// The caller's effective role for [`enforce_role_assignment_policy`],
+/// extracted for RS-R1000 complexity.
+fn assignment_caller_role(
     store: &Store<'_>,
     caller_user_id: &str,
-    target_user_id: Option<&str>,
-    target_role_id: &str,
-    target_is_active: bool,
-) -> Result<(), StaffPolicyError> {
+) -> Result<Option<Role>, StaffPolicyError> {
     // The caller's effective role, resolved as authorization resolves
     // it. Both command bodies gate on `staff:create`/`staff:update`
     // before calling here, and that gate refuses an unreadable caller
@@ -797,7 +766,7 @@ pub fn enforce_role_assignment_policy(
     // `effective_role_id` only ever means a legacy row with no
     // assignment. The unreadable check below keeps this function
     // fail-closed even for a future caller that forgets the gate.
-    let caller_role = match store.get_user(caller_user_id)? {
+    Ok(match store.get_user(caller_user_id)? {
         // A dead holder (inactive or trashed) holds no grants here
         // either: every grant-bearing assignment then takes the
         // `staff:manage_roles` arm, whose gate denies the holder.
@@ -819,9 +788,19 @@ pub fn enforce_role_assignment_policy(
             store.get_live_role(&role_id)?
         }
         _ => None,
-    };
-    let caller_role = caller_role.as_ref();
+    })
+}
 
+/// Whether the assignment takes the `staff:manage_roles` arm of
+/// [`enforce_role_assignment_policy`], extracted for RS-R1000
+/// complexity.
+fn assignment_needs_manage_roles(
+    store: &Store<'_>,
+    caller_role: Option<&Role>,
+    caller_user_id: &str,
+    target_user_id: Option<&str>,
+    target_role_id: &str,
+) -> Result<bool, StaffPolicyError> {
     let mut needs_manage_roles = !role_grants_subset_of_caller(store, caller_role, target_role_id)?;
 
     if let Some(target_id) = target_user_id {
@@ -858,10 +837,19 @@ pub fn enforce_role_assignment_policy(
         needs_manage_roles = true;
     }
 
-    if needs_manage_roles {
-        require_permission_for_user(store, caller_user_id, permissions::STAFF_MANAGE_ROLES)?;
-    }
+    Ok(needs_manage_roles)
+}
 
+/// The self-change and last-Owner guards of
+/// [`enforce_role_assignment_policy`], extracted for RS-R1000
+/// complexity.
+fn refuse_self_or_last_owner_change(
+    store: &Store<'_>,
+    caller_user_id: &str,
+    target_user_id: Option<&str>,
+    target_role_id: &str,
+    target_is_active: bool,
+) -> Result<(), StaffPolicyError> {
     if let Some(target_id) = target_user_id {
         // No self-promotion / self-deactivation: a user cannot change their
         // own role and cannot deactivate their own account (STAFF-10).
@@ -927,6 +915,18 @@ pub fn enforce_role_assignment_policy(
         }
     }
 
+    Ok(())
+}
+
+/// The Owner-only full-access assignment guard of
+/// [`enforce_role_assignment_policy`], extracted for RS-R1000
+/// complexity.
+fn refuse_full_access_assignment(
+    store: &Store<'_>,
+    caller_role: Option<&Role>,
+    target_user_id: Option<&str>,
+    target_role_id: &str,
+) -> Result<(), StaffPolicyError> {
     // Full-access assignment is Owner-only (see the doc bullet above).
     // Judged on the target role id's grants over every row carrying
     // it, trashed or not (see `judged_role_grants_for_id`) — a
@@ -969,6 +969,69 @@ pub fn enforce_role_assignment_policy(
     }
 
     Ok(())
+}
+
+/// Enforce role-assignment policy (STAFF-02).
+///
+/// - Assigning a role whose grant set is not a subset of the caller's
+///   own grants requires `staff:manage_roles`. The Owner role (`*`) is
+///   the extreme case — a subset only of another `*` caller — and the
+///   Admin preset is the everyday one: a Manager (who holds
+///   `staff:create`/`staff:update` but not `staff:manage_roles`) may
+///   not create an Admin account with a caller-chosen PIN, nor promote
+///   a confederate to Admin, nor assign an authored role carrying keys
+///   the Manager lacks.
+/// - Editing an account whose CURRENT role already exceeds the
+///   caller's grants likewise requires `staff:manage_roles`, even when
+///   the target role is unchanged: resetting that account's PIN is
+///   taking over every grant it holds.
+/// - A caller may not change their own role (no self-promotion).
+/// - The last active Owner may not be deactivated, demoted, or edited away.
+/// - A full-access (`*`) role may only be ASSIGNED by a caller who
+///   already holds `*`: `staff:manage_roles` lets an Admin assign roles
+///   beyond their own grants, but minting a new Owner is ownership
+///   transfer — the one thing the Admin preset excludes — and the
+///   authoring ceiling already refuses a non-Owner a `*` grant, so
+///   assignment must not be the way around it. A role whose stored
+///   grants cannot be read is judged the same way — a mixed array
+///   can hide a literal `*` behind the parse failure, so its grants
+///   cannot be proven short of full access — and so is a preset row
+///   narrowed below its preset: the seeder re-syncs preset grants,
+///   so the Owner preset is full access however empty its stored
+///   row currently reads (`judged_role_grants`). Editing an account that
+///   already holds the role mints nothing and stays on the
+///   manage-roles arm above.
+pub fn enforce_role_assignment_policy(
+    store: &Store<'_>,
+    caller_user_id: &str,
+    target_user_id: Option<&str>,
+    target_role_id: &str,
+    target_is_active: bool,
+) -> Result<(), StaffPolicyError> {
+    let caller_role_owned = assignment_caller_role(store, caller_user_id)?;
+    let caller_role = caller_role_owned.as_ref();
+
+    let needs_manage_roles = assignment_needs_manage_roles(
+        store,
+        caller_role,
+        caller_user_id,
+        target_user_id,
+        target_role_id,
+    )?;
+
+    if needs_manage_roles {
+        require_permission_for_user(store, caller_user_id, permissions::STAFF_MANAGE_ROLES)?;
+    }
+
+    refuse_self_or_last_owner_change(
+        store,
+        caller_user_id,
+        target_user_id,
+        target_role_id,
+        target_is_active,
+    )?;
+
+    refuse_full_access_assignment(store, caller_role, target_user_id, target_role_id)
 }
 
 /// Active Owners who actually hold org-global full access: the

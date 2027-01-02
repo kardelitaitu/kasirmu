@@ -78,14 +78,14 @@ fn usb_device_info_empty_strings() {
     let info = UsbDeviceInfo {
         vid: 0,
         pid: 0,
-        manufacturer: String::new(),
-        product: String::new(),
-        serial: String::new(),
+        manufacturer: String::default(),
+        product: String::default(),
+        serial: String::default(),
         interface_number: 0,
         endpoint_in: 0,
         endpoint_out: None,
         category: DeviceCategory::Other,
-        label: String::new(),
+        label: String::default(),
     };
     assert_eq!(info.manufacturer, "");
     assert_eq!(info.product, "");
@@ -147,7 +147,7 @@ fn class_vendor_specific_value() {
 
 #[test]
 fn known_scanners_non_empty() {
-    assert!(!KNOWN_SCANNERS.is_empty());
+    assert_ne!(KNOWN_SCANNERS, []);
 }
 
 #[test]
@@ -161,7 +161,7 @@ fn known_scanners_no_duplicates() {
 
 #[test]
 fn known_printers_non_empty() {
-    assert!(!KNOWN_PRINTERS.is_empty());
+    assert_ne!(KNOWN_PRINTERS, []);
 }
 
 #[test]
@@ -189,14 +189,14 @@ fn known_printers_count() {
 fn classify_device_known_scanner() {
     let (cat, label) = classify_device(0x0C2E, 0x0A10);
     assert_eq!(cat, DeviceCategory::Scanner);
-    assert!(!label.is_empty());
+    assert_ne!(label, "");
 }
 
 #[test]
 fn classify_device_known_printer() {
     let (cat, label) = classify_device(0x0416, 0x5011);
     assert_eq!(cat, DeviceCategory::Printer);
-    assert!(!label.is_empty());
+    assert_ne!(label, "");
 }
 
 #[test]
@@ -210,14 +210,14 @@ fn classify_device_known_scale() {
 fn classify_device_unknown_returns_other() {
     let (cat, label) = classify_device(0xDEAD, 0xBEEF);
     assert_eq!(cat, DeviceCategory::Other);
-    assert!(label.is_empty());
+    assert_eq!(label, "");
 }
 
 // ── KNOWN_SCALES ─────────────────────────────────────────────────
 
 #[test]
 fn known_scales_non_empty() {
-    assert!(!KNOWN_SCALES.is_empty());
+    assert_ne!(KNOWN_SCALES, []);
 }
 
 #[test]
@@ -303,9 +303,9 @@ fn device(vid: u16, pid: u16, iface: u8) -> UsbDeviceInfo {
     UsbDeviceInfo {
         vid,
         pid,
-        manufacturer: String::new(),
-        product: String::new(),
-        serial: String::new(),
+        manufacturer: String::default(),
+        product: String::default(),
+        serial: String::default(),
         interface_number: iface,
         endpoint_in: 0x81,
         endpoint_out: Some(0x02),
@@ -623,7 +623,7 @@ fn every_known_vid_pid_is_classified_identically_by_old_and_new_paths() {
 fn label_fallbacks_are_unchanged() {
     // A known scanner with no label from classify_device still gets "Scanner ...".
     let mut d = device(0x0C2E, 0x0A10, 0);
-    d.label = String::new();
+    d.label = String::default();
     let out = scanners_from(vec![Classified {
         class: CLASS_HID,
         info: d,
@@ -631,7 +631,7 @@ fn label_fallbacks_are_unchanged() {
     assert_eq!(out[0].label, "Scanner 0c2e:0a10");
 
     let mut p = device(0x0416, 0x5011, 0);
-    p.label = String::new();
+    p.label = String::default();
     let out = printers_from(vec![Classified {
         class: CLASS_PRINTER,
         info: p,
@@ -642,7 +642,7 @@ fn label_fallbacks_are_unchanged() {
     // it takes that name — the "Scale ..." fallback is only for a table entry
     // with an EMPTY name, which no current entry has.
     let mut s = device(0x0000, 0x0000, 0);
-    s.label = String::new();
+    s.label = String::default();
     let out = scales_from(vec![Classified {
         class: CLASS_HID,
         info: s,

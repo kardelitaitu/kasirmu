@@ -173,7 +173,7 @@ fn status_dto_is_camel_case_for_ipc() {
 
 /// The charge amount travels from the UI to the gateway without being compared
 /// to the sale it names: the UI passes `effectiveTotalInCartCurrency`, the cloud
-/// handler validates only `amount_minor > 0` (`payment_api.rs:212`), and the QR
+/// handler validates only `amount_minor > 0` (`payment_api.rs:213`), and the QR
 /// that gets issued is for whatever figure arrived. This pins the local
 /// invariant — a charge settles the sale's own stored total, or it is refused
 /// before any network call.

@@ -390,7 +390,7 @@ pub(crate) fn check_nested_fidelity(
                     &[],
                     &[
                         ("modifiers", Value::Array(Vec::new())),
-                        ("item_status", Value::String(String::new())),
+                        ("item_status", Value::String(String::default())),
                         ("course", Value::Null),
                         ("started_at", Value::Null),
                         ("ready_at", Value::Null),
@@ -507,10 +507,10 @@ pub(crate) fn check_nested_fidelity(
                 ],
                 &["pos_x", "pos_y", "width", "height"],
                 &[
-                    ("id", Value::String(String::new())),
+                    ("id", Value::String(String::default())),
                     ("active_sale_id", Value::Null),
-                    ("created_at", Value::String(String::new())),
-                    ("updated_at", Value::String(String::new())),
+                    ("created_at", Value::String(String::default())),
+                    ("updated_at", Value::String(String::default())),
                 ],
                 in_table,
                 out_table,
