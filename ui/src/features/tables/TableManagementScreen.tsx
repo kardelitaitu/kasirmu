@@ -14,6 +14,7 @@ import {
 } from './sectionListOperations';
 import { geometryForNewTable, geometryForTableEdit, tablePositionForIndex } from './tableModalGeometry';
 import { availableMoveDestinations, mergeDestinations } from './tableTransferCandidates';
+import { tableStatusMutation } from './tableStatusMutation';
 import { TableEditorModal } from './TableEditorModal';
 import { MoveTableModal } from './MoveTableModal';
 import { MergeTableModal } from './MergeTableModal';
@@ -455,14 +456,10 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       setPendingId(table.id);
       setActionError(null);
       try {
-        let updated: Table;
-        if (table.status === 'available') {
-          updated = await updateTableStatusScoped(sessionToken, table.id, 'reserved');
-        } else if (table.status === 'occupied') {
-          updated = await releaseTableScoped(sessionToken, table.id);
-        } else {
-          updated = await updateTableStatusScoped(sessionToken, table.id, 'available');
-        }
+        const mutation = tableStatusMutation(table.status);
+        const updated = mutation.kind === 'release'
+          ? await releaseTableScoped(sessionToken, table.id)
+          : await updateTableStatusScoped(sessionToken, table.id, mutation.status);
         setSelected(updated);
         // Patch the floor plan in place so the new status shows immediately.
         // Deliberately NOT a full reload: a reload would close over this
