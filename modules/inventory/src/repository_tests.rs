@@ -1295,3 +1295,70 @@ fn get_product_exact_match_ignores_column_collation() {
         }
     }
 }
+
+/// Invisible-only identity guard, twin of the DTO mapper and the
+/// CRM/terminal/loyalty doors: format characters (zero-width
+/// space, BOM, soft hyphen, word joiner) are neither whitespace
+/// nor controls in Rust, so the trim/control id check and the
+/// `Sku`/`Barcode` constructors all pass a spelling built only
+/// from them. An invisible-only lookup id must refuse rather
+/// than resolve (or report absent for) a blank-rendering
+/// identity, and a stored invisible-only SKU/barcode must refuse
+/// rather than read back as a sellable product whose stock/tax
+/// identity renders blank and visually duplicates every other
+/// invisible-only spelling. A visible character alongside
+/// format characters stays a real, byte-exact identity.
+#[test]
+fn get_product_refuses_invisible_only_id_sku_and_barcode() {
+    let conn = fresh();
+    let repo = InventoryRepository::new(&conn);
+
+    for bad in ["\u{200b}", "\u{feff}", "\u{00ad}\u{2060}"] {
+        let err = repo
+            .get_product(bad)
+            .expect_err("an invisible-only lookup id must refuse, not read as absent");
+        assert!(
+            matches!(&err, InventoryError::Validation { field, .. } if *field == "id"),
+            "id={bad:?}: refusal must name id, got: {err:?}"
+        );
+    }
+
+    seed_product(&conn, "p-inv-sku", "\u{200b}", "Widget", 1500, "USD");
+    let err = repo
+        .get_product("p-inv-sku")
+        .expect_err("a stored invisible-only SKU must refuse");
+    assert!(
+        matches!(&err, InventoryError::Validation { field, .. } if *field == "sku"),
+        "refusal must name sku, got: {err:?}"
+    );
+
+    seed_product(&conn, "p-inv-bc", "INV-BC-1", "Widget", 1500, "USD");
+    conn.execute(
+        "UPDATE products SET barcode = ?1 WHERE id = 'p-inv-bc'",
+        rusqlite::params!["\u{feff}"],
+    )
+    .unwrap();
+    let err = repo
+        .get_product("p-inv-bc")
+        .expect_err("a stored invisible-only barcode must refuse, not read as absent");
+    assert!(
+        matches!(&err, InventoryError::Validation { field, .. } if *field == "barcode"),
+        "refusal must name barcode, got: {err:?}"
+    );
+
+    // A visible character alongside format characters is a real,
+    // byte-exact identity and resolves verbatim.
+    seed_product(
+        &conn,
+        "p\u{200b}vis",
+        "VIS\u{200b}-1",
+        "Widget",
+        1500,
+        "USD",
+    );
+    let p = repo
+        .get_product("p\u{200b}vis")
+        .unwrap()
+        .expect("an id with a visible character must still resolve");
+    assert_eq!(p.sku.as_str(), "VIS\u{200b}-1");
+}
