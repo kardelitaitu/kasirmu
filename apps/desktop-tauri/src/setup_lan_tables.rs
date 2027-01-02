@@ -82,6 +82,19 @@ pub(crate) fn collect_table_states(
             "table discovery: withholding rows a peer would refuse whole-snapshot"
         );
     }
+    // Judged believable above is not enough: the peer stores a
+    // present stamp verbatim as the row freshness, so publish the
+    // canonical spelling the freshness doors compare as text.
+    // Blank stays blank, the legacy spelling of absent.
+    for table in &mut all_tables {
+        for stamp in [&mut table.created_at, &mut table.updated_at] {
+            if let Some(canonical) =
+                foundation::timestamp::canonical_optional_stamp(Some(stamp.as_str()))
+            {
+                *stamp = canonical;
+            }
+        }
+    }
     all_tables
 }
 
@@ -107,6 +120,10 @@ pub(crate) fn collect_table_states(
 /// `updated_at` verbatim as the row freshness, so a garbled or
 /// far-future spelling parks that freshness beyond every legitimate
 /// later edit or status transition, freezing the peer floor plan.
+/// A believable stamp therefore publishes canonical (see
+/// [`collect_table_states`]), not an offset or whole-second
+/// spelling that sorts on the wrong side of the canonical shape
+/// the freshness doors compare as text.
 fn table_discovery_plausible(table: &kasirmu_core::Table) -> bool {
     foundation::identity::validate_identity_exact("table_id", &table.id).is_ok()
         && validate_optional_identity_exact("active_sale_id", table.active_sale_id.as_deref())
