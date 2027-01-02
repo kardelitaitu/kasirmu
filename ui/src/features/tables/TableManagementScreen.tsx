@@ -41,7 +41,7 @@ import { SelectedTableArrangeInspector } from './SelectedTableArrangeInspector';
 import { TableLoadError } from './TableLoadError';
 import { FloorplanTableCard } from './FloorplanTableCard';
 import { TableDetailActions } from './TableDetailActions';
-import { parseHeldCartRecord } from './parseHeldCartRecord';
+import { heldCartLines, parseHeldCartRecord } from './parseHeldCartRecord';
 import { useSectionListState } from './useSectionListState';
 import { useSelectedReservationDetails } from './useSelectedReservationDetails';
 import { useTableRealtimeSync } from './useTableRealtimeSync';
@@ -740,8 +740,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         return;
       }
 
-      const srcLines = Array.isArray(srcParsed.lines) ? srcParsed.lines : [];
-      const destLines = Array.isArray(destParsed.lines) ? destParsed.lines : [];
+      const srcLines = heldCartLines(srcParsed);
+      const destLines = heldCartLines(destParsed);
       const combinedLines = [...destLines, ...srcLines];
 
       const combinedTotalMinor = destFull.total_minor + srcFull.total_minor;
@@ -998,12 +998,11 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
             await loadTables();
             return;
           }
-          let resLines: unknown[] = [];
+          const resLines: unknown[] = heldCartLines(data);
           let resPartySize: number | undefined;
           let resGuestCount: string | undefined;
           let resNotes: string | undefined;
           let resPhone: string | undefined;
-          if (Array.isArray(data['lines'])) resLines = data['lines'];
           if (typeof data['partySize'] === 'number') resPartySize = data['partySize'];
           if (typeof data['guestCount'] === 'string') resGuestCount = data['guestCount'];
           else if (resPartySize) resGuestCount = String(resPartySize);
