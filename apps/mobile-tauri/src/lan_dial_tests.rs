@@ -319,6 +319,20 @@ fn a_malformed_server_addr_sits_the_pass_out() {
         "[100::dead:beef]:9180",
         "[fec0::1]:9180",
         "[feff::1]:9180",
+        // The IPv4 documentation ranges (RFC 5737): TEST-NET-1
+        // 192.0.2.0/24, TEST-NET-2 198.51.100.0/24, TEST-NET-3
+        // 203.0.113.0/24 -- reserved for examples, never assigned
+        // to a host or routed, exactly like the IPv6 documentation
+        // prefix refused above. A stored host there (a pasted
+        // example address) counted as configured and was dialled
+        // forever. The mapped spelling names the same non-host
+        // through the bracketed door.
+        "192.0.2.1:9180",
+        "192.0.2.254:9180",
+        "198.51.100.1:9180",
+        "203.0.113.1:9180",
+        "[::ffff:192.0.2.1]:9180",
+        "[::ffff:203.0.113.1]:9180",
     ] {
         let read: Result<Option<String>, String> = Ok(Some(malformed.to_string()));
         assert_eq!(
@@ -370,6 +384,23 @@ fn a_dialable_server_addr_is_kept_verbatim() {
         // address real peers. Neither is a never-a-peer range.
         "169.254.10.20:9180",
         "100.64.1.50:9180",
+        // The addresses just outside each documentation /24 stay
+        // dialable: the refusal is exactly TEST-NET-1/2/3, not
+        // their neighbourhoods.
+        "192.0.1.1:9180",
+        "192.0.3.1:9180",
+        "198.51.99.1:9180",
+        "198.51.101.1:9180",
+        "203.0.112.1:9180",
+        "203.0.114.1:9180",
+        // Teredo 2001:0000::/32 and 6to4 2002::/16 stay dialable,
+        // deliberately: unlike the documentation ranges they are
+        // assigned, routable tunnel prefixes, and global IPv6
+        // already dials above -- refusing the tunnel spellings
+        // of a reachable peer while allowing its global spelling
+        // would not be a never-a-peer rule.
+        "[2001::1]:9180",
+        "[2002:c0a8:132::1]:9180",
     ] {
         let read: Result<Option<String>, String> = Ok(Some(dialable.to_string()));
         assert_eq!(

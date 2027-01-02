@@ -200,8 +200,12 @@ pub(crate) fn server_addr_from_read<E>(
 /// cleartext to whatever local service answers, on an unset-key
 /// LAN), the limited broadcast, multicast, and the reserved
 /// `240.0.0.0/4` block -- IANA-reserved and never assigned to a
-/// host, so no desktop can ever hold one -- including the
-/// IPv4-mapped spellings of each. IPv6 link-local `fe80::/10`
+/// host, so no desktop can ever hold one -- and the IPv4
+/// documentation ranges `192.0.2.0/24`, `198.51.100.0/24` and
+/// `203.0.113.0/24` (RFC 5737, reserved for examples, never
+/// assigned or routed -- a pasted example address is a pairing
+/// that can never answer), including the IPv4-mapped spellings
+/// of each. IPv6 link-local `fe80::/10`
 /// is refused for a different reason: it names a peer only with
 /// a zone/scope id naming the interface, the stored grammar has
 /// no scope slot, and the dial path connects the string as-is,
@@ -215,7 +219,11 @@ pub(crate) fn server_addr_from_read<E>(
 /// assignment) -- no desktop can hold one, so a stored host
 /// there is a pairing that can never answer. Unique-local
 /// `fc00::/7` and global IPv6 still dial: they are where a real
-/// LAN peer legitimately lives. Loopback still dials (a
+/// LAN peer legitimately lives, and so do the assigned, routable
+/// tunnel prefixes Teredo `2001:0000::/32` and 6to4
+/// `2002::/16` -- unlike the documentation ranges they can
+/// route to a real host, so they are not never-a-peer ranges.
+/// Loopback still dials (a
 /// same-device server is a real peer), a `.255` host still
 /// dials (directed broadcast cannot be told from a host without
 /// the subnet), and so do link-local `169.254.0.0/16` (a desktop
@@ -227,10 +235,15 @@ pub(crate) fn server_addr_from_read<E>(
 fn dialable_server_addr(addr: &str) -> bool {
     // An IPv4 address that names no single host: the 0.0.0.0/8
     // source-only range (0.0.0.0 itself included), the limited
-    // broadcast, multicast, or the reserved 240.0.0.0/4 block
-    // (first octet >= 240; `Ipv4Addr::is_reserved` is unstable).
+    // broadcast, multicast, the reserved 240.0.0.0/4 block
+    // (first octet >= 240; `Ipv4Addr::is_reserved` is unstable),
+    // or a documentation range (TEST-NET-1/2/3).
     fn never_a_peer_v4(ip: std::net::Ipv4Addr) -> bool {
-        ip.octets()[0] == 0 || ip.is_broadcast() || ip.is_multicast() || ip.octets()[0] >= 240
+        ip.octets()[0] == 0
+            || ip.is_broadcast()
+            || ip.is_multicast()
+            || ip.octets()[0] >= 240
+            || ip.is_documentation()
     }
     // The IPv6 spellings of the same rule, plus the special
     // ranges refused above: documentation 2001:db8::/32,
