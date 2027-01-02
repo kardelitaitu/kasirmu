@@ -28,6 +28,11 @@ data class ParsedQrisPayment(
  * ported to the other, never relaxed here to match a weaker twin.
  */
 object QrisNotificationParser {
+    // A run of Unicode whitespace / invisible format characters, the
+    // separator spelling shared by the suffix-refusal patterns below
+    // (KT-W1042: one named const, not the literal repeated per regex).
+    private const val SPACE_FORMAT_RUN = "[\\s\\p{Z}\\p{Cf}]*"
+
     // Candidate number tokens labelled Rp/IDR, prefix or suffix form.
     // A sign attached to the figure (`-Rp 50.000`, `Rp -50.000`,
     // `-50.000 Rp`, unicode minus included) marks money leaving, not
@@ -78,7 +83,7 @@ object QrisNotificationParser {
     // in extractAmount, like a signed or fractional figure, unless
     // it is a labelled balance/fee figure set aside there.
     private val MULTIPLIER_SUFFIX_REGEX = Regex(
-        "^[\\s\\p{Z}\\p{Cf}]*" +
+        "^" + SPACE_FORMAT_RUN +
             "(?:[-\\u2010-\\u2015\\u2212][\\s\\p{Z}\\p{Cf}]*)?" +
             "(?:rb|rbu|ribu|rebu|jt|juta|miliar|milyar|mio|triliun|trilyun|k|m|t)(?:-?an)?(?:-?nya)?\\b",
         RegexOption.IGNORE_CASE
@@ -98,7 +103,7 @@ object QrisNotificationParser {
     private val SPACE_GROUPED_SUFFIX_REGEX = Regex(
         "^(?:[\\s\\p{Z}]\\d{3}(?!\\d)" +
             "|[\\s\\p{Z}]*\\p{Cf}" +
-            "[\\s\\p{Z}\\p{Cf}]*" +
+            SPACE_FORMAT_RUN +
             "(?:\\d|[.,]\\d))"
     )
     // Separator-grouped thousands or an exponent directly after a
@@ -150,7 +155,7 @@ object QrisNotificationParser {
     // bounds already refuses as two distinct figures.
     private val RANGE_SUFFIX_REGEX = Regex(
         "^[\\s\\p{Z}\\p{Cf}]*[-\\u2010-\\u2015\\u2212~/]" +
-            "[\\s\\p{Z}\\p{Cf}]*" +
+            SPACE_FORMAT_RUN +
             "(?:\\d{1,3}(?:[.,]\\d{3})+(?!\\d)|\\d{5,}(?!\\d))"
     )
     private val RANGE_PREFIX_REGEX = Regex(
@@ -191,7 +196,7 @@ object QrisNotificationParser {
         "(?:(?:\\d{1,3}(?:[.,]\\d{3})+|\\d{3,9})" +
             "[\\s\\p{Z}\\p{Cf}]*\\+" +
             "|\\d{1,3}[\\s\\p{Z}\\p{Cf}]*[xX\\u00D7\\u2715])" +
-            "[\\s\\p{Z}\\p{Cf}]*" +
+            SPACE_FORMAT_RUN +
             "(?:(?:rp\\.?|idr)[\\s\\p{Z}\\u0085]*)?$",
         RegexOption.IGNORE_CASE
     )

@@ -807,4 +807,33 @@ describe('TerminalManagementScreen dismissal while a write is in flight', () => 
       expect(screen.queryByRole('button', { name: /^delete$/i })).toBeNull(),
     );
   });
+
+  it('closes the delete confirmation on Escape and Cancel while no delete is in flight (TCV-001)', async () => {
+    // The guard's other arm: requestCloseDelete must actually close
+    // when deletingRef is clear, or the confirmation traps the
+    // operator until they confirm a delete they meant to abandon.
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
+    await userEvent.click(
+      within(rowOf('Front Counter')).getByRole('button', { name: /delete/i }),
+    );
+    expect(await screen.findByRole('button', { name: /^delete$/i })).toBeInTheDocument();
+
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /^delete$/i })).toBeNull(),
+    );
+    expect(api.remove).not.toHaveBeenCalled();
+
+    // Reopen and abandon via Cancel: same close, still no delete.
+    await userEvent.click(
+      within(rowOf('Front Counter')).getByRole('button', { name: /delete/i }),
+    );
+    expect(await screen.findByRole('button', { name: /^delete$/i })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /^cancel$/i }));
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /^delete$/i })).toBeNull(),
+    );
+    expect(api.remove).not.toHaveBeenCalled();
+  });
 });

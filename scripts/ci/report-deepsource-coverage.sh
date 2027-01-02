@@ -21,5 +21,12 @@ tar -xzf "$tmp/$archive" -C "$tmp"
 if [ "$key" = "javascript" ]; then
   sed -i 's|^SF:src/|SF:ui/src/|' "$file"
 fi
+# Go cover profiles name files by module path
+# (github.com/kasirmu/license-server/<pkg>/<file>.go); DeepSource
+# matches repo-root-relative paths, so map the module prefix onto
+# the directory the module lives in or every Go file is unmapped.
+if [ "$key" = "go" ]; then
+  sed -i 's|^github.com/kasirmu/license-server/|apps/license-server/|' "$file"
+fi
 "$tmp/deepsource" report --analyzer test-coverage --key "$key" \
   --value-file "$file" --commit "${HEAD_SHA:?}" --use-oidc

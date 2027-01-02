@@ -162,7 +162,16 @@ pub fn map_products_to_dtos(
     let mut tax_rates_by_sku: std::collections::HashMap<String, Vec<String>> =
         std::collections::HashMap::new();
     for chunk in skus.chunks(900) {
-        tax_rates_by_sku.extend(store.get_product_tax_rates_batch(chunk)?);
+        // Merge, never overwrite: `extend` would silently drop an
+        // earlier chunk's assignments if a SKU ever repeated across
+        // chunks (duplicate SKUs are refused above, so this is the
+        // belt to that brace -- RS-A1009).
+        for (sku, mut rate_ids) in store.get_product_tax_rates_batch(chunk)? {
+            tax_rates_by_sku
+                .entry(sku)
+                .or_default()
+                .append(&mut rate_ids);
+        }
     }
     products
         .into_iter()

@@ -9,6 +9,18 @@
       "reason": "operator config list parsing (comma-split price ids), not a wire identity door"
     },
     {
+      "path": "apps/desktop-tauri/src/commands/kds.rs",
+      "fn": "normalize_placed_line",
+      "params": "item,kds_order_id,line_ids,line_positions",
+      "reason": "RS-R1000 extraction of kds_placed_event's existing inline line refusal/normalisation (course/display-name blank-or-padded checks peer ingest refuses); not a new identity door, semantics unchanged from the inline form"
+    },
+    {
+      "path": "apps/desktop-tauri/src/commands/kds.rs",
+      "fn": "placed_line_refused",
+      "params": "item,kds_order_id,line_ids,line_positions",
+      "reason": "RS-R1000 extraction of kds_placed_event's existing inline line refusal/normalisation (course/display-name blank-or-padded checks peer ingest refuses); not a new identity door, semantics unchanged from the inline form"
+    },
+    {
       "path": "apps/desktop-tauri/src/sync_bootstrap.rs",
       "fn": "should_auto_provision",
       "params": "configured_url,_sync_enabled,_has_api_key",

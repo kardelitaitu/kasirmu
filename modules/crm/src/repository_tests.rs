@@ -2430,7 +2430,7 @@ fn type_variant_customer_id_never_resolves_or_plants_a_balance() {
         matches!(&err, CrmError::Namespace(inner) if format!("{inner:?}").contains("UNIQUE")),
         "creating over a live blob-id twin meets the storage conflict, got {err:?}"
     );
-    drop(tx);
+    drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop rolls back before the next transaction
 
     assert!(
         repo.get_customer("cust-blob-erased").unwrap().is_none(),
@@ -2444,7 +2444,7 @@ fn type_variant_customer_id_never_resolves_or_plants_a_balance() {
         matches!(err, CrmError::Validation { field, .. } if field == "id"),
         "an erased blob-id tombstone retires the id, got {err:?}"
     );
-    drop(tx);
+    drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop rolls back before the next transaction
 
     let tx = conn.unchecked_transaction().unwrap();
     repo.create_customer_tx(&tx, &make_customer("cust-fresh", "Dewi"))
@@ -2504,7 +2504,7 @@ fn type_variant_customer_id_never_resolves_or_plants_a_balance() {
         matches!(&err, CrmError::Namespace(inner) if format!("{inner:?}").contains("UNIQUE")),
         "creating over a live integer-id twin meets the storage conflict, got {err:?}"
     );
-    drop(tx);
+    drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop rolls back before the next transaction
 
     let err = repo.get_customer("cust-exact-live").unwrap_err();
     assert!(
@@ -2519,7 +2519,7 @@ fn type_variant_customer_id_never_resolves_or_plants_a_balance() {
         matches!(err, CrmError::Validation { field, .. } if field == "id"),
         "an erased blob twin retires the exact id on create, got {err:?}"
     );
-    drop(tx);
+    drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop rolls back before the next transaction
     let count: i64 = conn
         .query_row("SELECT COUNT(*) FROM customers", [], |row| row.get(0))
         .unwrap();
@@ -2600,7 +2600,7 @@ fn integral_real_customer_id_never_resolves_or_plants_a_balance() {
         matches!(&err, CrmError::Namespace(inner) if format!("{inner:?}").contains("UNIQUE")),
         "creating over a live integral-real twin meets the storage          conflict, got {err:?}"
     );
-    drop(tx);
+    drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop rolls back before the next transaction
 
     assert!(
         repo.get_customer("5678").unwrap().is_none(),
@@ -2614,7 +2614,7 @@ fn integral_real_customer_id_never_resolves_or_plants_a_balance() {
         matches!(err, CrmError::Validation { field, .. } if field == "id"),
         "an erased integral-real tombstone retires the id, got {err:?}"
     );
-    drop(tx);
+    drop(tx); // skipcq: RS-E1011 -- not a Copy type; early drop rolls back before the next transaction
 
     let err = repo.get_customer("7777").unwrap_err();
     assert!(
