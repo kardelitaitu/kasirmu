@@ -1,6 +1,7 @@
 import type { Table } from '@/api/tables';
+import { tableSectionName } from './tableSectionName';
 
 export function tablesForSection(tables: Table[], section: string | null): Table[] {
   if (section === null) return tables;
-  return tables.filter((table) => (table.section || 'Main') === section);
+  return tables.filter((table) => tableSectionName(table) === section);
 }
