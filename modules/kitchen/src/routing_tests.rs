@@ -1197,3 +1197,37 @@ fn stored_inexact_line_sku_refuses_at_resolve_instead_of_misrouting() {
         "the corrected stored line SKU routes by its rule again"
     );
 }
+
+#[test]
+fn terminal_ticket_resolves_to_no_devices() {
+    // Twin of the chit auto-print terminal skip: resolution names the
+    // devices that should RECEIVE the order and the caller pushes to
+    // them, so a served or cancelled ticket resolving to its station
+    // would re-fire food already served (or never to be cooked) on
+    // every replay. Active states keep routing.
+    let (conn, order_id, grill, _bar) = routed_conn();
+    let set_status = |status: &str| {
+        conn.execute(
+            "UPDATE kds_orders SET status = ?1 WHERE id = ?2",
+            rusqlite::params![status, order_id],
+        )
+        .unwrap();
+    };
+    for active in ["pending", "preparing", "ready"] {
+        set_status(active);
+        assert_eq!(
+            resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+            vec![grill.clone()],
+            "{active} ticket still routes to its station"
+        );
+    }
+    for terminal in ["served", "cancelled"] {
+        set_status(terminal);
+        assert!(
+            resolve_targets(&conn, "pos-main", &order_id)
+                .unwrap()
+                .is_empty(),
+            "{terminal} ticket must resolve to no devices"
+        );
+    }
+}

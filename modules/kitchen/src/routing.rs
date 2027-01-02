@@ -32,7 +32,8 @@ use crate::error::KitchenError;
 /// 3. Catch-all — if any station has no claiming device, broadcast to all
 ///
 /// The returned device ids are sorted, so resolving the same order
-/// twice yields the identical list.
+/// twice yields the identical list. A terminal (served/cancelled)
+/// ticket resolves to no devices: it must not be re-fired.
 ///
 /// # Errors
 ///
@@ -62,9 +63,19 @@ pub fn resolve_targets(
     let store = Store::new(conn);
 
     // Validate the order exists and get its line items.
-    store
+    let order = store
         .get_kds_order(order_id)?
         .ok_or_else(|| KitchenError::OrderNotFound(order_id.to_owned()))?;
+    // A terminal ticket receives nothing: resolution names the
+    // devices the caller pushes the order to, so resolving a served
+    // or cancelled ticket to its station would re-fire food already
+    // served (or never to be cooked) on every replay — the same
+    // reason chit auto-print skips terminal tickets. An unknown
+    // stored status is not active either, so it routes nowhere
+    // rather than broadcasting a ticket nobody can classify.
+    if !matches!(order.status.as_str(), "pending" | "preparing" | "ready") {
+        return Ok(Vec::new());
+    }
     let line_items = store.get_kds_order_lines(order_id)?;
 
     let devices = store.list_kds_devices_for_restaurant(restaurant_pos_id)?;
