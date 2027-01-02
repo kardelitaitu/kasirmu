@@ -188,7 +188,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `docker-all` — Docker sector (all four stages) | — | Advisory | `check.sh` (docker all self-test) |
 | `website-deploy-probe` — Website deployment probe | — | Advisory | `check.sh` (verify deploy self-test) |
 | `website-seo-self-test` — Website SEO auditor self-test | — | Advisory | `check.sh` (website seo self-test) |
-| `no-raw-params` — No raw params (ADR #7 Phase 4). Grades `store_id`/`user_id` params in `String`, `Option<String>`, whitespace and `std::string::String` spellings; a `_scoped` fn or twin covers, struct fields/comments exempt | `static-gates` (dev-ci.yml) | Required | `check.sh` (no-raw-params (ADR #7 Phase 4); no-raw-params falsification; no-raw-params self-test) |
+| `no-raw-params` — No raw params (ADR #7 Phase 4) | `static-gates` (dev-ci.yml) | Required | `check.sh` (no-raw-params (ADR #7 Phase 4); no-raw-params falsification; no-raw-params self-test) |
 | `scoped-coverage` — Scoped coverage (H-1) | `static-gates` (dev-ci.yml) | Required | `check.sh` (scoped coverage (H-1); scoped coverage self-test) |
 | `scoped-authorization` — Scoped authorization (H-1b) | `static-gates` (dev-ci.yml) | Required | `check.sh` (scoped authorization (H-1b); scoped authorization self-test) |
 | `ipc-parity` — IPC parity | `ipc-parity` (dev-ci.yml) | Required | `check.sh` (ipc parity) |
@@ -324,7 +324,7 @@ the other direction: the retired `ci.yml` job `rust-clippy` has a live successor
 | `page-headings` — Page headings | `static-gates` (dev-ci.yml) | Required | `check.sh` (page headings; page headings self-test) |
 | `fixture-ftl-keys` — Fixture FTL keys | `static-gates` (dev-ci.yml) | Required | `check.sh` (fixture ftl keys; fixture ftl keys self-test) |
 | `api-drift-table` — API drift table | `ci-docs-drift` (dev-ci.yml) | Required | `check.sh` (api drift table; api drift table self-test) |
-| `status-fallbacks` — Status fallbacks. A `*-status-<word>` default repeating a case return, or naming a case label in-family, flags even when the state word is outside the gate's closed vocabulary; non-status exact repeats are out of scope | `static-gates` (dev-ci.yml) | Required | `check.sh` (status fallbacks; status fallbacks self-test) |
+| `status-fallbacks` — Status fallbacks | `static-gates` (dev-ci.yml) | Required | `check.sh` (status fallbacks; status fallbacks self-test) |
 | `ui-coverage-floors` — UI coverage floors | `ui-test` (dev-ci.yml) | Required | `check.sh` (ui coverage floors; ui coverage floors self-test) |
 | `flake-receipt-junit` — test workspace flake receipt (junit) | `cargo-nextest` (dev-ci.yml) | Required | `check.sh` (test workspace flake receipt (junit)) |
 | `entry-point-guard` — Entry-point guard | `static-gates` (dev-ci.yml) | Required | `check.sh` (entry-point guard; entry-point guard self-test) |
