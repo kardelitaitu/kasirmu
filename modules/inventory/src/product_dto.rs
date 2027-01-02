@@ -77,7 +77,13 @@ pub fn map_products_to_dtos(
     // the charged price (and the stock deducted) can differ from
     // the displayed one. Refuse by field name before any tax
     // read; distinct identities stay legitimate, and an absent
-    // barcode is not an identity many products share.
+    // barcode is not an identity many products share. The
+    // duplicated identity itself is not echoed: this guard runs
+    // before the per-product guards, so a duplicated
+    // control-bearing id would otherwise reach logs and the
+    // wire verbatim (forging log lines / terminal output), and
+    // a duplicated overlong SKU/barcode would echo unbounded --
+    // the same no-echo rule every other refusal here follows.
     let mut seen_ids = std::collections::HashSet::with_capacity(products.len());
     let mut sku_owners = std::collections::HashMap::with_capacity(products.len());
     let mut seen_barcodes = std::collections::HashSet::with_capacity(products.len());
@@ -85,10 +91,8 @@ pub fn map_products_to_dtos(
         if !seen_ids.insert(pwd.product.id.as_str()) {
             return Err(CoreError::Validation {
                 field: "id",
-                message: format!(
-                    "multiple products share id {}; refusing to forward an ambiguous catalog",
-                    pwd.product.id
-                ),
+                message: "multiple products share one id; refusing to forward an ambiguous catalog"
+                    .to_string(),
             });
         }
         if sku_owners
@@ -97,20 +101,17 @@ pub fn map_products_to_dtos(
         {
             return Err(CoreError::Validation {
                 field: "sku",
-                message: format!(
-                    "multiple products share SKU {}; refusing to forward an ambiguous catalog",
-                    pwd.product.sku.as_str()
-                ),
+                message:
+                    "multiple products share one SKU; refusing to forward an ambiguous catalog"
+                        .to_string(),
             });
         }
         if let Some(barcode) = &pwd.product.barcode {
             if !seen_barcodes.insert(barcode.as_str()) {
                 return Err(CoreError::Validation {
                     field: "barcode",
-                    message: format!(
-                        "multiple products share barcode {}; refusing to forward an ambiguous catalog",
-                        barcode.as_str()
-                    ),
+                    message: "multiple products share one barcode; refusing to forward an ambiguous catalog"
+                        .to_string(),
                 });
             }
         }

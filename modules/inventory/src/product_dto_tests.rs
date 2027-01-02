@@ -1686,3 +1686,78 @@ fn map_products_to_dtos_refuses_barcode_that_is_another_products_sku() {
     assert_eq!(dtos.len(), 1);
     assert_eq!(dtos[0].barcode.as_deref(), Some("LATTE"));
 }
+
+/// The duplicate-identity refusal must not echo the duplicated
+/// identity: the batch guard runs before the per-product guards,
+/// so a duplicated control-bearing id (ESC/newline from a
+/// restored/imported row or caller-constructed list) reached the
+/// error verbatim -- and from there logs and the wire, where it
+/// forges log lines and terminal output -- while every other
+/// refusal in this mapper deliberately withholds the
+/// caller-controlled value. A duplicated overlong SKU/barcode
+/// likewise echoed unbounded. Refuse by field name only.
+#[test]
+fn map_products_to_dtos_duplicate_identity_refusal_does_not_echo_the_identity() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+    let latte = store.get_product("LATTE").unwrap().unwrap();
+
+    let message_of = |err: CoreError| match err {
+        CoreError::Validation { field, message } => (field, message),
+        other => panic!("expected a typed Validation refusal, got: {other:?}"),
+    };
+
+    // Duplicated control-bearing id.
+    let forged_id = "p1\u{1b}[31mFORGED\nsecond line".to_string();
+    let mut first = latte.clone();
+    first.product.id = forged_id.clone();
+    first.product.barcode = None;
+    let mut twin = first.clone();
+    twin.product.sku = foundation::Sku::new("LATTE-ALT");
+    let (field, message) = message_of(
+        map_products_to_dtos(&store, vec![first, twin])
+            .expect_err("two products sharing one id must refuse"),
+    );
+    assert_eq!(field, "id");
+    assert!(
+        !message.contains('\u{1b}') && !message.contains('\n') && !message.contains("FORGED"),
+        "the refusal must not echo the control-bearing id, got: {message:?}"
+    );
+
+    // Duplicated overlong SKU.
+    let long_sku = "S".repeat(500);
+    let mut first = latte.clone();
+    first.product.sku = foundation::Sku::new(long_sku.clone());
+    first.product.barcode = None;
+    let mut twin = first.clone();
+    twin.product.id = "p1-alt".to_string();
+    let (field, message) = message_of(
+        map_products_to_dtos(&store, vec![first, twin])
+            .expect_err("two products sharing one SKU must refuse"),
+    );
+    assert_eq!(field, "sku");
+    assert!(
+        !message.contains(&"S".repeat(64)),
+        "the refusal must not echo the overlong SKU, got {} chars",
+        message.chars().count()
+    );
+
+    // Duplicated overlong barcode.
+    let long_barcode = "9".repeat(500);
+    let mut first = latte.clone();
+    first.product.barcode = Some(foundation::Barcode::new(long_barcode).unwrap());
+    let mut twin = first.clone();
+    twin.product.id = "p1-alt".to_string();
+    twin.product.sku = foundation::Sku::new("LATTE-ALT");
+    let (field, message) = message_of(
+        map_products_to_dtos(&store, vec![first, twin])
+            .expect_err("two products sharing one barcode must refuse"),
+    );
+    assert_eq!(field, "barcode");
+    assert!(
+        !message.contains(&"9".repeat(64)),
+        "the refusal must not echo the overlong barcode, got {} chars",
+        message.chars().count()
+    );
+}
