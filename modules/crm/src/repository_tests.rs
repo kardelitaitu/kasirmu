@@ -2525,3 +2525,113 @@ fn type_variant_customer_id_never_resolves_or_plants_a_balance() {
         .unwrap();
     assert_eq!(count, 3, "no variant spelling may plant a duplicate row");
 }
+
+/// An integral REAL id is the integer identity wearing a float
+/// spelling: in a rebuilt table whose id column lost its type name
+/// (no affinity to rescue the match), `1234.0` stores as REAL and
+/// `CAST(id AS TEXT)` renders it `1234.0`, so the type-variant
+/// predicate judged it a different identity from the canonical
+/// `1234` every caller presents. The read door read the
+/// balance-bearing row as absent, the create door planted a second
+/// row under the same numeric identity, an erased REAL tombstone
+/// freed its id for reuse, and an exact live row beside an erased
+/// REAL twin presented its balance for a retired identity. A
+/// fractional REAL (`9999.5`) is a genuinely different identity and
+/// must block nothing, and a large integral REAL must match by its
+/// exact integer value, not by its float rendering.
+#[test]
+fn integral_real_customer_id_never_resolves_or_plants_a_balance() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE customers;
+         CREATE TABLE customers (
+             id, name TEXT NOT NULL,
+             email TEXT, phone TEXT,
+             loyalty_points INTEGER NOT NULL DEFAULT 0,
+             total_spent_minor INTEGER NOT NULL DEFAULT 0,
+             currency TEXT NOT NULL DEFAULT 'USD',
+             notes TEXT NOT NULL DEFAULT '',
+             created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+             erased_at TEXT
+         );
+         INSERT INTO customers
+             (id, name, loyalty_points, total_spent_minor, currency,
+              created_at, updated_at, erased_at)
+         VALUES
+             (1234.0, 'Real', 900, 12345, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL),
+             (5678.0, 'Erased customer', 0, 12345, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z',
+              '2025-06-01T00:00:00.000Z'),
+             (7777.0, 'Erased customer', 0, 0, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z',
+              '2025-06-01T00:00:00.000Z'),
+             ('7777', 'Sari', 700, 54321, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL),
+             (9999.5, 'Fractional', 500, 111, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL),
+             (9007199254740992.0, 'Large', 300, 222, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL);",
+    )
+    .unwrap();
+    let stored_type: String = conn
+        .query_row(
+            "SELECT typeof(id) FROM customers WHERE name = 'Real'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored_type, "real", "fixture must really store a float");
+    let repo = CrmRepository::new(&conn);
+
+    for id in ["1234", "9007199254740992"] {
+        let err = repo.get_customer(id).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "id"),
+            "a live integral-real id {id} must refuse on id, never read              absent, got {err:?}"
+        );
+    }
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo
+        .create_customer_tx(&tx, &make_customer("1234", "Variant"))
+        .unwrap_err();
+    assert!(
+        matches!(&err, CrmError::Namespace(inner) if format!("{inner:?}").contains("UNIQUE")),
+        "creating over a live integral-real twin meets the storage          conflict, got {err:?}"
+    );
+    drop(tx);
+
+    assert!(
+        repo.get_customer("5678").unwrap().is_none(),
+        "an erased integral-real row alone still reads absent"
+    );
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo
+        .create_customer_tx(&tx, &make_customer("5678", "Reuse"))
+        .unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "id"),
+        "an erased integral-real tombstone retires the id, got {err:?}"
+    );
+    drop(tx);
+
+    let err = repo.get_customer("7777").unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "id"),
+        "an exact live row beside an erased integral-real twin must          refuse, never present the balance, got {err:?}"
+    );
+
+    // A fractional REAL is a different identity: it blocks neither
+    // the read nor the create of its integer neighbour.
+    assert!(repo.get_customer("9999").unwrap().is_none());
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &make_customer("9999", "Dewi"))
+        .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(repo.get_customer("9999").unwrap().unwrap().name, "Dewi");
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM customers", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 7, "no real spelling may plant a duplicate row");
+}

@@ -229,8 +229,13 @@ impl<'a> CrmRepository<'a> {
     /// as absent and invites a duplicate create under one rendered
     /// id. A live variant refuses by field name, an erased variant
     /// beside a live row retires the identity like an exact erased
-    /// twin, and an erased variant alone still reads absent. The
-    /// variant counts ride the same statement as the exact counts;
+    /// twin, and an erased variant alone still reads absent. An
+    /// integral REAL id (`1234.0` in a column that lost its type
+    /// name) is that integer identity in a float spelling: its text
+    /// rendering is `1234.0`, never the canonical `1234` a caller
+    /// presents, so it is judged by its exact integer value; a
+    /// fractional REAL is a different identity and matches nothing.
+    /// The variant counts ride the same statement as the exact counts;
     /// the no-live-row branch re-checks for a live variant alone,
     /// which can only turn an absent verdict into a refusal, never
     /// present a balance the first statement did not judge.
@@ -257,12 +262,20 @@ impl<'a> CrmRepository<'a> {
                     (SELECT COUNT(*) FROM customers
                       WHERE id = ?1 COLLATE BINARY AND erased_at IS NOT NULL),
                     (SELECT COUNT(*) FROM customers
-                      WHERE typeof(id) <> 'text'
-                        AND CAST(id AS TEXT) = ?1 COLLATE BINARY
+                      WHERE ((typeof(id) <> 'text'
+                              AND CAST(id AS TEXT) = ?1 COLLATE BINARY)
+                             OR (typeof(id) = 'real'
+                                 AND id = CAST(id AS INTEGER)
+                                 AND CAST(CAST(id AS INTEGER) AS TEXT)
+                                     = ?1 COLLATE BINARY))
                         AND erased_at IS NULL),
                     (SELECT COUNT(*) FROM customers
-                      WHERE typeof(id) <> 'text'
-                        AND CAST(id AS TEXT) = ?1 COLLATE BINARY
+                      WHERE ((typeof(id) <> 'text'
+                              AND CAST(id AS TEXT) = ?1 COLLATE BINARY)
+                             OR (typeof(id) = 'real'
+                                 AND id = CAST(id AS INTEGER)
+                                 AND CAST(CAST(id AS INTEGER) AS TEXT)
+                                     = ?1 COLLATE BINARY))
                         AND erased_at IS NOT NULL)
              FROM customers WHERE id = ?1 COLLATE BINARY AND erased_at IS NULL LIMIT 1",
             rusqlite::params![id],
@@ -454,8 +467,12 @@ impl<'a> CrmRepository<'a> {
         else {
             let variant_live = self.ns.own().query(
                 "SELECT COUNT(*) FROM customers
-                  WHERE typeof(id) <> 'text'
-                    AND CAST(id AS TEXT) = ?1 COLLATE BINARY
+                  WHERE ((typeof(id) <> 'text'
+                          AND CAST(id AS TEXT) = ?1 COLLATE BINARY)
+                         OR (typeof(id) = 'real'
+                             AND id = CAST(id AS INTEGER)
+                             AND CAST(CAST(id AS INTEGER) AS TEXT)
+                                 = ?1 COLLATE BINARY))
                     AND erased_at IS NULL",
                 rusqlite::params![id],
                 |row| row.get::<_, i64>(0),
@@ -654,12 +671,20 @@ impl<'a> CrmRepository<'a> {
         // never compares equal to the text spelling, so an
         // exact-only scan would plant a second balance-bearing
         // row under one rendered id, or reuse an erased id whose
-        // tombstone wears the variant.
+        // tombstone wears the variant. An integral REAL id is
+        // judged by its exact integer value for the same reason:
+        // `1234.0` renders as text `1234.0`, never the canonical
+        // `1234`, while a fractional REAL names a different
+        // identity and blocks nothing.
         let existing_rows = ns.own().query(
             "SELECT erased_at FROM customers
               WHERE id = ?1 COLLATE BINARY
                  OR (typeof(id) <> 'text'
-                     AND CAST(id AS TEXT) = ?1 COLLATE BINARY)",
+                     AND CAST(id AS TEXT) = ?1 COLLATE BINARY)
+                 OR (typeof(id) = 'real'
+                     AND id = CAST(id AS INTEGER)
+                     AND CAST(CAST(id AS INTEGER) AS TEXT)
+                         = ?1 COLLATE BINARY)",
             rusqlite::params![customer.id],
             |row| row.get::<_, rusqlite::types::Value>(0),
         )?;
