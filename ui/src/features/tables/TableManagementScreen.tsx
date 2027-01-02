@@ -22,6 +22,7 @@ import { SeatReservedGuestsAction } from './SeatReservedGuestsAction';
 import { MarkTableCleanedAction } from './MarkTableCleanedAction';
 import { TableStatusAction } from './TableStatusAction';
 import { PrintTableBillAction } from './PrintTableBillAction';
+import { TableTransferActions } from './TableTransferActions';
 import { useSectionListState } from './useSectionListState';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -2324,30 +2325,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
                   {activeBill && printBillEnabled !== false && <PrintTableBillAction printing={printingBill} onPrint={() => void handlePrintBillForTable(selected)} />}
 
-                  {activeBill && tableTransferEnabled !== false && (
-                    <>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        data-testid="tables-move-table-btn"
-                        onClick={() => handleOpenMoveTable(selected)}
-                      >
-                        <Localized id="tables-move-table">
-                          <span>Move Table</span>
-                        </Localized>
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        data-testid="tables-merge-table-btn"
-                        onClick={() => handleOpenMergeTable(selected)}
-                      >
-                        <Localized id="tables-merge-table">
-                          <span>Merge Table</span>
-                        </Localized>
-                      </Button>
-                    </>
-                  )}
+                  {activeBill && tableTransferEnabled !== false && <TableTransferActions onMove={() => handleOpenMoveTable(selected)} onMerge={() => handleOpenMergeTable(selected)} />}
+
                   <Button
                     variant="ghost"
                     size="sm"
