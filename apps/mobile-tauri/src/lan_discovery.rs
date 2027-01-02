@@ -255,6 +255,19 @@ pub(crate) fn discovered_table_may_apply(table: &kasirmu_core::Table) -> bool {
 /// plan already holds; unambiguous rows still land. A copy
 /// already refused per row does not incriminate its clean twin:
 /// duplication is judged among applyable rows only.
+///
+/// Judged believable is not enough for the stamps: core stores a
+/// present `updated_at` verbatim as the row freshness, so an
+/// offset or whole-second spelling would land in a shape that
+/// sorts on the wrong side of the canonical UTC-millisecond
+/// spelling the freshness doors compare as text (07:00+07:00 is
+/// midnight UTC yet sorts after 06:00Z; `...:00Z` sorts above
+/// `...:00.500Z`), and a later legitimate edit or status
+/// transition could lose to this older row. The desktop producer
+/// canonicalises before publishing for exactly this reason; the
+/// receiver is the same wire from any peer, so believable stamps
+/// land canonical here too. Blank stays blank, the legacy
+/// spelling of absent.
 pub(crate) fn applyable_discovered_tables(
     tables: &[kasirmu_core::Table],
 ) -> Vec<kasirmu_core::Table> {
@@ -272,7 +285,17 @@ pub(crate) fn applyable_discovered_tables(
     applyable
         .into_iter()
         .filter(|table| !duplicated.contains(table.id.as_str()))
-        .cloned()
+        .map(|table| {
+            let mut table = table.clone();
+            for stamp in [&mut table.created_at, &mut table.updated_at] {
+                if let Some(canonical) =
+                    foundation::timestamp::canonical_optional_stamp(Some(stamp.as_str()))
+                {
+                    *stamp = canonical;
+                }
+            }
+            table
+        })
         .collect()
 }
 

@@ -728,3 +728,46 @@ fn inconsistent_snapshot_table_pairs_are_refused_per_row() {
         );
     }
 }
+
+/// Judging a stamp believable is not enough: the receiver lands the
+/// row in the spelling it arrived in, and core stores a present
+/// `updated_at` verbatim as the row freshness. An offset spelling
+/// (07:00+07:00 is midnight UTC, yet sorts after 06:00Z as text) or
+/// a whole-second one (`...:00Z` sorts above `...:00.500Z`) then
+/// sits on the wrong side of the canonical UTC-millisecond shape
+/// every text-order freshness door compares, so a later legitimate
+/// edit or status transition can lose to this older row and the
+/// tablet floor plan freezes on it. The desktop producer already
+/// canonicalises before publishing for exactly this reason; the
+/// receiver is the same wire from any peer (an older producer, a
+/// forged batch), so believable stamps land canonical here too.
+/// Blank stays blank, the legacy spelling of absent that core
+/// treats as create-only, and an already-canonical row is untouched.
+#[test]
+fn believable_snapshot_table_stamps_land_canonical() {
+    let mut offset = snapshot_table();
+    offset.created_at = "2027-01-01T07:00:00+07:00".into();
+    offset.updated_at = "2027-01-01T07:00:00.500+07:00".into();
+    let mut whole_second = snapshot_table();
+    whole_second.id = "table-2".into();
+    whole_second.created_at = "2027-01-01T00:00:00Z".into();
+    whole_second.updated_at = "2027-01-01T00:00:00Z".into();
+    let mut blank = snapshot_table();
+    blank.id = "table-3".into();
+    blank.created_at = String::new();
+    blank.updated_at = String::new();
+    let landed = applyable_discovered_tables(&[offset, whole_second, blank, {
+        let mut clean = snapshot_table();
+        clean.id = "table-4".into();
+        clean
+    }]);
+    assert_eq!(landed.len(), 4, "every believable row still lands");
+    assert_eq!(landed[0].created_at, "2027-01-01T00:00:00.000Z");
+    assert_eq!(landed[0].updated_at, "2027-01-01T00:00:00.500Z");
+    assert_eq!(landed[1].created_at, "2027-01-01T00:00:00.000Z");
+    assert_eq!(landed[1].updated_at, "2027-01-01T00:00:00.000Z");
+    assert_eq!(landed[2].created_at, "");
+    assert_eq!(landed[2].updated_at, "");
+    assert_eq!(landed[3].created_at, "2027-01-01T00:00:00.000Z");
+    assert_eq!(landed[3].updated_at, "2027-01-01T00:00:00.000Z");
+}
