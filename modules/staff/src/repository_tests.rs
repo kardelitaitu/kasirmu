@@ -232,3 +232,152 @@ fn get_user_and_role_do_not_return_trashed_rows() {
     assert_eq!(repo.get_user("u-live").unwrap().unwrap().username, "alice");
     assert_eq!(repo.get_role("role-live").unwrap().unwrap().name, "Live");
 }
+
+/// The exact-id match must not depend on the column collation a
+/// rebuilt/restored table happens to declare, the twin of the
+/// crm/terminal lookup pins: under `COLLATE NOCASE` a case-variant
+/// spelling would otherwise resolve the account — `pin_hash` and
+/// role included — and under `COLLATE RTRIM` a padded spelling
+/// would resolve it too. The exact spelling still resolves on the
+/// same rebuilt schema, so the refusal is the spelling, not the
+/// schema.
+#[test]
+fn exact_match_ignores_column_collation() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE users;
+         DROP TABLE roles;
+         CREATE TABLE roles (
+             id TEXT PRIMARY KEY COLLATE NOCASE, name TEXT NOT NULL,
+             description TEXT NOT NULL DEFAULT '',
+             permissions TEXT NOT NULL DEFAULT '[]',
+             created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
+             deleted_at TEXT
+         );
+         CREATE TABLE users (
+             id TEXT PRIMARY KEY COLLATE NOCASE, username TEXT NOT NULL,
+             pin_hash TEXT NOT NULL, display_name TEXT NOT NULL,
+             role_id TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1,
+             created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
+             deleted_at TEXT
+         );
+         INSERT INTO roles (id, name, permissions)
+             VALUES ('role-case', 'Case', '[\"sales:view\"]');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active)
+             VALUES ('u-case', 'alice', 'hash-case', 'Alice', 'role-case', 1);",
+    )
+    .unwrap();
+    let repo = StaffRepository::new(&conn);
+
+    assert!(
+        repo.get_user("U-CASE").unwrap().is_none(),
+        "case-variant user id must resolve nothing even under COLLATE NOCASE"
+    );
+    assert!(
+        repo.get_role("ROLE-CASE").unwrap().is_none(),
+        "case-variant role id must resolve nothing even under COLLATE NOCASE"
+    );
+    let exact = repo.get_user("u-case").unwrap().unwrap();
+    assert_eq!(exact.pin_hash, "hash-case");
+    assert_eq!(repo.get_role("role-case").unwrap().unwrap().name, "Case");
+
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE users;
+         DROP TABLE roles;
+         CREATE TABLE roles (
+             id TEXT PRIMARY KEY COLLATE RTRIM, name TEXT NOT NULL,
+             description TEXT NOT NULL DEFAULT '',
+             permissions TEXT NOT NULL DEFAULT '[]',
+             created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
+             deleted_at TEXT
+         );
+         CREATE TABLE users (
+             id TEXT PRIMARY KEY COLLATE RTRIM, username TEXT NOT NULL,
+             pin_hash TEXT NOT NULL, display_name TEXT NOT NULL,
+             role_id TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1,
+             created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
+             deleted_at TEXT
+         );
+         INSERT INTO roles (id, name, permissions)
+             VALUES ('role-pad', 'Pad', '[\"sales:view\"]');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active)
+             VALUES ('u-pad', 'alice', 'hash-pad', 'Alice', 'role-pad', 1);",
+    )
+    .unwrap();
+    let repo = StaffRepository::new(&conn);
+
+    assert!(
+        repo.get_user("u-pad   ").unwrap().is_none(),
+        "padded user id must resolve nothing even under COLLATE RTRIM"
+    );
+    assert!(
+        repo.get_role("role-pad   ").unwrap().is_none(),
+        "padded role id must resolve nothing even under COLLATE RTRIM"
+    );
+    assert_eq!(
+        repo.get_user("u-pad").unwrap().unwrap().pin_hash,
+        "hash-pad"
+    );
+    assert_eq!(repo.get_role("role-pad").unwrap().unwrap().name, "Pad");
+}
+
+/// Two live rows carrying one id is an ambiguous identity, never a
+/// first-row-wins lookup, the twin of the crm/terminal refusals:
+/// the schema declares `id` the primary key, so duplicates mean
+/// the table was rebuilt/restored outside the writers, and the
+/// rows can disagree on exactly what a caller trusts — one user
+/// row's `pin_hash` and role against its twin's, one role row's
+/// permission grants against its twin's. Picking whichever row
+/// scans first would present one account's credential hash and
+/// authority as the other's. A single row on the same rebuilt
+/// schema still resolves, so the refusal is the multiplicity, not
+/// the schema.
+#[test]
+fn get_user_and_role_refuse_duplicate_id_rows() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE users;
+         DROP TABLE roles;
+         CREATE TABLE roles (
+             id TEXT, name TEXT NOT NULL,
+             description TEXT NOT NULL DEFAULT '',
+             permissions TEXT NOT NULL DEFAULT '[]',
+             created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
+             deleted_at TEXT
+         );
+         CREATE TABLE users (
+             id TEXT, username TEXT NOT NULL,
+             pin_hash TEXT NOT NULL, display_name TEXT NOT NULL,
+             role_id TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1,
+             created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
+             deleted_at TEXT
+         );
+         INSERT INTO roles (id, name, permissions) VALUES
+             ('role-dup', 'Dup', '[\"sales:view\"]'),
+             ('role-dup', 'Dup', '[\"*\"]'),
+             ('role-one', 'One', '[\"sales:view\"]');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active) VALUES
+             ('u-dup', 'alice', 'hash-1', 'Alice', 'role-one', 1),
+             ('u-dup', 'mallory', 'hash-2', 'Mallory', 'role-dup', 1),
+             ('u-one', 'bob', 'hash-3', 'Bob', 'role-one', 1);",
+    )
+    .unwrap();
+    let repo = StaffRepository::new(&conn);
+
+    let err = repo.get_user("u-dup").unwrap_err();
+    assert!(
+        matches!(err, StaffError::Validation { field, .. } if field == "id"),
+        "duplicate user id must refuse as Validation on id, got {err:?}"
+    );
+    let err = repo.get_role("role-dup").unwrap_err();
+    assert!(
+        matches!(err, StaffError::Validation { field, .. } if field == "id"),
+        "duplicate role id must refuse as Validation on id, got {err:?}"
+    );
+    assert_eq!(repo.get_user("u-one").unwrap().unwrap().username, "bob");
+    assert_eq!(repo.get_role("role-one").unwrap().unwrap().name, "One");
+}

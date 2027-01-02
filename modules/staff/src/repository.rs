@@ -48,10 +48,24 @@ impl<'a> StaffRepository<'a> {
     /// `pin_hash`, so a soft-deleted account must not present as an
     /// ordinary live row (the core raw twin stays unfiltered for
     /// the policy/trash doors that must see trashed rows).
+    ///
+    /// The id comparison pins `COLLATE BINARY` explicitly, the twin
+    /// of the crm/terminal lookups: the match must not loosen to
+    /// whatever collation a rebuilt/restored table declares, or a
+    /// case-variant spelling (`COLLATE NOCASE`) or a padded
+    /// spelling (`COLLATE RTRIM`) would resolve the account —
+    /// `pin_hash` and role included — that the exact spelling
+    /// alone may name. More than one live row carrying the id
+    /// refuses as an ambiguous identity for the same reason: the
+    /// id column is the primary key, so duplicates mean the table
+    /// was rebuilt/restored outside the writers, and the rows can
+    /// disagree on the credential hash and role a caller trusts.
+    /// The query reads at most two rows, which is all the
+    /// ambiguity verdict needs.
     pub fn get_user(&self, id: &str) -> Result<Option<User>, StaffError> {
         let rows = self.ns.own().query(
             "SELECT id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at
-             FROM users WHERE id = ?1 AND deleted_at IS NULL",
+             FROM users WHERE id = ?1 COLLATE BINARY AND deleted_at IS NULL LIMIT 2",
             rusqlite::params![id],
             |row| {
                 let is_active: i64 = row.get(5)?;
@@ -70,6 +84,12 @@ impl<'a> StaffRepository<'a> {
                 ))
             },
         )?;
+        if rows.len() > 1 {
+            return Err(StaffError::validation(
+                "id",
+                format!("user id {id} matches more than one row; identity is ambiguous"),
+            ));
+        }
         // Exact booleans only, as on the core projection doors: a stored
         // value outside {0, 1} is inactive to every `is_active = 1` gate,
         // so presenting it (pin_hash included) as active would split the
@@ -86,11 +106,15 @@ impl<'a> StaffRepository<'a> {
 
     /// Retrieve a live role by ID; a trashed role reads as absent,
     /// as on [`Self::get_user`] — its grants revive only through
-    /// the restore door, never through a plain lookup.
+    /// the restore door, never through a plain lookup. The exact-id
+    /// and duplicate-row rules are [`Self::get_user`]'s too: a
+    /// loosened collation or a first-row-wins duplicate would
+    /// present one role's permission grants under another
+    /// spelling's name.
     pub fn get_role(&self, id: &str) -> Result<Option<Role>, StaffError> {
         let rows = self.ns.own().query(
             "SELECT id, name, description, permissions, created_at, updated_at
-             FROM roles WHERE id = ?1 AND deleted_at IS NULL",
+             FROM roles WHERE id = ?1 COLLATE BINARY AND deleted_at IS NULL LIMIT 2",
             rusqlite::params![id],
             |row| {
                 Ok(Role {
@@ -103,6 +127,12 @@ impl<'a> StaffRepository<'a> {
                 })
             },
         )?;
+        if rows.len() > 1 {
+            return Err(StaffError::validation(
+                "id",
+                format!("role id {id} matches more than one row; identity is ambiguous"),
+            ));
+        }
         Ok(rows.into_iter().next())
     }
 }
