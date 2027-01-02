@@ -280,19 +280,35 @@ fn the_relay_page_never_reflects_the_query() {
 /// One canned response, chosen from the request the responder sees.
 type Responder = Box<dyn Fn(usize, &str) -> (String, String) + Send>;
 
-/// A stub licence server answering `count` requests, returning the raw requests it saw.
+/// The loopback port a stub licence server learned from a start
+/// request's `redirect_uri`. The real server stores that target and
+/// redirects the browser to it after Google returns to the licence
+/// callback; the consent URL itself never carries it, so the stub
+/// hands it to `fake_browser` separately.
+type LoopbackTarget = std::sync::Arc<std::sync::Mutex<Option<u16>>>;
+
+/// A stub licence server answering `count` requests, returning the raw
+/// requests it saw and the loopback target its start request named.
 fn stub_server(
     count: usize,
     responder: Responder,
-) -> (String, std::thread::JoinHandle<Vec<String>>) {
+) -> (String, std::thread::JoinHandle<Vec<String>>, LoopbackTarget) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("addr").port();
+    let loopback = LoopbackTarget::default();
+    let learned = loopback.clone();
     let handle = std::thread::spawn(move || {
         let mut seen = Vec::new();
         for i in 0..count {
             let (mut stream, _) = listener.accept().expect("accept");
             stream.set_nonblocking(false).ok();
             let request = read_request(&mut stream);
+            if let Some(port) = field(&request, "redirect_uri")
+                .strip_prefix("http://127.0.0.1:")
+                .and_then(|port| port.parse::<u16>().ok())
+            {
+                *learned.lock().expect("loopback lock") = Some(port);
+            }
             let (status, body) = responder(i, &request);
             let response = format!(
                 "{status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -304,7 +320,7 @@ fn stub_server(
         }
         seen
     });
-    (format!("http://127.0.0.1:{port}"), handle)
+    (format!("http://127.0.0.1:{port}"), handle, loopback)
 }
 
 /// Reads a full request: headers plus the declared body length.
@@ -347,69 +363,56 @@ fn field(request: &str, name: &str) -> String {
     }
 }
 
-/// The stub licence server’s pending flows, keyed by state: the
-/// loopback port each attempt’s callback must land on. The real
-/// server keeps exactly this record (`desktopLinkPending.redirectURI`
-/// in apps/license-server/desktop_link_google.go) because the consent
-/// URL itself names only Google and the licence callback — the
-/// loopback target never travels to Google, so a fake browser cannot
-/// read it out of the consent URL. Keyed by the per-attempt state, so
-/// parallel tests cannot cross wires.
-static PENDING_LOOPBACK: std::sync::Mutex<std::collections::BTreeMap<String, u16>> =
-    std::sync::Mutex::new(std::collections::BTreeMap::new());
-
-/// The start leg of a stub licence server, minting the consent URL
-/// exactly as the producer does (`oauthAuthorizeURL` in
-/// apps/license-server/web_oauth_google.go, called from
-/// desktop_link_google.go with this attempt’s state and the S256 of
-/// its verifier): Google’s endpoint, identity-only scope, explicit
-/// account choice, and a redirect back to the licence callback —
-/// never the loopback, which is recorded server-side instead. The
-/// client refuses any other shape before a browser opens, so a stub
-/// that echoes the loopback into the URL tests a flow production
-/// would refuse.
-fn producer_start_response(request: &str) -> (String, String) {
-    let state = field(request, "state");
-    let verifier = field(request, "code_verifier");
-    let redirect = field(request, "redirect_uri");
-    let port: u16 = redirect
-        .strip_prefix("http://127.0.0.1:")
-        .and_then(|rest| rest.parse().ok())
-        .unwrap_or_else(|| panic!("the start leg must name the loopback redirect: {redirect}"));
-    PENDING_LOOPBACK
-        .lock()
-        .expect("pending lock")
-        .insert(state.clone(), port);
-    let challenge = kasirmu_core::desktop_link::pkce_challenge(&verifier);
-    (
-        ok_status(),
-        format!(
-            "{{\"authorizeUrl\":\"https://accounts.google.com/o/oauth2/v2/auth?client_id=client-1&redirect_uri=https%3A%2F%2Flicense.example%2Fapi%2Fv1%2Fdesktop%2Flink%2Fgoogle%2Fcallback&response_type=code&scope=openid+email+profile&state={state}&code_challenge={challenge}&code_challenge_method=S256&prompt=select_account\"}}"
-        ),
+/// The consent URL the real producer mints for the attempt a start
+/// request names (`oauthAuthorizeURL` in
+/// apps/license-server/web_oauth_google.go): Google's endpoint, this
+/// attempt's state and the S256 challenge of its verifier,
+/// identity-only scope, explicit account choice, and a redirect back
+/// to the licence callback -- never to the loopback target, which
+/// only the server's own redirect after the callback names. The
+/// client refuses any other shape before the opener sees it, so a
+/// stub answering a looser URL is refused exactly as a compromised
+/// server would be.
+fn producer_consent_url(request: &str) -> String {
+    format!(
+        "https://accounts.google.com/o/oauth2/v2/auth?client_id=client-1\
+         &redirect_uri=https%3A%2F%2Flicense.example%2Fapi%2Fv1%2Fdesktop%2Flink%2Fgoogle%2Fcallback\
+         &response_type=code&scope=openid+email+profile&state={}\
+         &code_challenge={}&code_challenge_method=S256&prompt=select_account",
+        field(request, "state"),
+        kasirmu_core::desktop_link::pkce_challenge(&field(request, "code_verifier")),
     )
 }
 
-/// Plays the browser plus Google plus the licence callback: reads the
-/// attempt’s state out of the consent URL, then lands the callback
-/// on the loopback the stub server recorded for that state, echoing
-/// the state as the real redirect does.
-fn fake_browser(url: &str, target: &str) {
-    let state: String = url
-        .split("state=")
-        .nth(1)
-        .map(|rest| {
-            rest.chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                .collect()
-        })
-        .filter(|state: &String| !state.is_empty())
-        .unwrap_or_else(|| panic!("the consent URL must carry the attempt state: {url}"));
-    let port = PENDING_LOOPBACK
+/// The start leg of a stub licence server: the producer's consent URL
+/// for the attempt the request names.
+fn start_response(request: &str) -> (String, String) {
+    (
+        ok_status(),
+        format!("{{\"authorizeUrl\":\"{}\"}}", producer_consent_url(request)),
+    )
+}
+
+/// Plays the browser: after consent, the licence server redirects it
+/// to the loopback target the stub learned from the start request,
+/// carrying this flow's state.
+fn fake_browser(loopback: &LoopbackTarget, url: &str, target: &str) {
+    let port = loopback
         .lock()
-        .expect("pending lock")
-        .remove(&state)
-        .unwrap_or_else(|| panic!("no pending loopback recorded for this attempt: {url}"));
-    let target = format!("{target}&state={state}");
+        .expect("loopback lock")
+        .expect("the stub must have learned the loopback target from the start request");
+    // The real server echoes the flow state on the loopback redirect; the
+    // stub put it in the consent URL, so carry it onto the callback.
+    let target = match url.split("state=").nth(1) {
+        Some(rest) => {
+            let state: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                .collect();
+            format!("{target}&state={state}")
+        }
+        None => target.to_string(),
+    };
     std::thread::spawn(move || send(port, &target));
 }
 
@@ -419,11 +422,11 @@ fn ok_status() -> String {
 
 #[tokio::test]
 async fn link_device_walks_bind_start_redirect_consume() {
-    let (stub, server) = stub_server(
+    let (stub, server, loopback) = stub_server(
         2,
         Box::new(|i, request| {
             if i == 0 {
-                producer_start_response(request)
+                start_response(request)
             } else {
                 (
                     ok_status(),
@@ -441,7 +444,7 @@ async fn link_device_walks_bind_start_redirect_consume() {
         Duration::from_secs(5),
         BrowserHandoff::DeepLink("kasirmu://return"),
         |url: String| {
-            fake_browser(&url, "/?link_code=code-1");
+            fake_browser(&loopback, &url, "/?link_code=code-1");
             async { Ok(()) }
         },
     )
@@ -480,7 +483,7 @@ async fn link_device_walks_bind_start_redirect_consume() {
 
 #[tokio::test]
 async fn link_device_reports_a_refused_flow_as_invalid() {
-    let (stub, server) = stub_server(1, Box::new(|_, request| producer_start_response(request)));
+    let (stub, server, loopback) = stub_server(1, Box::new(|_, request| start_response(request)));
 
     let outcome = link_device(
         &stub,
@@ -489,7 +492,7 @@ async fn link_device_reports_a_refused_flow_as_invalid() {
         Duration::from_secs(5),
         BrowserHandoff::CloseWindow,
         |url: String| {
-            fake_browser(&url, "/?link_error=access_denied");
+            fake_browser(&loopback, &url, "/?link_error=access_denied");
             async { Ok(()) }
         },
     )
@@ -506,7 +509,7 @@ async fn link_device_reports_a_refused_flow_as_invalid() {
 
 #[tokio::test]
 async fn link_device_gives_up_when_the_browser_never_returns() {
-    let (stub, server) = stub_server(1, Box::new(|_, request| producer_start_response(request)));
+    let (stub, server, _loopback) = stub_server(1, Box::new(|_, request| start_response(request)));
 
     let started = Instant::now();
     let outcome = link_device(
@@ -532,7 +535,7 @@ async fn link_device_gives_up_when_the_browser_never_returns() {
 
 #[tokio::test]
 async fn link_device_propagates_an_opener_failure() {
-    let (stub, server) = stub_server(1, Box::new(|_, request| producer_start_response(request)));
+    let (stub, server, _loopback) = stub_server(1, Box::new(|_, request| start_response(request)));
 
     let outcome = link_device(
         &stub,
@@ -767,12 +770,6 @@ fn a_foreign_state_callback_does_not_end_the_wait() {
 
 // ── Slice 22d: desktop-link doors ───────────────────────────────────
 
-/// The start leg of a stub licence server: the producer-shaped
-/// consent URL, so `fake_browser` can complete the callback.
-fn s22d_start_response(request: &str) -> (String, String) {
-    producer_start_response(request)
-}
-
 fn s22d_account_body() -> String {
     r#"{"tenantId":"t-1","provider":"google","email":"owner@example.com"}"#.to_string()
 }
@@ -804,11 +801,11 @@ async fn slice22d_consume_validation_is_not_retried() {
     // A 400 from consume is the server saying the code is spent/expired:
     // retrying cannot revive it, so exactly one consume request is made
     // and the refusal surfaces as a validation, not a transport error.
-    let (stub, server) = stub_server(
+    let (stub, server, loopback) = stub_server(
         2,
         Box::new(|i, request| {
             if i == 0 {
-                s22d_start_response(request)
+                start_response(request)
             } else {
                 (
                     "HTTP/1.1 400 Bad Request".to_string(),
@@ -824,7 +821,7 @@ async fn slice22d_consume_validation_is_not_retried() {
         Duration::from_secs(5),
         BrowserHandoff::CloseWindow,
         |url: String| {
-            fake_browser(&url, "/?link_code=code-1");
+            fake_browser(&loopback, &url, "/?link_code=code-1");
             async { Ok(()) }
         },
     )
@@ -845,10 +842,10 @@ async fn slice22d_consume_transient_failure_retries_then_succeeds() {
     // A 500 is transport-shaped (on mobile, egress may still be frozen
     // when the browser hands back): the flow retries and the second
     // consume lands the account.
-    let (stub, server) = stub_server(
+    let (stub, server, loopback) = stub_server(
         3,
         Box::new(|i, request| match i {
-            0 => s22d_start_response(request),
+            0 => start_response(request),
             1 => (
                 "HTTP/1.1 500 Internal Server Error".to_string(),
                 "boom".to_string(),
@@ -863,7 +860,7 @@ async fn slice22d_consume_transient_failure_retries_then_succeeds() {
         Duration::from_secs(5),
         BrowserHandoff::CloseWindow,
         |url: String| {
-            fake_browser(&url, "/?link_code=code-1");
+            fake_browser(&loopback, &url, "/?link_code=code-1");
             async { Ok(()) }
         },
     )
@@ -882,11 +879,11 @@ async fn slice22d_consume_transient_failure_retries_then_succeeds() {
 async fn slice22d_consume_exhausts_retries_and_reports_last_failure() {
     // Persistent 500s: four consume attempts in total, then the last
     // failure surfaces — the flow neither loops forever nor swallows it.
-    let (stub, server) = stub_server(
+    let (stub, server, loopback) = stub_server(
         5,
         Box::new(|i, request| {
             if i == 0 {
-                s22d_start_response(request)
+                start_response(request)
             } else {
                 (
                     "HTTP/1.1 500 Internal Server Error".to_string(),
@@ -902,7 +899,7 @@ async fn slice22d_consume_exhausts_retries_and_reports_last_failure() {
         Duration::from_secs(5),
         BrowserHandoff::CloseWindow,
         |url: String| {
-            fake_browser(&url, "/?link_code=code-1");
+            fake_browser(&loopback, &url, "/?link_code=code-1");
             async { Ok(()) }
         },
     )
@@ -1438,7 +1435,7 @@ async fn slice26b_link_device_never_reflects_a_crafted_reason() {
     // whatever arrived: a crafted one carrying newlines must not be
     // echoed into the error the wizard shows (and logs), or the
     // loopback port becomes a log-forging door.
-    let (stub, server) = stub_server(1, Box::new(|_, request| s22d_start_response(request)));
+    let (stub, server, loopback) = stub_server(1, Box::new(|_, request| start_response(request)));
     let outcome = link_device(
         &stub,
         "key-abc",
@@ -1446,7 +1443,11 @@ async fn slice26b_link_device_never_reflects_a_crafted_reason() {
         Duration::from_secs(5),
         BrowserHandoff::CloseWindow,
         |url: String| {
-            fake_browser(&url, "/?link_error=forged%0A2026-01-01%20ERROR%20pwned");
+            fake_browser(
+                &loopback,
+                &url,
+                "/?link_error=forged%0A2026-01-01%20ERROR%20pwned",
+            );
             async { Ok(()) }
         },
     )
@@ -1470,11 +1471,11 @@ async fn slice26b_link_device_consume_rate_limit_is_not_retried() {
     // 429 is the server asking for less traffic: retrying the consume
     // three more times is the opposite of the answer, so it surfaces
     // at once as a validation like the spent-code 400.
-    let (stub, server) = stub_server(
+    let (stub, server, loopback) = stub_server(
         2,
         Box::new(|i, request| {
             if i == 0 {
-                s22d_start_response(request)
+                start_response(request)
             } else {
                 (
                     "HTTP/1.1 429 Too Many Requests".to_string(),
@@ -1490,7 +1491,7 @@ async fn slice26b_link_device_consume_rate_limit_is_not_retried() {
         Duration::from_secs(5),
         BrowserHandoff::CloseWindow,
         |url: String| {
-            fake_browser(&url, "/?link_code=code-1");
+            fake_browser(&loopback, &url, "/?link_code=code-1");
             async { Ok(()) }
         },
     )
@@ -1512,11 +1513,11 @@ async fn slice26b_link_device_pre_activation_and_code_escaping() {
     // `pre_activation` and send no bearer credential. The code the
     // browser carried is JSON-escaped on the consume leg, so a quote
     // decoded out of the callback cannot break the request body.
-    let (stub, server) = stub_server(
+    let (stub, server, loopback) = stub_server(
         2,
         Box::new(|i, request| {
             if i == 0 {
-                s22d_start_response(request)
+                start_response(request)
             } else {
                 (ok_status(), s22d_account_body())
             }
@@ -1529,7 +1530,7 @@ async fn slice26b_link_device_pre_activation_and_code_escaping() {
         Duration::from_secs(5),
         BrowserHandoff::CloseWindow,
         |url: String| {
-            fake_browser(&url, "/?link_code=a%22b%5Cc");
+            fake_browser(&loopback, &url, "/?link_code=a%22b%5Cc");
             async { Ok(()) }
         },
     )
@@ -1560,7 +1561,7 @@ async fn slice26b_link_device_opener_error_kind_is_preserved() {
     // it: an Invalid from the shell is not re-wrapped as a transport
     // Internal, which would send the merchant to check the network
     // for a browser problem.
-    let (stub, server) = stub_server(1, Box::new(|_, request| s22d_start_response(request)));
+    let (stub, server, _loopback) = stub_server(1, Box::new(|_, request| start_response(request)));
     let outcome = link_device(
         &stub,
         "key-abc",
@@ -1707,7 +1708,7 @@ fn slice27a_serve_with_no_time_remaining() {
 /// Drives one refused flow carrying `reason` and returns the error
 /// message the wizard would show.
 async fn s27a_reason_message(reason: &str) -> String {
-    let (stub, server) = stub_server(1, Box::new(|_, request| s22d_start_response(request)));
+    let (stub, server, loopback) = stub_server(1, Box::new(|_, request| start_response(request)));
     let target = format!("/?link_error={reason}");
     let outcome = link_device(
         &stub,
@@ -1716,7 +1717,7 @@ async fn s27a_reason_message(reason: &str) -> String {
         Duration::from_secs(5),
         BrowserHandoff::CloseWindow,
         |url: String| {
-            fake_browser(&url, &target);
+            fake_browser(&loopback, &url, &target);
             async { Ok(()) }
         },
     )
@@ -1765,10 +1766,10 @@ async fn slice27a_consume_validation_after_a_transient_stops_retrying() {
     // The retry loop re-checks the error kind on every attempt: a
     // transient 500 earns one retry, and the 400 that follows is
     // terminal — the spent code is not presented a third time.
-    let (stub, server) = stub_server(
+    let (stub, server, loopback) = stub_server(
         3,
         Box::new(|i, request| match i {
-            0 => s22d_start_response(request),
+            0 => start_response(request),
             1 => (
                 "HTTP/1.1 500 Internal Server Error".to_string(),
                 "boom".to_string(),
@@ -1786,7 +1787,7 @@ async fn slice27a_consume_validation_after_a_transient_stops_retrying() {
         Duration::from_secs(5),
         BrowserHandoff::CloseWindow,
         |url: String| {
-            fake_browser(&url, "/?link_code=code-1");
+            fake_browser(&loopback, &url, "/?link_code=code-1");
             async { Ok(()) }
         },
     )
@@ -2156,10 +2157,10 @@ fn s30a_consume_retry_is_logged_with_its_attempt() {
         fn exit(&self, _span: &tracing::span::Id) {}
     }
 
-    let (stub, server) = stub_server(
+    let (stub, server, loopback) = stub_server(
         3,
         Box::new(|i, request| match i {
-            0 => s22d_start_response(request),
+            0 => start_response(request),
             1 => (
                 "HTTP/1.1 500 Internal Server Error".to_string(),
                 "boom".to_string(),
@@ -2180,7 +2181,7 @@ fn s30a_consume_retry_is_logged_with_its_attempt() {
             Duration::from_secs(5),
             BrowserHandoff::CloseWindow,
             |url: String| {
-                fake_browser(&url, "/?link_code=code-1");
+                fake_browser(&loopback, &url, "/?link_code=code-1");
                 async { Ok(()) }
             },
         ))
