@@ -293,6 +293,16 @@ fn terminal_connection_with_simulation(
     }
 }
 
+fn normalized_terminal_address(connection: &kasirmu_hal::bootstrap::TerminalConnection) -> &str {
+    match connection {
+        kasirmu_hal::bootstrap::TerminalConnection::Wired { port, .. } => port,
+        kasirmu_hal::bootstrap::TerminalConnection::Wireless { target } => match target {
+            WirelessTarget::Bluetooth(port) | WirelessTarget::Network(port) => port,
+        },
+        kasirmu_hal::bootstrap::TerminalConnection::Loopback { address } => address,
+    }
+}
+
 /// Register every card terminal the operator configured.
 ///
 /// Each row is registered under its own database id, and one row is
@@ -346,7 +356,7 @@ pub async fn register_card_terminals(
         let info = DeviceInfo::new(
             row.vendor.clone().unwrap_or_else(|| "unknown".into()),
             row.model.clone().unwrap_or_else(|| "card".into()),
-            &row.address,
+            normalized_terminal_address(&connection),
         );
         // The earliest-created *registrable* row claims the default id, not
         // merely the first one offered. An unpairable row cannot claim it at

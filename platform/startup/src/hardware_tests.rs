@@ -817,6 +817,24 @@ async fn a_simulator_row_registers_and_claims_the_default_alias() {
 }
 
 #[tokio::test]
+async fn registered_terminal_info_uses_normalized_connection_address() {
+    let registry = DriverRegistry::default();
+    let report = register_card_terminals(
+        &registry,
+        &[row("padded", " WIRED ", " SERIAL ", "  COM3  ")],
+    )
+    .await;
+    assert!(report.ok(), "{report}");
+    let info = registry
+        .terminal("padded")
+        .await
+        .expect("registered")
+        .device_info()
+        .clone();
+    assert_eq!(info.serial, "COM3");
+}
+
+#[tokio::test]
 async fn unknown_vendor_and_model_default_in_the_registered_info() {
     // vendor/model are nullable columns; a row without them still
     // registers, described as unknown/card rather than empty strings a
