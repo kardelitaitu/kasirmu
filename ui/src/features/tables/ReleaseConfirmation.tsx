@@ -1,6 +1,7 @@
 import { Localized } from '@fluent/react';
 import { Button } from '@/components/Button';
-import { formatMoney, type Money } from '@/types/domain';
+import type { Money } from '@/types/domain';
+import { releaseAmountLabel } from './releaseAmountLabel';
 
 interface ReleaseConfirmationProps {
   total: Money;
@@ -10,7 +11,7 @@ interface ReleaseConfirmationProps {
 }
 
 export function ReleaseConfirmation({ total, pending, onConfirm, onCancel }: ReleaseConfirmationProps) {
-  const amount = formatMoney(total);
+  const amount = releaseAmountLabel(total);
   return (
     <div className="tables-warning-banner">
       <div className="tables-warning-title">
