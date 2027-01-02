@@ -1,0 +1,34 @@
+export interface TableSize {
+  width: number;
+  height: number;
+}
+
+/** Applies the floorplan's even-step and footprint bounds to a resized table. */
+export function resizeTableFromPointer(
+  start: TableSize,
+  deltaPercent: TableSize,
+  shape: string,
+): TableSize {
+  let width = Math.max(6, Math.min(40, Math.round((start.width + deltaPercent.width) / 2) * 2));
+  let height = Math.max(6, Math.min(40, Math.round((start.height + deltaPercent.height) / 2) * 2));
+  if (shape === 'circle' || shape === 'square') {
+    const size = Math.max(width, height);
+    width = size;
+    height = size;
+  }
+  return { width, height };
+}
+
+/** Computes a snapped table position constrained to the floorplan bounds. */
+export function moveTableFromPointer(
+  start: { x: number; y: number },
+  deltaPercent: { x: number; y: number },
+  size: TableSize,
+): { x: number; y: number } {
+  const width = Math.max(size.width, 2);
+  const height = Math.max(size.height, 2);
+  return {
+    x: Math.max(0, Math.min(100 - width, Math.round((start.x + deltaPercent.x) / 5) * 5)),
+    y: Math.max(0, Math.min(100 - height, Math.round((start.y + deltaPercent.y) / 5) * 5)),
+  };
+}

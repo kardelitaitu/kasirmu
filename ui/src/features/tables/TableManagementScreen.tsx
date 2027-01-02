@@ -26,6 +26,7 @@ import { useSectionListState } from './useSectionListState';
 import { useSelectedReservationDetails } from './useSelectedReservationDetails';
 import { useTableRealtimeSync } from './useTableRealtimeSync';
 import { useTableDataLoader } from './useTableDataLoader';
+import { moveTableFromPointer, resizeTableFromPointer } from './tableGeometry';
 import { useTableFeatureSettings } from './useTableFeatureSettings';
 import type { TableModalState, TableReservationModalState } from './tableModalState';
 import { useLocalization } from '@fluent/react';
@@ -1174,14 +1175,11 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     const deltaXPercent = ((e.clientX - dragStartPos.current.pointerX) / rect.width) * 100;
     const deltaYPercent = ((e.clientY - dragStartPos.current.pointerY) / rect.height) * 100;
 
-    const rawX = dragStartPos.current.tableX + deltaXPercent;
-    const rawY = dragStartPos.current.tableY + deltaYPercent;
-
-    const w = Math.max(t.width ?? 8, 2);
-    const h = Math.max(t.height ?? 8, 2);
-
-    const snappedX = Math.max(0, Math.min(100 - w, Math.round(rawX / 5) * 5));
-    const snappedY = Math.max(0, Math.min(100 - h, Math.round(rawY / 5) * 5));
+    const { x: snappedX, y: snappedY } = moveTableFromPointer(
+      { x: dragStartPos.current.tableX, y: dragStartPos.current.tableY },
+      { x: deltaXPercent, y: deltaYPercent },
+      { width: t.width ?? 8, height: t.height ?? 8 },
+    );
 
     setTables((prev) =>
       prev.map((item) => (item.id === t.id ? { ...item, pos_x: snappedX, pos_y: snappedY } : item)),
@@ -1272,14 +1270,11 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     const deltaXPercent = ((e.clientX - resizeStartPos.current.pointerX) / rect.width) * 100;
     const deltaYPercent = ((e.clientY - resizeStartPos.current.pointerY) / rect.height) * 100;
 
-    let newW = Math.max(6, Math.min(40, Math.round((resizeStartPos.current.startW + deltaXPercent) / 2) * 2));
-    let newH = Math.max(6, Math.min(40, Math.round((resizeStartPos.current.startH + deltaYPercent) / 2) * 2));
-
-    if (t.shape === 'circle' || t.shape === 'square') {
-      const maxDim = Math.max(newW, newH);
-      newW = maxDim;
-      newH = maxDim;
-    }
+    const { width: newW, height: newH } = resizeTableFromPointer(
+      { width: resizeStartPos.current.startW, height: resizeStartPos.current.startH },
+      { width: deltaXPercent, height: deltaYPercent },
+      t.shape,
+    );
 
     setTables((prev) =>
       prev.map((item) => (item.id === t.id ? { ...item, width: newW, height: newH } : item)),
