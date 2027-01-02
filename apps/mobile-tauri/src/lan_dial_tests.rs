@@ -333,6 +333,37 @@ fn a_malformed_server_addr_sits_the_pass_out() {
         "203.0.113.1:9180",
         "[::ffff:192.0.2.1]:9180",
         "[::ffff:203.0.113.1]:9180",
+        // Benchmarking ranges: 198.18.0.0/15 (RFC 2544) and
+        // 2001:2::/48 (RFC 5180) are reserved for isolated
+        // performance-testing labs, never assigned to a production
+        // host -- no desktop legitimately holds one on a store LAN,
+        // so a stored host there is a pairing that can never
+        // answer, exactly like the documentation ranges above.
+        // The mapped spelling names the same non-host.
+        "198.18.0.1:9180",
+        "198.19.255.254:9180",
+        "[::ffff:198.18.0.1]:9180",
+        "[2001:2::1]:9180",
+        "[2001:2:0:ffff::1]:9180",
+        // ORCHIDv2 2001:20::/28 (RFC 7343): cryptographic host
+        // identifiers for overlay naming, explicitly not routed
+        // and never assigned as interface addresses -- there is
+        // no host at the other end of a dial to one.
+        "[2001:20::1]:9180",
+        "[2001:2f:ffff::1]:9180",
+        // NAT64 translation prefixes: the well-known 64:ff9b::/96
+        // (RFC 6052) and local-use 64:ff9b:1::/48 (RFC 8215) embed
+        // an IPv4 address for a translator to reach; the desktop
+        // never holds the synthetic address itself, and nothing in
+        // discovery or pairing produces one -- the real peer is the
+        // embedded IPv4 host, stored directly. Dialling the
+        // synthetic form reaches at best a translator the store
+        // LAN may not even run, and embeds the never-a-peer forms
+        // above (documentation here) behind a routable-looking
+        // prefix.
+        "[64:ff9b::c0a8:132]:9180",
+        "[64:ff9b::c000:201]:9180",
+        "[64:ff9b:1::c0a8:132]:9180",
     ] {
         let read: Result<Option<String>, String> = Ok(Some(malformed.to_string()));
         assert_eq!(
@@ -401,6 +432,18 @@ fn a_dialable_server_addr_is_kept_verbatim() {
         // would not be a never-a-peer rule.
         "[2001::1]:9180",
         "[2002:c0a8:132::1]:9180",
+        // Exact-boundary neighbours of the benchmarking, ORCHIDv2
+        // and NAT64 refusals above stay dialable: each refusal is
+        // exactly its reserved prefix, not its neighbourhood.
+        "198.17.255.255:9180",
+        "198.20.0.1:9180",
+        "[2001:1:ffff::1]:9180",
+        "[2001:2:1::1]:9180",
+        "[2001:1f::1]:9180",
+        "[2001:30::1]:9180",
+        "[64:ff9c::c0a8:132]:9180",
+        "[64:ff9b:2::c0a8:132]:9180",
+        "[64:ff9b:0:0:0:1:c0a8:132]:9180",
     ] {
         let read: Result<Option<String>, String> = Ok(Some(dialable.to_string()));
         assert_eq!(

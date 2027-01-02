@@ -217,7 +217,24 @@ pub(crate) fn server_addr_from_read<E>(
 /// `100::/64` (RFC 6666, traffic dropped by design), and
 /// deprecated site-local `fec0::/10` (RFC 3879, withdrawn from
 /// assignment) -- no desktop can hold one, so a stored host
-/// there is a pairing that can never answer. Unique-local
+/// there is a pairing that can never answer. The benchmarking
+/// ranges `198.18.0.0/15` (RFC 2544) and `2001:2::/48`
+/// (RFC 5180) join them: reserved for isolated performance-test
+/// labs, never assigned to a production host, so no desktop
+/// legitimately holds one on a store LAN. So does ORCHIDv2
+/// `2001:20::/28` (RFC 7343), cryptographic overlay identifiers
+/// that are explicitly not routed and never interface
+/// addresses -- a dial to one has no host at the other end.
+/// The NAT64 translation prefixes, well-known `64:ff9b::/96`
+/// (RFC 6052) and local-use `64:ff9b:1::/48` (RFC 8215), are
+/// refused for the mirror-image reason: they embed an IPv4
+/// address for a translator to reach, the desktop never holds
+/// the synthetic address itself, and nothing in discovery or
+/// pairing produces one -- the real peer is the embedded IPv4
+/// host, stored directly, while the synthetic form dials at
+/// best a translator the store LAN may not run and can embed
+/// the never-a-peer forms above behind a routable-looking
+/// prefix. Unique-local
 /// `fc00::/7` and global IPv6 still dial: they are where a real
 /// LAN peer legitimately lives, and so do the assigned, routable
 /// tunnel prefixes Teredo `2001:0000::/32` and 6to4
@@ -237,17 +254,22 @@ fn dialable_server_addr(addr: &str) -> bool {
     // source-only range (0.0.0.0 itself included), the limited
     // broadcast, multicast, the reserved 240.0.0.0/4 block
     // (first octet >= 240; `Ipv4Addr::is_reserved` is unstable),
-    // or a documentation range (TEST-NET-1/2/3).
+    // a documentation range (TEST-NET-1/2/3), or the
+    // benchmarking range 198.18.0.0/15.
     fn never_a_peer_v4(ip: std::net::Ipv4Addr) -> bool {
-        ip.octets()[0] == 0
+        let octets = ip.octets();
+        octets[0] == 0
             || ip.is_broadcast()
             || ip.is_multicast()
-            || ip.octets()[0] >= 240
+            || octets[0] >= 240
             || ip.is_documentation()
+            || (octets[0] == 198 && octets[1] & 0xfe == 18)
     }
     // The IPv6 spellings of the same rule, plus the special
     // ranges refused above: documentation 2001:db8::/32,
-    // discard-only 100::/64, deprecated site-local fec0::/10.
+    // discard-only 100::/64, deprecated site-local fec0::/10,
+    // benchmarking 2001:2::/48, ORCHIDv2 2001:20::/28, and the
+    // NAT64 prefixes 64:ff9b::/96 and 64:ff9b:1::/48.
     fn never_a_peer_v6(ip: std::net::Ipv6Addr) -> bool {
         let segments = ip.segments();
         ip.is_unspecified()
@@ -256,6 +278,10 @@ fn dialable_server_addr(addr: &str) -> bool {
             || (segments[0] == 0x2001 && segments[1] == 0x0db8)
             || segments[..4] == [0x0100, 0, 0, 0]
             || segments[0] & 0xffc0 == 0xfec0
+            || segments[..3] == [0x2001, 0x0002, 0]
+            || (segments[0] == 0x2001 && segments[1] & 0xfff0 == 0x0020)
+            || (segments[..2] == [0x0064, 0xff9b]
+                && (segments[2] == 1 || segments[2..6] == [0, 0, 0, 0]))
             || ip.to_ipv4_mapped().is_some_and(never_a_peer_v4)
     }
     fn dialable_port(port: &str) -> bool {
