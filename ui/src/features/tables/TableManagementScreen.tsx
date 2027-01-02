@@ -6,6 +6,12 @@ import { TableStatusLegend } from './TableStatusLegend';
 import { FloorplanState } from './FloorplanState';
 import { TableScreenHeader } from './TableScreenHeader';
 import { SectionManager } from './SectionManager';
+import {
+  removeSectionFromList,
+  renameSectionInList,
+  restoreSectionAt,
+  rollbackRenamedSection,
+} from './sectionListOperations';
 import { TableEditorModal } from './TableEditorModal';
 import { MoveTableModal } from './MoveTableModal';
 import { MergeTableModal } from './MergeTableModal';
@@ -229,12 +235,6 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   );
 
   // Section loading is owned by useSectionListState.
-
-  useTableFeatureSettings({
-    sessionToken,
-    setPrintBillEnabled,
-    setTableTransferEnabled,
-  });
 
   useTableFeatureSettings({
     sessionToken,
@@ -1594,7 +1594,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         // happens to run an updater. A functional updater is the wrong tool here —
         // its result is not readable on the same pass once the fiber has pending
         // lanes, and this handler queues state of its own (`setEditingSectionName`).
-        const updated = sectionsRef.current.map((s) => (s === oldName ? trimmed : s));
+        const updated = renameSectionInList(sectionsRef.current, oldName, trimmed);
         setSections(updated);
         writeSeq = sectionListWriteSeqRef.current + 1;
         await persistSectionList(sessionToken, updated);
@@ -1634,11 +1634,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           // was re-added meanwhile the refused name is dropped instead of
           // duplicating the old one. The selected-section filter needs no
           // rollback: it only moves to the new name after the write lands.
-          setSections((prev) => {
-            if (!prev.includes(trimmed)) return prev;
-            if (prev.includes(oldName)) return prev.filter((s) => s !== trimmed);
-            return prev.map((s) => (s === trimmed ? oldName : s));
-          });
+          setSections((prev) => rollbackRenamedSection(prev, oldName, trimmed));
           // Same corrective write as handleAddSection/confirmDeleteSection:
           // a later snapshot queued before this refusal still names the
           // refused name, and landing last it would persist the rename the
@@ -1740,7 +1736,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       // a functional updater's result would still be unreadable. MEASURED
       // 2026-12-26: the functional form wrote `[]` and wiped every section.
       const removedIndex = sectionsRef.current.indexOf(secName);
-      const updated = sectionsRef.current.filter((s) => s !== secName);
+      const updated = removeSectionFromList(sectionsRef.current, secName);
       setSections(updated);
       // Only a refused SETTING write earns the rollback below: once it
       // lands the deletion is persisted, and a later `loadTables` failure
@@ -1771,11 +1767,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         // geometry rollback and `handleAddSection` above.
         if (!persisted) {
           await moveRowsBack();
-          setSections((prev) => {
-            if (prev.includes(secName)) return prev;
-            const at = Math.min(Math.max(removedIndex, 0), prev.length);
-            return [...prev.slice(0, at), secName, ...prev.slice(at)];
-          });
+          setSections((prev) => restoreSectionAt(prev, secName, removedIndex));
           // Same corrective write as handleAddSection: a later snapshot
           // queued before this refusal omits the restored section, and
           // landing last it would delete the section from the setting
@@ -1783,13 +1775,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           // the live list; best-effort behind the reported refusal.
           if (sectionListWriteSeqRef.current > writeSeq) {
             const live = sectionsRef.current;
-            const corrected = live.includes(secName)
-              ? live
-              : [
-                  ...live.slice(0, Math.min(Math.max(removedIndex, 0), live.length)),
-                  secName,
-                  ...live.slice(Math.min(Math.max(removedIndex, 0), live.length)),
-                ];
+            const corrected = restoreSectionAt(live, secName, removedIndex);
             await persistSectionList(sessionToken, corrected).catch(() => undefined);
           }
         }
