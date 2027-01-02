@@ -19,6 +19,7 @@ import { aggregateTables } from './tableAggregation';
 import { tablesForSection } from './tableVisibility';
 import { activeTables } from './tablePoolSelection';
 import { findTableById } from './tableLookup';
+import { removeTableById, replaceTableById } from './tableStateOperations';
 import { TableEditorModal } from './TableEditorModal';
 import { MoveTableModal } from './MoveTableModal';
 import { MergeTableModal } from './MergeTableModal';
@@ -384,8 +385,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           width,
           height,
         });
-        setTables((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-        setTablePool((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+        setTables((prev) => replaceTableById(prev, updated));
+        setTablePool((prev) => replaceTableById(prev, updated));
         setSelected((curr) => (curr && curr.id === updated.id ? updated : curr));
       } else {
         const count = tables.length;
@@ -436,8 +437,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     setPendingId(tableId);
     try {
       await deleteTableScoped(sessionToken, tableId);
-      setTables((prev) => prev.filter((t) => t.id !== tableId));
-      setTablePool((prev) => prev.filter((t) => t.id !== tableId));
+      setTables((prev) => removeTableById(prev, tableId));
+      setTablePool((prev) => removeTableById(prev, tableId));
       setSelected(null);
       setShowDeleteConfirm(false);
     } catch (err) {
@@ -472,8 +473,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         // exact TBL-02 stale-data class). Patching is also cheaper — the
         // mutation never changes `section`, so the table stays in the right
         // filtered list.
-        setTables((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-        setTablePool((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+        setTables((prev) => replaceTableById(prev, updated));
+        setTablePool((prev) => replaceTableById(prev, updated));
       } catch (err) {
         setActionError(l10nErrorMessage(err, l10n, 'app-error-generic'));
       } finally {
@@ -944,8 +945,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         });
 
         const updated = await updateTableStatusScoped(sessionToken, table.id, 'reserved');
-        setTables((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-        setTablePool((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+        setTables((prev) => replaceTableById(prev, updated));
+        setTablePool((prev) => replaceTableById(prev, updated));
         setSelected((curr) => (curr && curr.id === updated.id ? updated : curr));
 
         addToast({
@@ -1102,8 +1103,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           // Set status to 'available' with the open bill attached.
           updated = await updateTableStatusScoped(sessionToken, table.id, 'available');
         }
-        setTables((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-        setTablePool((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+        setTables((prev) => replaceTableById(prev, updated));
+        setTablePool((prev) => replaceTableById(prev, updated));
         setSelected(null);
 
         addToast({
@@ -1408,8 +1409,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       setPendingId(table.id);
       try {
         const updated = await updateTableStatusScoped(sessionToken, table.id, 'available');
-        setTables((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-        setTablePool((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+        setTables((prev) => replaceTableById(prev, updated));
+        setTablePool((prev) => replaceTableById(prev, updated));
         setSelected(null);
         addToast({
           message: l10n.getString('tables-toast-cleaned', { table: table.name }),
@@ -1462,8 +1463,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           // TBL-01 fallback: table remains 'available' with the open bill attached
           updated = table;
         }
-        setTables((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-        setTablePool((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+        setTables((prev) => replaceTableById(prev, updated));
+        setTablePool((prev) => replaceTableById(prev, updated));
         setSelected(null);
 
         addToast({
