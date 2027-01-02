@@ -3915,3 +3915,117 @@ fn duplicate_assignment_rows_are_judged_by_every_spelling() {
     )
     .expect("unambiguous Lite target stays within a cashier's grants");
 }
+
+#[test]
+fn duplicate_owner_role_rows_prove_no_effective_owner() {
+    // Twin of the duplicate user/assignment exclusions in the
+    // effective-Owner count: the count read the FIRST live
+    // `role-owner` row `get_live_role` surfaced, so a `*` first row
+    // hid an empty second row under the Owner id in a
+    // rebuilt/restored roles table without the primary key. Every
+    // other grant-deciding door judges that caller ambiguous and
+    // holding nothing (no authoring exemption, no reach, no
+    // assignment), yet the count still proved an effective Owner
+    // from it — so an Admin could demote, or branch-scope, the
+    // owner-spelled recovery account while the only counted Owner
+    // could not administer staff at all. A duplicated Owner role
+    // id proves no effective Owner; the recovery spelling stays
+    // protected by the zero-effective arm until the rows are
+    // repaired.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-admin',    'admin',    'hash', 'Admin',    'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-recovery', 'recovery', 'hash', 'Recovery', 'role-owner', 0, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    // Control: with one unambiguous Owner role row, the inactive
+    // recovery account is ordinary work — a real effective Owner
+    // remains either way.
+    enforce_role_assignment_policy(
+        &store,
+        "user-admin",
+        Some("user-recovery"),
+        "role-lite",
+        true,
+    )
+    .expect("one real Owner remains, recovery demotion is allowed");
+
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         CREATE TABLE roles_rebuilt (
+             id TEXT, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+             permissions TEXT NOT NULL DEFAULT '[]',
+             created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
+             deleted_at TEXT, purged_at TEXT
+         );
+         INSERT INTO roles_rebuilt (id, name, description, permissions, created_at, updated_at, deleted_at, purged_at)
+             SELECT id, name, description, permissions, created_at, updated_at, deleted_at, purged_at FROM roles;
+         DROP TABLE roles;
+         ALTER TABLE roles_rebuilt RENAME TO roles;
+         INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-owner', 'Owner Twin', 'Empty second row', '[]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    // Premise: the counted Owner itself holds no reach — its role
+    // id is ambiguous.
+    let err = caller_staff_reach(&store, "user-owner")
+        .expect_err("ambiguous Owner role must hold no reach");
+    assert!(
+        matches!(&err, StaffPolicyError::PermissionDenied(msg) if msg == STAFF_SCOPE_REFUSAL),
+        "got {err:?}"
+    );
+
+    // Demote arm: the recovery account must stay protected.
+    let err = enforce_role_assignment_policy(
+        &store,
+        "user-admin",
+        Some("user-recovery"),
+        "role-lite",
+        true,
+    )
+    .expect_err("recovery account must stay protected behind an ambiguous Owner role");
+    assert!(
+        matches!(&err, StaffPolicyError::PermissionDenied(msg)
+            if msg == "cannot deactivate or demote the last active Owner"),
+        "got {err:?}"
+    );
+
+    // Scope arm: narrowing the same recovery account below
+    // org-wide refuses too.
+    let scoped = AssignmentSpec {
+        scope_mode: ScopeMode::Scoped,
+        branches_all: false,
+        branches: vec!["b1".to_string()],
+        workspaces_all: true,
+        workspaces: Vec::new(),
+        scope_type: ScopeType::Organization,
+        scope_id: None,
+    };
+    let err =
+        enforce_staff_scope_policy(&store, "user-admin", Some("user-recovery"), Some(&scoped))
+            .expect_err("narrowing the recovery account must refuse");
+    assert!(
+        matches!(&err, StaffPolicyError::PermissionDenied(msg)
+            if msg == "cannot narrow the last active Owner below org-global scope"),
+        "got {err:?}"
+    );
+
+    // Repairing the duplicate rows unfreezes the guard: the one
+    // Owner role row proves an effective Owner again.
+    conn.execute("DELETE FROM roles WHERE name = 'Owner Twin'", [])
+        .unwrap();
+    let store = Store::new(&conn);
+    enforce_role_assignment_policy(
+        &store,
+        "user-admin",
+        Some("user-recovery"),
+        "role-lite",
+        true,
+    )
+    .expect("repaired Owner role proves an effective Owner again");
+}

@@ -990,12 +990,20 @@ pub fn enforce_role_assignment_policy(
 /// demote/deactivate write updates by id, both rows at once. An
 /// empty result is meaningful to the caller: with no
 /// effective Owner left, owner-spelled accounts are the recovery
-/// path and stay protected.
+/// path and stay protected. A duplicated live Owner ROLE id
+/// proves no Owner either: `get_live_role` surfaces the first
+/// row, so a `*` first row hid an empty second row the count
+/// read as full access, while every grant-deciding door judges
+/// that caller ambiguous and holding nothing — the counted
+/// Owner could not administer staff, yet its count let an Admin
+/// demote or narrow the recovery account.
 fn effective_active_owner_ids(store: &Store<'_>) -> Result<Vec<String>, StaffPolicyError> {
     let Some(owner_role) = store.get_live_role(kasirmu_core::builtin_roles::OWNER)? else {
         return Ok(Vec::new());
     };
-    if !owner_role.has_permission("*") {
+    if !owner_role.has_permission("*")
+        || caller_role_ambiguous(store, kasirmu_core::builtin_roles::OWNER)?
+    {
         return Ok(Vec::new());
     }
     let (assignments, unreadable) = store.list_assignments_map_with_corrupt()?;
