@@ -13,9 +13,10 @@ Audit stamp: 2026-09-22 · Budak-Korporat · status: ACCURATE — 0 findings (fi
 
 # kasir.mu — diagnosing a Northflank build/deploy failure
 
-The service is `oz-pos` / `cloud`, built from `main`. A **successful build auto-deploys** (measured:
-build `mint-cook-2048` succeeded 15:10Z, deployed 15:16Z), so a FAILURE build means the deploy simply
-never happened — there is no separate deploy step to check.
+The recorded service is `oz-pos` / `cloud`, configured to build from `main`. A successful build
+was observed to auto-deploy (build `mint-cook-2048` succeeded 15:10Z and deployed 15:16Z), so a
+FAILED build in that setup meant there was no deploy. Recheck the live service configuration when
+diagnosing a new incident.
 
 **`oz-pos` below is the Northflank *project id*, not the brand — do not rebrand it.** The brand is
 `kasir.mu`, but the Northflank project is still literally named `oz-pos`, and every endpoint here
@@ -48,8 +49,9 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 - The token lives in the repo `.env` under the **pre-rebrand unprefixed** name `NORTHFLANK_API_TOKEN`
   (the `KASIRMU_`-prefixed names in AGENTS.md do not exist in `.env`, and the user-scope env var is
   empty in a bash tool session).
-- `jq` is not installed; parse with the managed Python. `curl` is a Windows binary — do **not** pass it
-  MSYS `/tmp/...` paths (writing to a `C:/...` path is fine).
+- These were host-specific observations from the original investigation: `jq` was unavailable and
+  `curl` resolved to a Windows binary, which could not use MSYS `/tmp/...` paths. Check the current
+  shell and installed tools before relying on either constraint.
 
 ## 2. Classify the failure before touching anything
 
@@ -93,32 +95,25 @@ missing system library is fatal.
 `kasirmu-hal` → `serialport 4.9.0` → `libudev 0.3.0` → `libudev-sys 0.1.4`, and
 `kasirmu-hal` → `rusb 0.9.4` → `libusb1-sys 0.7.0`. `kasirmu-hal` is why a *server* image needs udev.
 
-## 4. The Dockerfile divergence class — the actual root cause here
+## 4. Compare Dockerfile build requirements
 
-`ops/docker/Dockerfile.server` and `ops/docker/Dockerfile.unified` build the **same artifact**
-(`kasirmu-cloud`) but are maintained separately, and **nothing compares them**. The unified file had
-silently omitted `libudev-dev` for five days while the server file had always installed it.
+`ops/docker/Dockerfile.server` and `ops/docker/Dockerfile.unified` both build `kasirmu-cloud`,
+but their stages differ. A past incident (2026-09-13 to 2026-09-18) occurred because the unified
+builder omitted `libudev-dev`; the server builder had it. Both current files install it.
 
-- The builder stage needs `pkg-config libc-dev libssl-dev libudev-dev`.
-- `rust:1.88-slim` ships `cc`/`gcc` but **not** `pkg-config` and **not** `make`.
-- `scripts/verify/verify-dockerfile-workspace.py` **now also compares the apt package lists** — the gap
-  this section describes is closed. It grew an `apt_divergence()` function plus an
-  `APT_PARITY_EXEMPT` table for documented deliberate asymmetries (`libudev1`, `supervisor`,
-  `gosu`, `jq`, and the four builder-stage tools), it reports per package rather than as a bare
-  diff, and it has a `--self-test` that pins the rule in both directions. Current output: `all 43
-  workspace members are represented … apt packages agree (10 installed by all files)` for both
-  files, and the two asymmetries it still prints are annotated `[exempt: …]`, not drift.
-  *(This bullet read "validates manifest COPYs and dummy src dirs only … passes 42/42 … does not
-  look at apt lists" until 2026-10-11, and that is exactly the omission the checker's own docstring
-  now quotes as its reason for existing — the unified image was unbuildable 2026-09-13 → 09-18
-  because nothing compared the two files' apt lines.)*
-  **One residue worth knowing:** the same stale sentence survives in
-  `ops/docker/Dockerfile.unified:62-63` ("compares the two files' cache-priming manifests but NOT
-  their apt package lists"). It was true when that comment was written; the script has since caught
-  up. The comment is a code file, so it is flagged here rather than edited.
-- **Do not write a naive "-dev must have a runtime counterpart" rule.** There is no `libssl3` line
-  despite `libssl-dev` (it arrives via `ca-certificates` → `openssl`), so such a check would be wrong.
-  It needs an explicit build-only allowlist.
+- The current builder package set includes `pkg-config`, `libc-dev`, `libssl-dev`, and `libudev-dev`.
+- Both Dockerfiles use `rust:1.99-slim` at the time of this audit. Check the Dockerfiles for the
+  current tag and digest before relying on this value.
+- `scripts/verify/verify-dockerfile-workspace.py` checks workspace cache-stage coverage and apt
+  package differences, with `APT_PARITY_EXEMPT` documenting intentional differences. At this audit,
+  `python3.12 scripts/verify/verify-dockerfile-workspace.py` passed for both files: 47 workspace
+  members were represented and 10 apt packages were shared. It reported four exempt differences:
+  `gosu`, `jq`, `libudev1`, and `supervisor`. Re-run the verifier after changing either Dockerfile;
+  these counts can change.
+- The verifier's docstring quotes the original stale claim that apt lists were not compared; that
+  historical explanation remains in the checker, but its current behavior includes apt comparison.
+- Do not require every `-dev` package to have a runtime counterpart. Some builder-only packages
+  have no direct runtime package; determine runtime linkage from the built artifact and image.
 
 When you add a package, follow the house convention: a `DOCKER-NN` numbered comment explaining **why**
 the package is required, what breaks without it, and which file diverged.
@@ -146,16 +141,17 @@ reports **no owner**, because bookworm is usrmerged (`/lib -> usr/lib`) and dpkg
 invalid field prints empty output that looks exactly like "package not installed". Prefer
 `dpkg -l | grep <pkg>` and `dpkg-query -W -f='${Package} ${Version}\n' <pkg>`.
 
-## 6. Service configuration — two endpoints, one is deprecated
+## 6. Service configuration — verify live state before changing it
 
-- **Use** `PATCH /v1/projects/{project}/services/combined/{service}` for a partial update. Verified
-  working: `{"buildSettings":{"dockerfile":{"dockerFilePath":"/ops/docker/Dockerfile.unified"}}}` → HTTP
-  200. Re-`GET` afterwards and confirm **both** `buildSettings` and `vcsData` moved.
-- **Do not use** `POST .../build-options` — deprecated, and it wants a full-shape body, so a partial
-  payload silently clears fields.
-- `POST .../build` triggers a build.
-- The live service id is **`cloud`**, in project **`oz-pos`**. `oz-pos-cloud` does not exist — the old
-  branded name survives in `.github/workflows/dev-ci.yml`'s default and had to be corrected.
+The following API behavior and service identifiers were recorded during an earlier investigation,
+not re-verified in this audit. Confirm them against the current Northflank API/docs and service before
+using them to change production configuration:
+
+- The recorded partial-update route was `PATCH /v1/projects/{project}/services/combined/{service}`.
+  After an update, re-GET the service and inspect `buildSettings` and `vcsData`.
+- The recorded `POST .../build-options` route was deprecated and expected a full-shape body; the
+  recorded build trigger was `POST .../build`.
+- The recorded service id was `cloud` in project `oz-pos`. Do not assume this remains current.
 
 ## 7. Sandbox limits — state these rather than guessing around them
 
@@ -165,9 +161,10 @@ invalid field prints empty output that looks exactly like "package not installed
   nothing — always surface the apt output instead of redirecting it to `/dev/null`.
 - **crates.io is blocked** (`static.crates.io`, `index.crates.io` → HTTP 000), so no local Rust build can
   substitute for the image build.
-- All four pinned base images ARE present locally: `debian:bookworm-slim` `88200866`,
-  `rust:1.88-slim` `38bc5a86`, `caddy:2-alpine` `5f5c8640`. The local `golang:1.25-alpine` is
-  `56961d79`, which is **not** the pinned `1ae0735f` — do not treat it as the pinned image.
+- Local image availability was not re-measured in this audit. The current unified Dockerfile pins
+  `debian:bookworm-slim`, `rust:1.99-slim`, `caddy:2-alpine`, and `golang:1.27-alpine` by digest.
+  Confirm a local image's digest matches the Dockerfile before using it as evidence about the pinned
+  build environment.
 
 ## 8. Before pushing — check the merge is clean
 
@@ -186,14 +183,15 @@ Resolve remote shas with `git ls-remote`. A `git fetch` that prints `X..Y main -
 
 ## Checklist
 
-1. Fetch the build log (§1). Do not theorise before you have it.
-2. Read the **failing line and its step number**; confirm the window spans the whole step.
-3. If it is a build-script failure, enumerate the closure's pkg-config crates and check resolved features
-   (§3) — do not assume one missing library.
-4. Compare the two Dockerfiles' builder apt lists (§4).
-5. Before adding a runtime package, verify against a local image (§5).
-6. Confirm the Northflank `dockerFilePath` and service id still exist (§6).
-7. Prove what you can locally; state plainly what the sandbox prevented you from proving.
-8. Ask for the push order, then merge to `main` and poll the build to conclusion.
+1. Retrieve the build log (§1) and identify the failing line and build step.
+2. If it is a build-script failure, enumerate the dependency closure's pkg-config crates and inspect
+   resolved features (§3); do not assume only one system library is missing.
+3. Run `scripts/verify/verify-dockerfile-workspace.py` after Dockerfile changes (§4), then inspect
+   any reported non-exempt apt difference.
+4. Before adding a runtime package, verify linkage and package availability against a matching local
+   image (§5).
+5. Verify the live Northflank service id, Dockerfile path, branch, and API behavior (§6).
+6. Record what was proven locally and what the environment prevented you from proving.
+7. Follow the repo's explicit push authorization and merge policy before a change reaches `main`.
 
-> last audited 16-12-26 by skill-drift-guard
+> last audited 02-01-27 by docs-auditor
