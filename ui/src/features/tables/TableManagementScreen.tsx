@@ -32,6 +32,7 @@ import { TableIdentityLabel } from './TableIdentityLabel';
 import { TableStatusLabel } from './TableStatusLabel';
 import { TableResizeHandle } from './TableResizeHandle';
 import { getTableBillTiming } from './tableBillTiming';
+import { getReservationDetails } from './tableReservationDetails';
 import { TableReservationBadge } from './TableReservationBadge';
 import { TableJoinedBadge } from './TableJoinedBadge';
 import { TableBillBadge } from './TableBillBadge';
@@ -88,13 +89,8 @@ export interface TableReservationModalState {
   notes: string;
 }
 
-export interface ReservationDetails {
-  guestName: string;
-  phone?: string | undefined;
-  partySize?: number | undefined;
-  time?: string | undefined;
-  notes?: string | undefined;
-}
+export type { ReservationDetails } from './tableReservationDetails';
+import type { ReservationDetails } from './tableReservationDetails';
 
 /** TBL-07: finite status enum → localized Fluent message id. */
 const STATUS_LABEL_IDS: Record<string, string> = {
@@ -272,20 +268,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const getTableReservation = useCallback(
     (tableName: string): ReservationDetails | null => {
       const bill = getTableBill(tableName);
-      if (!bill) return null;
-      if (bill.label.includes('Res:') || bill.label.toLowerCase().includes('reservation')) {
-        const guest = bill.customer_name || bill.label.split('Res:')[1]?.trim() || 'Guest';
-        const timeMatch = bill.label.match(/\((\d{1,2}:\d{2})\)/);
-        const partyMatch = bill.label.match(/\[(\d+)p\]/);
-        return {
-          guestName: guest.split('(')[0]?.split('[')[0]?.trim() || guest,
-          phone: undefined,
-          partySize: partyMatch ? parseInt(partyMatch[1]!, 10) : undefined,
-          time: timeMatch ? timeMatch[1] : undefined,
-          notes: undefined,
-        };
-      }
-      return null;
+      return getReservationDetails(bill);
     },
     [getTableBill],
   );
