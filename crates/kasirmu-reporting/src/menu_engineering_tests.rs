@@ -2640,3 +2640,71 @@ fn menu_engineering_nets_refund_whose_sku_is_tab_newline_padded() {
     assert_eq!(result.rows[0].total_revenue_minor, 1000);
     assert_eq!(result.rows[0].total_margin_minor, 700);
 }
+
+/// Currency identity is case/trim-insensitive (the EOD and margin
+/// builders Rust-`trim()` the stored code before parsing), and this
+/// report already accepts a space-padded spelling via SQL `TRIM`.
+/// But bare SQLite `TRIM(x)` strips spaces only — the same trap the
+/// SKU identity above names — so a legacy refund line stored as
+/// `\tusd\n` projected as `\tUSD`, failed stored-currency validation,
+/// and refused the WHOLE report instead of netting its unit. The
+/// mirror case (tab/newline-padded sale-line currency) must merge
+/// with the plain spelling into one row, not split or refuse.
+#[test]
+fn menu_engineering_nets_refund_whose_currency_is_tab_newline_padded() {
+    // Tab/newline-padded refund currency against a plain sale line.
+    let conn = fresh();
+    seed_product(&conn, "CUR-WS", 1000, 300);
+    let sale_id = complete_sale(&conn, "CUR-WS", 2, 1000);
+    seed_refund(
+        &conn,
+        "rf-cur-ws",
+        &sale_id,
+        &line_id_of(&conn, &sale_id),
+        "CUR-WS",
+        1,
+        1000,
+    );
+    conn.execute(
+        "UPDATE refund_lines SET currency = ?1 WHERE refund_id = 'rf-cur-ws'",
+        params!["\tusd\n"],
+    )
+    .unwrap();
+    let result = query_menu_engineering(&conn, "2000-01-01", "2099-12-31").unwrap();
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(result.rows[0].currency, "USD");
+    assert_eq!(
+        result.rows[0].total_volume, 1,
+        "2 sold minus 1 refunded under a tab/newline-padded currency spelling"
+    );
+    assert_eq!(result.rows[0].total_revenue_minor, 1000);
+    assert_eq!(result.rows[0].total_margin_minor, 700);
+
+    // Tab/newline-padded sale-line currency against a plain refund.
+    let conn = fresh();
+    seed_product(&conn, "CUR-SALE-WS", 1000, 300);
+    let sale_id = complete_sale(&conn, "CUR-SALE-WS", 2, 1000);
+    conn.execute(
+        "UPDATE sale_lines SET currency = ?1 WHERE sale_id = ?2",
+        params!["\r\nusd\t", sale_id],
+    )
+    .unwrap();
+    seed_refund(
+        &conn,
+        "rf-cur-sale-ws",
+        &sale_id,
+        &line_id_of(&conn, &sale_id),
+        "CUR-SALE-WS",
+        1,
+        1000,
+    );
+    let result = query_menu_engineering(&conn, "2000-01-01", "2099-12-31").unwrap();
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(result.rows[0].currency, "USD");
+    assert_eq!(
+        result.rows[0].total_volume, 1,
+        "2 sold under a tab/newline-padded currency spelling minus 1 refunded"
+    );
+    assert_eq!(result.rows[0].total_revenue_minor, 1000);
+    assert_eq!(result.rows[0].total_margin_minor, 700);
+}

@@ -217,7 +217,7 @@ impl MenuEngineeringResult {
 /// // REP-A, C22 and O-M54 comments live at the call site below.
 const MENU_ENGINEERING_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, TRIM(sl.sku, char(9, 10, 11, 12, 13, 32))) AS product_id, TRIM(sl.sku, char(9, 10, 11, 12, 13, 32)) AS sku,
                 COALESCE(sl.product_name, p.name, TRIM(sl.sku, char(9, 10, 11, 12, 13, 32))) AS name,
-                UPPER(TRIM(sl.currency)) AS currency,
+                UPPER(TRIM(sl.currency, char(9, 10, 11, 12, 13, 32))) AS currency,
                 COALESCE(SUM(sl.qty), 0) AS total_volume,
                 sl.unit_minor AS unit_price_minor,
                 COALESCE(sl.cost_minor, p.cost_minor, 0) AS unit_cost_minor,
@@ -232,7 +232,7 @@ const MENU_ENGINEERING_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, TRIM(sl
                                    (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = TRIM(sl.sku, char(9, 10, 11, 12, 13, 32))))
          WHERE s.status = 'completed'
            AND s.created_at >= ?1 AND s.created_at < ?2
-         GROUP BY COALESCE(sl.product_id, p.id, TRIM(sl.sku, char(9, 10, 11, 12, 13, 32))), UPPER(TRIM(sl.currency)), sl.unit_minor,
+         GROUP BY COALESCE(sl.product_id, p.id, TRIM(sl.sku, char(9, 10, 11, 12, 13, 32))), UPPER(TRIM(sl.currency, char(9, 10, 11, 12, 13, 32))), sl.unit_minor,
                   COALESCE(sl.cost_minor, p.cost_minor, 0),
                   COALESCE(sl.product_name, p.name, TRIM(sl.sku, char(9, 10, 11, 12, 13, 32))), TRIM(sl.sku, char(9, 10, 11, 12, 13, 32))
          ORDER BY total_revenue_minor DESC, product_id, sku, currency, name,\
@@ -264,7 +264,7 @@ const MENU_ENGINEERING_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, TRIM(sl
 /// identity the sales aggregate resolved and the refund actually nets.
 const REFUNDED_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, TRIM(rl.sku, char(9, 10, 11, 12, 13, 32))) AS product_id,
                 TRIM(rl.sku, char(9, 10, 11, 12, 13, 32)) AS sku,
-                UPPER(TRIM(rl.currency)) AS currency,
+                UPPER(TRIM(rl.currency, char(9, 10, 11, 12, 13, 32))) AS currency,
                 COALESCE(SUM(rl.qty), 0) AS refunded_volume,
                 COALESCE(SUM(rl.line_minor), 0) AS refunded_revenue_minor,
                 COALESCE(SUM(COALESCE(sl.cost_minor, p.cost_minor, 0) * rl.qty), 0) AS refunded_cost_minor
@@ -273,7 +273,7 @@ const REFUNDED_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, TRIM(rl.sku, ch
          LEFT JOIN sale_lines sl ON sl.id = rl.sale_line_id
          LEFT JOIN products p ON p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = TRIM(rl.sku, char(9, 10, 11, 12, 13, 32)) AND p2.tenant_id = r.tenant_id), (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = TRIM(rl.sku, char(9, 10, 11, 12, 13, 32))))
          WHERE r.created_at >= ?1 AND r.created_at < ?2
-         GROUP BY COALESCE(sl.product_id, p.id, TRIM(rl.sku, char(9, 10, 11, 12, 13, 32))), UPPER(TRIM(rl.currency)), TRIM(rl.sku, char(9, 10, 11, 12, 13, 32))";
+         GROUP BY COALESCE(sl.product_id, p.id, TRIM(rl.sku, char(9, 10, 11, 12, 13, 32))), UPPER(TRIM(rl.currency, char(9, 10, 11, 12, 13, 32))), TRIM(rl.sku, char(9, 10, 11, 12, 13, 32))";
 
 /// Refuse a stored currency code that is not a real ISO-4217 shape
 /// (three ASCII letters, the `Currency::from_str` rule) instead of
@@ -411,7 +411,11 @@ pub fn query_menu_engineering(
         // product in one currency spelled two ways into two half-volume
         // rows, and a refund in another spelling matched neither row and
         // never netted. The merge key and the refund match then compare
-        // already-normalised codes.
+        // already-normalised codes. The trim names the ASCII-whitespace
+        // set, like the SKU trim: bare SQLite TRIM(x) strips spaces
+        // only, so a tab/newline-padded stored code projected with its
+        // padding intact, failed stored-currency validation, and
+        // refused the whole report instead of netting.
         // C22: `sl.currency` is part of BOTH the grouping and the ordering key.
         // Without it, USD and IDR amounts were added into one number that is
         // money in no currency, and the row carried no code for the UI to
