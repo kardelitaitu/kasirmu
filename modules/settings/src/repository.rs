@@ -285,7 +285,14 @@ impl<'a> SettingsRepository<'a> {
     /// dependencies, and drive kernel module lifecycle, and the
     /// stored registry loads verbatim at startup — this door does
     /// none of that, so it must not toggle a feature either.
-    /// The synthetic
+    /// Updater-owned rows (`updater.*`) refuse as well:
+    /// `updater.verified_apk` is the name+digest vouch the tablet
+    /// updater re-checks before handing an APK to the installer,
+    /// and `updater.previous_version` /
+    /// `updater.last_backup_path` are the rollback markers naming
+    /// the recovery point — a write here could vouch for an APK
+    /// that never verified against a manifest or falsify that
+    /// recovery point. The synthetic
     /// terminal id names this door for the validation
     /// question only; it stamps no delta (see below). The row itself
     /// carries the canonical local-write origin stamp — the write
@@ -453,6 +460,29 @@ impl<'a> SettingsRepository<'a> {
             return Err(SettingsError::validation(
                 "key",
                 format!("{key} is a feature-flag row — the settings mirror refuses to toggle it"),
+            ));
+        }
+        // Updater-owned rows refuse on write too: `updater.*` is
+        // application-owned machinery state no canonical predicate
+        // names. `updater.verified_apk` holds the file-name and
+        // sha256 pair the tablet updater records only on a
+        // verified download and re-checks before install
+        // (`require_verified_apk` in the mobile updater), so
+        // admitting it would let an untrusted-equivalent caller
+        // vouch for an APK that never verified against a manifest
+        // (or clear the vouch and strand a verified download);
+        // `updater.previous_version` and
+        // `updater.last_backup_path` are the rollback-marker pair
+        // naming the recovery point, and falsifying either makes
+        // the banner name a recovery point that is not one. The
+        // constants live in the mobile shell, which this module
+        // does not depend on, so the prefix literal is carried
+        // here — folded like the feature-flag family; reads are
+        // unaffected, paths and digests are not credentials.
+        if normalised_candidate(key).starts_with("updater.") {
+            return Err(SettingsError::validation(
+                "key",
+                format!("{key} is updater-owned state — the settings mirror refuses to rewrite it"),
             ));
         }
         // Peer-named hazard keys refuse on write too, asking
