@@ -1821,7 +1821,7 @@ compose: the file §10 protects is a legal restore candidate under §11.
   restore, not a rotation.
 - **`<db>.restore-boot.lock`** — the single-consumer claim:
   `apps/desktop-tauri/src/recovery.rs:38` and the tablet twin
-  `RESTORE_BOOT_LOCK_SUFFIX` at `apps/mobile-tauri/src/recovery.rs:41`.
+  `RESTORE_BOOT_LOCK_SUFFIX` at `apps/mobile-tauri/src/recovery.rs:53`.
 
 > ⚠️ **The lock is `<db>.restore-boot.lock`, not `<db>.restore.lock`.** The design note in
 > `docs/plans/_done/done-manager-codebase-review-checklist.md:112` names `<db>.restore.lock`; the constant that
@@ -1831,7 +1831,7 @@ compose: the file §10 protects is a legal restore candidate under §11.
 The claim is an exclusive OS advisory lock held on the open lock file
 (`try_lock_exclusive`, `platform/instance-guard/src/file_lock.rs:54`), taken by
 `BootLock::acquire` (`apps/desktop-tauri/src/recovery.rs:409`; tablet twin
-`apps/mobile-tauri/src/recovery.rs:349`). The lock lives as long as the boot's open handle:
+`apps/mobile-tauri/src/recovery.rs:416`). The lock lives as long as the boot's open handle:
 it is released on **every** exit path, success or refusal, and by the kernel if the process
 dies. The lock file itself stays on disk on purpose; its mere existence never blocks a later
 boot. Pinned on both shells by `refuses_a_double_boot_holding_the_lock`
@@ -1886,7 +1886,7 @@ invariant (the `//!` module header at `crates/kasirmu-core/src/db/recovery.rs:20
      newer build, or restore an older generation.
    - "the restore request names the relative path …" or "… a path containing '..'" — the request
      file was hand-edited or written by something else; the boot path treats it as untrusted
-     input (`read_request` at `apps/desktop-tauri/src/recovery.rs:210`; the tablet twin is `read_request` at `apps/mobile-tauri/src/recovery.rs:183`).
+     input (`read_request` at `apps/desktop-tauri/src/recovery.rs:210`; the tablet twin is `read_request` at `apps/mobile-tauri/src/recovery.rs:215`).
    - "cannot open lock file …" or "cannot lock …" — the lock file could not be opened or its
      advisory lock taken (permissions, read-only volume). The request was not attempted.
    - "candidate and destination are the same file …" — the request names the live database itself as its own candidate. It passes validation (it is a valid database), so the promotion step refuses it rather than snapshotting the live database, deleting its WAL sidecars, and renaming a copy of itself over itself. The request stays in place and is not archived as done; delete it or re-prepare against a real backup generation.
