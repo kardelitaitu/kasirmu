@@ -2147,7 +2147,7 @@ func TestSignedPayload_PaidKeyOmitsTrialFields(t *testing.T) {
 	body := strings.NewReader(`{
 		"key": "OZ-PAIDPC-001",
 		"email": "paidphasec001@example.com",
-		"machine_id": "paidpcmach0001"
+		"machine_id": "paidpcmach00001"
 	}`)
 	req := httptest.NewRequest("POST", "/api/v1/license/activate", body)
 	req.Header.Set("Content-Type", "application/json")

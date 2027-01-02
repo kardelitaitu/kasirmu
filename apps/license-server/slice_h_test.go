@@ -698,7 +698,7 @@ func TestSliceH_ActivateRefusalBranches(t *testing.T) {
 	seedTenant(t, app, "slicehact000001", "slicehactkey001", "suspended")
 	seedLicenseKey(t, app, "OZ-SLICEH-SUSP", "pro", "unused", "2099-12-31 23:59:59.000Z")
 	rec = servePost(t, se, "/api/v1/license/activate", "", nil,
-		`{"key":"OZ-SLICEH-SUSP","email":"slicehact000001@example.com","machine_id":"slicehmach0001"}`)
+		`{"key":"OZ-SLICEH-SUSP","email":"slicehact000001@example.com","machine_id":"slicehmach00001"}`)
 	if rec.Code != http.StatusForbidden {
 		t.Errorf("suspended tenant: got %d, want 403: %s", rec.Code, rec.Body.String())
 	}
@@ -706,7 +706,7 @@ func TestSliceH_ActivateRefusalBranches(t *testing.T) {
 	seedTenant(t, app, "slicehact000002", "slicehactkey002", "active")
 	seedLicenseKey(t, app, "OZ-SLICEH-EXPSTATUS", "pro", "expired", "2099-12-31 23:59:59.000Z")
 	rec = servePost(t, se, "/api/v1/license/activate", "Bearer slicehactkey002", nil,
-		`{"key":"OZ-SLICEH-EXPSTATUS","email":"slicehact000002@example.com","machine_id":"slicehmach0002"}`)
+		`{"key":"OZ-SLICEH-EXPSTATUS","email":"slicehact000002@example.com","machine_id":"slicehmach00002"}`)
 	if rec.Code != http.StatusUnauthorized {
 		t.Errorf("expired-status key: got %d, want 401: %s", rec.Code, rec.Body.String())
 	}
@@ -733,7 +733,7 @@ func TestSliceH_ActivateInvalidAllowedTypesStillMints(t *testing.T) {
 	seedLicenseKeyWithLimits(t, app, "OZ-SLICEH-BADTYPES", "pro", "unused",
 		"2099-12-31 23:59:59.000Z", 5, 3, "not-json{")
 	rec := servePost(t, se, "/api/v1/license/activate", "", nil,
-		`{"key":"OZ-SLICEH-BADTYPES","email":"badtypes@example.com","machine_id":"slicehmach0010"}`)
+		`{"key":"OZ-SLICEH-BADTYPES","email":"badtypes@example.com","machine_id":"slicehmach00010"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("invalid allowed_types: got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -752,7 +752,7 @@ func TestSliceH_ActivateSaveFailures(t *testing.T) {
 		return errors.New("forced tenant failure")
 	})
 	rec := servePost(t, se, "/api/v1/license/activate", "", nil,
-		`{"key":"OZ-SLICEH-TENFAIL","email":"tenfail@example.com","machine_id":"slicehmach0020"}`)
+		`{"key":"OZ-SLICEH-TENFAIL","email":"tenfail@example.com","machine_id":"slicehmach00020"}`)
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("tenant save failure: got %d, want 500", rec.Code)
 	}
@@ -767,7 +767,7 @@ func TestSliceH_ActivateSaveFailures(t *testing.T) {
 		return errors.New("forced subscription failure")
 	})
 	rec = servePost(t, se, "/api/v1/license/activate", "", nil,
-		`{"key":"OZ-SLICEH-SUBFAIL","email":"subfail@example.com","machine_id":"slicehmach0021"}`)
+		`{"key":"OZ-SLICEH-SUBFAIL","email":"subfail@example.com","machine_id":"slicehmach00021"}`)
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("subscription save failure: got %d, want 500: %s", rec.Code, rec.Body.String())
 	}
@@ -787,7 +787,7 @@ func TestSliceH_ActivateKeyMarkFailureFailsClosed(t *testing.T) {
 		return errors.New("forced key update failure")
 	})
 	rec := servePost(t, se, "/api/v1/license/activate", "", nil,
-		`{"key":"OZ-SLICEH-KEYFAIL","email":"keyfail@example.com","machine_id":"slicehmach0030"}`)
+		`{"key":"OZ-SLICEH-KEYFAIL","email":"keyfail@example.com","machine_id":"slicehmach00030"}`)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("key-mark failure must fail closed: got %d, want 500: %s", rec.Code, rec.Body.String())
 	}
@@ -815,14 +815,14 @@ func TestSliceH_ReactivationBranches(t *testing.T) {
 	seedActivatedLicenseKey(t, app, "OZ-SLICEH-REACT1", "pro", "activated",
 		"2099-12-31 23:59:59.000Z", "slicehreact0001")
 	rec := servePost(t, se, "/api/v1/license/activate", "", nil,
-		`{"key":"OZ-SLICEH-REACT1","email":"slicehreact0001@example.com","machine_id":"slicehmach0040"}`)
+		`{"key":"OZ-SLICEH-REACT1","email":"slicehreact0001@example.com","machine_id":"slicehmach00040"}`)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("reactivation without sub: got %d, want 500: %s", rec.Code, rec.Body.String())
 	}
 	// With a sub, a wrong recovery code -> 401 and no rotation.
 	seedSubscription(t, app, "slicehreact0001", "pro", "active")
 	rec = servePost(t, se, "/api/v1/license/activate", "", nil,
-		`{"key":"OZ-SLICEH-REACT1","email":"slicehreact0001@example.com","machine_id":"slicehmach0040","recovery_code":"000000"}`)
+		`{"key":"OZ-SLICEH-REACT1","email":"slicehreact0001@example.com","machine_id":"slicehmach00040","recovery_code":"000000"}`)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong recovery code: got %d, want 401: %s", rec.Code, rec.Body.String())
 	}
@@ -832,7 +832,7 @@ func TestSliceH_ReactivationBranches(t *testing.T) {
 	defer func() { sendAPIKeyRotationNotice = origNotice }()
 	webOtpStore.storeCode("slicehreact0001@example.com", hashOtpCode("123456"))
 	rec = servePost(t, se, "/api/v1/license/activate", "", nil,
-		`{"key":"OZ-SLICEH-REACT1","email":"slicehreact0001@example.com","machine_id":"slicehmach0040","recovery_code":"123456"}`)
+		`{"key":"OZ-SLICEH-REACT1","email":"slicehreact0001@example.com","machine_id":"slicehmach00040","recovery_code":"123456"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("rotation with failing notice: got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -850,7 +850,7 @@ func TestSliceH_ReactivationBranches(t *testing.T) {
 	})
 	webOtpStore.storeCode("slicehreact0001@example.com", hashOtpCode("654321"))
 	rec = servePost(t, se, "/api/v1/license/activate", "", nil,
-		`{"key":"OZ-SLICEH-REACT1","email":"slicehreact0001@example.com","machine_id":"slicehmach0040","recovery_code":"654321"}`)
+		`{"key":"OZ-SLICEH-REACT1","email":"slicehreact0001@example.com","machine_id":"slicehmach00040","recovery_code":"654321"}`)
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("rotation save failure: got %d, want 500: %s", rec.Code, rec.Body.String())
 	}
@@ -874,7 +874,7 @@ func TestSliceH_WebhookKeyExistingTenantSaveFailure(t *testing.T) {
 		return errors.New("forced tenant update failure")
 	})
 	rec := servePost(t, se, "/api/v1/license/activate", "", nil,
-		`{"key":"OZ-SLICEH-HOOK1","email":"slicehhook00001@example.com","machine_id":"slicehmach0050"}`)
+		`{"key":"OZ-SLICEH-HOOK1","email":"slicehhook00001@example.com","machine_id":"slicehmach00050"}`)
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("webhook-key mint save failure: got %d, want 500: %s", rec.Code, rec.Body.String())
 	}
@@ -899,7 +899,7 @@ func TestSliceH_PaddleReuseKeyMarkFailureFailsClosed(t *testing.T) {
 		return errors.New("forced key update failure")
 	})
 	rec := servePost(t, se, "/api/v1/license/activate", "", nil,
-		`{"key":"OZ-SLICEH-PADDLE1","email":"slicehpaddle001@example.com","machine_id":"slicehmach0060"}`)
+		`{"key":"OZ-SLICEH-PADDLE1","email":"slicehpaddle001@example.com","machine_id":"slicehmach00060"}`)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("paddle reuse key-mark failure must fail closed: got %d, want 500: %s", rec.Code, rec.Body.String())
 	}
