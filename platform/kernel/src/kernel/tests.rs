@@ -188,6 +188,58 @@ fn load_all_calls_on_load() {
 }
 
 #[test]
+fn failed_module_load_removes_its_event_bus_handlers() {
+    use foundation::contracts::{DomainEvent, EventHandler};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicI32;
+
+    #[derive(Debug, Clone)]
+    struct LoadEvent;
+    impl DomainEvent for LoadEvent {
+        fn event_name(&self) -> &'static str {
+            "test.load-failure"
+        }
+    }
+    struct LoadHandler(Arc<AtomicI32>);
+    impl EventHandler<LoadEvent> for LoadHandler {
+        fn handle(&self, _event: &LoadEvent) -> ModuleResult {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[derive(Debug)]
+    struct LoadFailure;
+    impl Module for LoadFailure {
+        fn id(&self) -> &'static str {
+            "load-failure-owner"
+        }
+        fn on_load(&mut self) -> ModuleResult {
+            Err(anyhow::anyhow!("load failed after subscription"))
+        }
+    }
+
+    let mut kernel = Kernel::new();
+    let calls = Arc::new(AtomicI32::new(0));
+    kernel.event_bus().subscribe_for_module(
+        "load-failure-owner",
+        "test.load-failure",
+        Box::new(LoadHandler(Arc::clone(&calls))),
+    );
+    kernel.register(Box::new(LoadFailure)).unwrap();
+
+    assert!(kernel.load_all().is_err());
+    assert_eq!(
+        kernel
+            .event_bus()
+            .handler_count_for_module("load-failure-owner"),
+        0
+    );
+    kernel.event_bus().publish(&LoadEvent).unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn load_all_fails_with_no_modules() {
     let mut kernel = Kernel::new();
     let result = kernel.load_all();

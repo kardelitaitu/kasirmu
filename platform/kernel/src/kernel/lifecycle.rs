@@ -375,11 +375,14 @@ impl Kernel {
                 ))
             })?;
             debug!(module = id, "loading module");
-            module.on_load().map_err(|e| KernelError::LifecycleError {
-                module: id,
-                operation: "load",
-                source: e,
-            })?;
+            if let Err(source) = module.on_load() {
+                self.event_bus.unsubscribe_module(id);
+                return Err(KernelError::LifecycleError {
+                    module: id,
+                    operation: "load",
+                    source,
+                });
+            }
             // Phase 2: hand the module its (capability-scoped) context. The
             // borrow is released before the status update because the status
             // map and modules map are disjoint fields, but Rust's borrow
