@@ -958,6 +958,26 @@ impl QrisPaymentProcessor {
                             msg
                         }));
                     }
+                    // A refunded / partially refunded transaction will
+                    // never settle by polling longer: the money already
+                    // went back, in full or in part, so capture can
+                    // neither confirm the gross (booking it overstates
+                    // what the merchant kept) nor wait it out. Treating
+                    // both as still-pending burned the full poll budget
+                    // and surfaced a Transient Timeout, inviting a keyed
+                    // retry/fallback to issue a second charge for a
+                    // payment the gateway already reversed. Terminal
+                    // InvalidResponse on the first poll: no booking, no
+                    // retry, reconciliation owns the reversal. (The
+                    // refund door is the twin that still accepts
+                    // `partial_refund` -- a further partial refund
+                    // against the remainder is legitimate there.)
+                    "refund" | "partial_refund" => {
+                        return Err(PaymentError::InvalidResponse(format!(
+                            "QRIS transaction {order_id} is {}; capture refused",
+                            tx.transaction_status
+                        )));
+                    }
                     "expire" => {
                         // PAY-8: expiry is not a card problem — the customer
                         // never completed payment before the QR validity

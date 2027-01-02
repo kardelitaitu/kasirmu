@@ -1275,6 +1275,52 @@ async fn capture_poll_terminal_states_surface_immediately() {
 }
 
 #[tokio::test]
+async fn capture_poll_refunded_states_are_terminal_not_transient_timeout() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    // A refunded / partially refunded transaction will never settle by
+    // polling longer: the money already went back (in part or in full),
+    // so capture can neither confirm the gross nor wait it out. The
+    // poll used to treat both states as still-pending, burn the full
+    // 30-attempt budget, and surface a Transient Timeout -- inviting a
+    // keyed retry/fallback to issue a second charge for a payment the
+    // gateway already reversed, and telling the caller (per capture's
+    // doc) to re-enter capture until settlement that cannot come.
+    // Terminal InvalidResponse on the first poll instead: no booking,
+    // no retry, reconciliation owns the reversal.
+    for (label, status) in [("refund", "refund"), ("partial_refund", "partial_refund")] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/order-refunded/status"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(format!(
+                r#"{{"status_code":"200","status_message":"ok","transaction_id":"tx-rf","order_id":"order-refunded","transaction_status":"{status}","gross_amount":"50000.00","currency":"IDR","payment_type":"qris"}}"#
+            )))
+            .mount(&server)
+            .await;
+        let processor = QrisPaymentProcessor::new_with_endpoint("server-key", &server.uri(), true);
+        let err = processor
+            .capture("order-refunded")
+            .await
+            .expect_err(&format!("{label}: refunded poll state must error"));
+        assert!(
+            matches!(err, PaymentError::InvalidResponse(_)),
+            "{label}: expected terminal InvalidResponse, got {err:?}"
+        );
+        assert_eq!(
+            err.classify(),
+            crate::error::ErrorClass::Terminal,
+            "{label}: a reversed payment must not classify Transient"
+        );
+        let requests = server.received_requests().await.unwrap_or_default();
+        assert_eq!(
+            requests.len(),
+            1,
+            "{label}: terminal state must surface on the first poll, not after the budget"
+        );
+    }
+}
+
+#[tokio::test]
 async fn malformed_refund_and_cancel_bodies_are_invalid_response() {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
