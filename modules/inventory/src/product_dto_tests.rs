@@ -1028,7 +1028,8 @@ fn map_dto_refuses_an_overlong_product_sku() {
 /// Noncanonical tax-assignment twin of the duplicate refusal above:
 /// every assignment write door resolves each id against active
 /// `tax_rates` by exact match (`ensure_active_tax_rate_ids`), so a
-/// blank, padded, or control-bearing `tax_rate_id` can only arrive
+/// blank, padded, control-bearing, or invisible-only
+/// `tax_rate_id` can only arrive
 /// through a restored/imported `product_taxes` table. It names no
 /// rate the sale-tax resolver can find — `get_tax_rate` exact-matches
 /// and the resolver silently skips a miss, falling through to the
@@ -1054,7 +1055,7 @@ fn map_dto_refuses_a_noncanonical_tax_rate_assignment() {
     .unwrap();
     let store = Store::new(&conn);
 
-    for stored_id in [" r-vat ", "", "r-vat\u{7}"] {
+    for stored_id in [" r-vat ", "", "r-vat\u{7}", "\u{200b}", "\u{feff}\u{00ad}"] {
         conn.execute_batch("DELETE FROM product_taxes;").unwrap();
         conn.execute(
             "INSERT INTO product_taxes (product_sku, tax_rate_id) VALUES ('LATTE', ?1)",
@@ -1231,8 +1232,9 @@ fn map_dto_refuses_a_noncanonical_product_id() {
 }
 
 /// Twin of the repository-door reference guard: a product whose
-/// `category_id` or `default_supplier_id` is blank, padded, or
-/// control-bearing names no stored category/supplier under the
+/// `category_id` or `default_supplier_id` is blank, padded,
+/// control-bearing, or invisible-only names no stored
+/// category/supplier under the
 /// exact-match lookups downstream — the category-tax resolver
 /// silently falls through to the default rate, KDS category
 /// routing misses, and supplier lookup resolves to nothing — yet
@@ -1247,7 +1249,14 @@ fn product_dto_refuses_noncanonical_reference_ids() {
     seed(&conn);
     let store = Store::new(&conn);
 
-    for bad in ["", "   ", " ref-9 ", "ref\u{7}9"] {
+    for bad in [
+        "",
+        "   ",
+        " ref-9 ",
+        "ref\u{7}9",
+        "\u{200b}",
+        "\u{feff}\u{00ad}",
+    ] {
         let mut pwd = store.get_product("LATTE").unwrap().unwrap();
         pwd.product.category_id = Some(bad.to_string());
         let err = map_pwd_to_dto(&store, Some(pwd.clone()))
@@ -1287,11 +1296,11 @@ fn product_dto_refuses_noncanonical_reference_ids() {
     // absent references stay absent.
     let mut pwd = store.get_product("LATTE").unwrap().unwrap();
     pwd.product.category_id = Some("cat 9".to_string());
-    pwd.product.default_supplier_id = Some("sup-9".to_string());
+    pwd.product.default_supplier_id = Some("sup\u{2060}9".to_string());
     let dto = map_pwd_to_dto(&store, Some(pwd))
         .unwrap()
         .expect("canonical reference ids must still map");
-    assert_eq!(dto.default_supplier_id.as_deref(), Some("sup-9"));
+    assert_eq!(dto.default_supplier_id.as_deref(), Some("sup\u{2060}9"));
 
     let mut pwd = store.get_product("LATTE").unwrap().unwrap();
     pwd.product.category_id = None;

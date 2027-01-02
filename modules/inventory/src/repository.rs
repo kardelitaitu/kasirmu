@@ -59,7 +59,8 @@ impl<'a> InventoryRepository<'a> {
     /// cost, blank/overlong/control-bearing/invisible-only name, overlong or
     /// invisible-only SKU, control-bearing or invisible-only barcode, non-positive or ceiling version, non-boolean flags, an
     /// `image_hash` outside the 16-lowercase-hex Hash16 grammar,
-    /// or a blank/padded/control-bearing `category_id` /
+    /// or a blank/padded/control-bearing/invisible-only
+    /// `category_id` /
     /// `default_supplier_id` reference)
     /// likewise refuses rather than reading back as a sellable
     /// product. The id comparison pins `COLLATE BINARY`
@@ -348,14 +349,25 @@ impl<'a> InventoryRepository<'a> {
         // nothing. Refuse by field name without echoing the
         // stored value; absent (NULL) and canonical references
         // (including a legacy interior-space spelling) stay
-        // legitimate.
+        // legitimate. The invisible-only supplement
+        // (`is_blank_identity`, twin of the DTO door) covers
+        // format characters (zero-width space, BOM, soft hyphen,
+        // word joiner), neither whitespace nor controls: a
+        // reference built only from them renders blank and names
+        // no category/supplier, so the category tax silently
+        // falls through to the default rate. A visible character
+        // alongside format characters stays a real, byte-exact
+        // reference.
         let category_id: Option<String> = row.get(5)?;
         if foundation::validate_optional_identity_exact("category_id", category_id.as_deref())
             .is_err()
+            || category_id
+                .as_deref()
+                .is_some_and(foundation::identity::is_blank_identity)
         {
             return Err(InventoryError::validation(
                 "category_id",
-                "stored category id must not be blank, padded, or contain control characters; refusing to forward a reference no exact-match lookup can resolve",
+                "stored category id must not be blank, padded, control-bearing, or only invisible characters; refusing to forward a reference no exact-match lookup can resolve",
             ));
         }
         let default_supplier_id: Option<String> = row.get(19)?;
@@ -364,10 +376,13 @@ impl<'a> InventoryRepository<'a> {
             default_supplier_id.as_deref(),
         )
         .is_err()
+            || default_supplier_id
+                .as_deref()
+                .is_some_and(foundation::identity::is_blank_identity)
         {
             return Err(InventoryError::validation(
                 "default_supplier_id",
-                "stored default supplier id must not be blank, padded, or contain control characters; refusing to forward a reference no exact-match lookup can resolve",
+                "stored default supplier id must not be blank, padded, control-bearing, or only invisible characters; refusing to forward a reference no exact-match lookup can resolve",
             ));
         }
 
