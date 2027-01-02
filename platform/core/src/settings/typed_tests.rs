@@ -1060,6 +1060,31 @@ fn typed_currency_choice_readers_refuse_malformed_persisted_values() {
 }
 
 #[test]
+fn typed_closed_choice_readers_refuse_malformed_persisted_values() {
+    let cases: [(&str, fn(&Connection) -> Result<String, PlatformError>); 7] = [
+        (
+            keys::RECEIPT_DECIMAL_SEP,
+            Settings::get_receipt_decimal_separator,
+        ),
+        (keys::RECEIPT_PAPER_WIDTH, Settings::get_receipt_paper_width),
+        (keys::TAX_ROUNDING_MODE, Settings::get_tax_rounding_mode),
+        (keys::PRINTER_CONNECTION, Settings::get_printer_connection),
+        (keys::PRINTER_PAPER_SIZE, Settings::get_printer_paper_size),
+        (keys::SCANNER_INPUT_MODE, Settings::get_scanner_input_mode),
+        (keys::CURRENCY_FORMAT, Settings::get_currency_format),
+    ];
+    for (key, get) in cases {
+        let conn = fresh();
+        seed(&conn, key, "bogus");
+        let result = get(&conn);
+        assert!(
+            matches!(result, Err(PlatformError::Validation { field, .. }) if field == key),
+            "{key}: got {result:?}"
+        );
+    }
+}
+
+#[test]
 fn blank_secret_getters_read_absent_padded_preserved() {
     // Twin of the blank-credential doors (bridge sync, SMTP, local API
     // secret): a whitespace-only stored secret is no credential. The

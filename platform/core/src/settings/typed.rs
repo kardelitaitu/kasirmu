@@ -222,7 +222,12 @@ impl Settings {
 
     /// Decimal separator style: `"dot"`, `"comma"`, or `"none"`.
     pub fn get_receipt_decimal_separator(conn: &Connection) -> Result<String, PlatformError> {
-        Ok(Self::get(conn, keys::RECEIPT_DECIMAL_SEP)?.unwrap_or_else(|| "dot".into()))
+        Self::get_choice(
+            conn,
+            keys::RECEIPT_DECIMAL_SEP,
+            "dot",
+            &["dot", "comma", "none"],
+        )
     }
 
     /// Set the decimal separator style.
@@ -263,7 +268,12 @@ impl Settings {
 
     /// Paper width: `"standard"` (80 mm) or `"narrow"` (58 mm).
     pub fn get_receipt_paper_width(conn: &Connection) -> Result<String, PlatformError> {
-        Ok(Self::get(conn, keys::RECEIPT_PAPER_WIDTH)?.unwrap_or_else(|| "standard".into()))
+        Self::get_choice(
+            conn,
+            keys::RECEIPT_PAPER_WIDTH,
+            "standard",
+            &["standard", "narrow"],
+        )
     }
 
     /// Set the paper width.
@@ -419,7 +429,12 @@ impl Settings {
 
     /// Tax rounding mode: `"half_up"` or `"truncate"`. Default `"half_up"`.
     pub fn get_tax_rounding_mode(conn: &Connection) -> Result<String, PlatformError> {
-        Ok(Self::get(conn, keys::TAX_ROUNDING_MODE)?.unwrap_or_else(|| "half_up".into()))
+        Self::get_choice(
+            conn,
+            keys::TAX_ROUNDING_MODE,
+            "half_up",
+            &["half_up", "truncate"],
+        )
     }
 
     /// Set the tax rounding mode (`"half_up"` or `"truncate"`).
@@ -431,7 +446,12 @@ impl Settings {
 
     /// Printer connection type.
     pub fn get_printer_connection(conn: &Connection) -> Result<String, PlatformError> {
-        Ok(Self::get(conn, keys::PRINTER_CONNECTION)?.unwrap_or_else(|| "auto".into()))
+        Self::get_choice(
+            conn,
+            keys::PRINTER_CONNECTION,
+            "auto",
+            &["auto", "network", "usb", "serial", "bluetooth", "disabled"],
+        )
     }
 
     /// Set printer connection type.
@@ -456,7 +476,12 @@ impl Settings {
 
     /// Printer paper size.
     pub fn get_printer_paper_size(conn: &Connection) -> Result<String, PlatformError> {
-        Ok(Self::get(conn, keys::PRINTER_PAPER_SIZE)?.unwrap_or_else(|| "80".into()))
+        Self::get_choice(
+            conn,
+            keys::PRINTER_PAPER_SIZE,
+            "80",
+            &["58", "80", "a4", "letter"],
+        )
     }
 
     /// Set printer paper size.
@@ -483,7 +508,12 @@ impl Settings {
 
     /// Scanner input mode.
     pub fn get_scanner_input_mode(conn: &Connection) -> Result<String, PlatformError> {
-        Ok(Self::get(conn, keys::SCANNER_INPUT_MODE)?.unwrap_or_else(|| "auto".into()))
+        Self::get_choice(
+            conn,
+            keys::SCANNER_INPUT_MODE,
+            "auto",
+            &["keyboard", "serial", "auto", "none"],
+        )
     }
 
     /// Set scanner input mode.
