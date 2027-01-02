@@ -27,7 +27,6 @@ import {
 import { getSettingScoped } from '@/api/settings';
 import {
   listTablesScoped,
-  listSectionsScoped,
   updateTableStatusScoped,
   releaseTableScoped,
   createTableScoped,
@@ -122,7 +121,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const numLocale = Array.from((l10n.bundles ?? []) as Iterable<{ locales?: string[] }>)[0]?.locales?.[0] ?? 'en-US';
   const [tables, setTables] = useState<Table[]>([]);
   const [tablePool, setTablePool] = useState<Table[]>([]);
-  const { sections, setSections, sectionsRef, sectionListWriteSeqRef, persistSectionList } = useSectionListState();
+  const { sections, setSections, sectionsRef, sectionListWriteSeqRef, persistSectionList } = useSectionListState(sessionToken);
   const [openBills, setOpenBills] = useState<HeldCartRow[]>([]);
   /** The open-bill/tab read failed, so `openBills` is NOT authoritative.
    *
@@ -332,58 +331,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     [l10n],
   );
 
-  // Sequence guard for the sections load, same shape as loadSeqRef (TBL-02):
-  // loadSections re-runs on every session-token change, so a store/cashier
-  // switch starts a second load while the first is in flight, and a slower
-  // earlier answer landing last would resurrect the previous session
-  // sections -- whose chips filter the new session tables, and which
-  // handleAddSection would then persist into the new session
-  // restaurant.table_sections setting. The catch arm is guarded too: a
-  // superseded failure must not collapse a good list to [Main].
-  const sectionsSeqRef = useRef(0);
-
-  // TBL-09: sections are stable metadata loaded independently of the table
-  // page, so selecting a section never makes the other filters disappear and
-  // empty sections stay representable. Non-fatal — the floor plan still works
-  // if section loading fails.
-  const loadSections = useCallback(async () => {
-    if (!sessionToken) return;
-    const seq = ++sectionsSeqRef.current;
-    try {
-      const [data, customRaw] = await Promise.all([
-        listSectionsScoped(sessionToken).catch(() => []),
-        getSettingScoped(sessionToken, 'restaurant.table_sections').catch(() => null),
-      ]);
-      const dbSections = asArray<string>(data);
-      let customSections: string[] = [];
-      if (customRaw) {
-        try {
-          const parsed = JSON.parse(customRaw);
-          if (Array.isArray(parsed)) {
-            // Trim, do not just judge blankness: every writer stores the
-            // trimmed name, so a padded entry kept verbatim is a duplicate
-            // chip matching no table row, and the add-section duplicate
-            // guard (comparing trimmed input) would let it be added again.
-            customSections = parsed
-              .filter((s): s is string => typeof s === 'string')
-              .map((s) => s.trim())
-              .filter((s) => s.length > 0);
-          }
-        } catch {
-          // ignore invalid json in custom sections
-        }
-      }
-      if (seq !== sectionsSeqRef.current) return;
-      const combined = Array.from(new Set(['Main', ...customSections, ...dbSections]));
-      setSections(combined);
-    } catch {
-      if (seq === sectionsSeqRef.current) setSections(['Main']);
-    }
-  }, [sessionToken, setSections]);
-
-  useEffect(() => {
-    void loadSections();
-  }, [loadSections]);
+  // Section loading is owned by useSectionListState.
 
   useEffect(() => {
     if (!sessionToken) return;
