@@ -109,6 +109,38 @@ fn mutex_result_classification_distinguishes_existing_and_new() {
 }
 
 #[test]
+fn acquisition_retry_delay_never_exceeds_remaining_timeout() {
+    assert_eq!(
+        acquisition_retry_delay(
+            std::time::Duration::from_millis(10),
+            std::time::Duration::ZERO
+        ),
+        std::time::Duration::from_millis(10)
+    );
+    assert_eq!(
+        acquisition_retry_delay(
+            std::time::Duration::from_millis(10),
+            std::time::Duration::from_millis(9)
+        ),
+        std::time::Duration::from_millis(1)
+    );
+    assert_eq!(
+        acquisition_retry_delay(
+            std::time::Duration::from_millis(10),
+            std::time::Duration::from_millis(10)
+        ),
+        std::time::Duration::ZERO
+    );
+    assert_eq!(
+        acquisition_retry_delay(
+            std::time::Duration::from_millis(500),
+            std::time::Duration::from_millis(100)
+        ),
+        std::time::Duration::from_millis(50)
+    );
+}
+
+#[test]
 fn handoff_timeout_millis_is_bounded_and_nonzero() {
     assert_eq!(handoff_timeout_millis(std::time::Duration::ZERO), 1);
     assert_eq!(

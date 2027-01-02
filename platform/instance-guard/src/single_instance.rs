@@ -222,6 +222,15 @@ fn handoff_timeout_millis(timeout: std::time::Duration) -> u32 {
     timeout.as_millis().clamp(1, u32::MAX as u128) as u32
 }
 
+/// Bound the contention retry sleep by the remaining acquisition deadline.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn acquisition_retry_delay(
+    timeout: std::time::Duration,
+    elapsed: std::time::Duration,
+) -> std::time::Duration {
+    std::time::Duration::from_millis(50).min(timeout.saturating_sub(elapsed))
+}
+
 /// The Windows acquisition loop: claim the mutex, or find the holder and hand off to it.
 #[cfg(windows)]
 fn acquire_windows(mutex_name: &str, timeout: std::time::Duration) -> Acquisition {
@@ -325,7 +334,7 @@ fn acquire_windows(mutex_name: &str, timeout: std::time::Duration) -> Acquisitio
             return Acquisition::AlreadyRunning;
         }
 
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::thread::sleep(acquisition_retry_delay(timeout, start.elapsed()));
     }
 }
 
