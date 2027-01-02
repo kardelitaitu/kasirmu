@@ -9,6 +9,7 @@ import { TableScreenHeader } from './TableScreenHeader';
 import { SectionManager } from './SectionManager';
 import { TableEditorModal } from './TableEditorModal';
 import { MoveTableModal } from './MoveTableModal';
+import { MergeTableModal } from './MergeTableModal';
 import { useSectionListState } from './useSectionListState';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -2622,112 +2623,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       {moveTableModal && <MoveTableModal source={moveTableModal} tables={activeTableList} selectedId={selectedDestTableId} moving={movingTable} l10n={l10n} onSelect={setSelectedDestTableId} onConfirm={() => void handleConfirmMoveTable()} onClose={() => setMoveTableModal(null)} />}
 
 
-      {mergeTableModal && (
-        <div
-          className="tables-modal-backdrop"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="tables-merge-modal-title"
-        >
-          <div className="tables-modal-dialog">
-            <div className="tables-modal-header">
-              <h2 id="tables-merge-modal-title">
-                <Localized id="tables-merge-table-title" vars={{ from: mergeTableModal.name }}>
-                  <span>Merge Table {mergeTableModal.name}</span>
-                </Localized>
-              </h2>
-              <button
-                type="button"
-                className="tables-modal-close-btn"
-                onClick={() => setMergeTableModal(null)}
-                aria-label={requiredLocalized(l10n, 'close')}
-              >
-                ✕
-              </button>
-            </div>
-            <div className="tables-modal-form">
-              {(() => {
-                const candidateTables = activeTableList.filter(
-                  (t) => t.id !== mergeTableModal.id && Boolean(getTableBill(t.name)),
-                );
-                if (candidateTables.length === 0) {
-                  return (
-                    <>
-                      <p className="tables-empty-desc">
-                        <Localized id="tables-merge-table-no-occupied">
-                          <span>No other occupied tables with active tabs to merge with.</span>
-                        </Localized>
-                      </p>
-                      <div className="tables-modal-footer">
-                        <Button
-                          variant="ghost"
-                          type="button"
-                          onClick={() => setMergeTableModal(null)}
-                        >
-                          <Localized id="close">
-                            <span>Close</span>
-                          </Localized>
-                        </Button>
-                      </div>
-                    </>
-                  );
-                }
-                return (
-                  <>
-                    <div className="tables-modal-field">
-                      <label htmlFor="tables-merge-dest-select">
-                        <Localized id="tables-merge-table-select-prompt">
-                          <span>Select an occupied destination table to merge with:</span>
-                        </Localized>
-                        <select
-                          id="tables-merge-dest-select"
-                          value={selectedMergeDestTableId}
-                          onChange={(e) => setSelectedMergeDestTableId(e.target.value)}
-                        >
-                          {candidateTables.map((t) => {
-                            const b = getTableBill(t.name);
-                            return (
-                              <option key={t.id} value={t.id}>
-                                {t.name} ({t.capacity} seats{b ? ` · ${formatMoney({ minor_units: b.total_minor, currency: b.currency })}` : ''})
-                              </option>
-                            );
-                          })}
-                        </select>
-                      </label>
-                    </div>
-                    <div className="tables-modal-footer">
-                      <Button
-                        variant="primary"
-                        type="button"
-                        state={mergingTable ? 'processing' : 'ready'}
-                        disabled={!selectedMergeDestTableId || mergingTable}
-                        onClick={() => void handleConfirmMergeTable()}
-                        data-testid="tables-merge-confirm-btn"
-                      >
-                        <Localized
-                          id="tables-merge-table-confirm"
-                          vars={{ to: activeTableList.find((t) => t.id === selectedMergeDestTableId)?.name ?? '' }}
-                        >
-                          <span>Merge</span>
-                        </Localized>
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        type="button"
-                        onClick={() => setMergeTableModal(null)}
-                      >
-                        <Localized id="cancel">
-                          <span>Cancel</span>
-                        </Localized>
-                      </Button>
-                    </div>
-                  </>
-                );
-              })()}
-            </div>
-          </div>
-        </div>
-      )}
+      {mergeTableModal && <MergeTableModal source={mergeTableModal} tables={activeTableList} getBill={getTableBill} selectedId={selectedMergeDestTableId} merging={mergingTable} l10n={l10n} onSelect={setSelectedMergeDestTableId} onConfirm={() => void handleConfirmMergeTable()} onClose={() => setMergeTableModal(null)} />}
 
       {reserveModal && (
         <div
