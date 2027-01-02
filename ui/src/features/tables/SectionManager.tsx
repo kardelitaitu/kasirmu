@@ -5,6 +5,7 @@ import { Button } from "@/components/Button";
 import type { Table } from "@/api/tables";
 import { SectionManagerItem } from "./SectionManagerItem";
 import { canRenameSectionInput } from "./sectionListOperations";
+import { tableSectionCounts } from "./tableAggregation";
 
 interface SectionManagerProps {
   sections: string[];
@@ -39,11 +40,7 @@ export function SectionManager({
   onRename,
   onDelete,
 }: SectionManagerProps) {
-  const tableCounts = new Map<string, number>();
-  for (const table of tables) {
-    const section = table.section || "Main";
-    tableCounts.set(section, (tableCounts.get(section) ?? 0) + 1);
-  }
+  const tableCounts = tableSectionCounts(tables);
 
   return (
     <div

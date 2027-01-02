@@ -26,3 +26,12 @@ export function aggregateTables(tables: Table[]): TableAggregates {
   }
   return { allTotal: tables.length, allOccupied, sectionCounts };
 }
+
+export function tableSectionCounts(tables: Table[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const table of tables) {
+    const section = table.section || 'Main';
+    counts.set(section, (counts.get(section) ?? 0) + 1);
+  }
+  return counts;
+}
