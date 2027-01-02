@@ -23,6 +23,7 @@ next: none | perf: snapshot avoids lock-held dispatch
 
 use std::any::Any;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use foundation::contracts::{DomainEvent, EventHandler, ModuleResult};
@@ -60,6 +61,8 @@ struct SubscriberEntry {
     module_id: &'static str,
     /// The type-erased handler function.
     handler: HandlerFn,
+    /// Shared lifecycle flag so in-flight snapshots honor unsubscription.
+    active: Arc<AtomicBool>,
 }
 
 /// In-process event bus with synchronous dispatch and module-scoped
@@ -133,6 +136,7 @@ impl EventBus {
         subs.entry(topic).or_default().push(SubscriberEntry {
             module_id: "",
             handler: wrap_handler::<E>(handler),
+            active: Arc::new(AtomicBool::new(true)),
         });
         debug!(topic, "anonymous event handler registered");
     }
@@ -174,6 +178,7 @@ impl EventBus {
         subs.entry(topic).or_default().push(SubscriberEntry {
             module_id,
             handler: wrapped,
+            active: Arc::new(AtomicBool::new(true)),
         });
         debug!(module = module_id, topic, "module event handler registered");
     }
@@ -190,6 +195,14 @@ impl EventBus {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut total_removed = 0;
+
+        for entries in subs.values() {
+            for entry in entries {
+                if entry.module_id == module_id {
+                    entry.active.store(false, Ordering::Release);
+                }
+            }
+        }
 
         // Retain only entries that do NOT belong to the given module,
         // dropping topic keys that become empty.
@@ -252,6 +265,15 @@ impl EventBus {
 
         let count = entries.len();
         for (i, entry) in entries.iter().enumerate() {
+            if !entry.active.load(Ordering::Acquire) {
+                debug!(
+                    topic,
+                    handler_index = i,
+                    module = entry.module_id,
+                    "skipping unsubscribed handler"
+                );
+                continue;
+            }
             let result =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (entry.handler)(any_ref)));
             match result {
