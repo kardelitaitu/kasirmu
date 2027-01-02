@@ -12,6 +12,7 @@ refused with refund-flow guidance instead of being voided directly, verified
 */
 
 use crate::error::SalesError;
+use crate::pos_helpers::PaymentKind;
 use foundation::{Cart, Money, SaleStatus};
 use rusqlite::Connection;
 
@@ -65,6 +66,27 @@ impl SalesService {
             currency: sale.currency,
         };
 
+        // Stamp the canonical spelling every other checkout door
+        // writes (trimmed, lowercased): the shift drawer buckets
+        // and cash-refund subtraction match `sales.payment_method`
+        // verbatim (`tender = 'cash'`), so persisting the caller's
+        // " Cash " filed a completed cash sale under other tender
+        // and its cash never entered the drawer expectation. A
+        // blank or control-bearing method names no tender, and
+        // the reserved `split` marker claims payment legs this
+        // single-tender door never records, hiding the whole
+        // total from the cash/card buckets the same way.
+        let payment_method = PaymentKind::stamped_method::<()>(&payment_method, None);
+        if payment_method.is_empty()
+            || payment_method.chars().any(char::is_control)
+            || payment_method == PaymentKind::SPLIT_MARKER
+        {
+            return Err(SalesError::validation(
+                "payment_method",
+                "payment method must name a single tender, not be blank, \
+                 control-bearing, or the reserved split marker",
+            ));
+        }
         sale.payment_method = Some(payment_method);
         sale.transition_to(SaleStatus::Active)?;
         sale.transition_to(SaleStatus::Completed)?;

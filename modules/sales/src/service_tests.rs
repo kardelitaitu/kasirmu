@@ -407,3 +407,56 @@ fn process_checkout_subtotal_is_the_sum_of_line_totals() {
         );
     }
 }
+
+/// Canonical-stamp invariant: `sales.payment_method` is matched
+/// verbatim by the shift drawer buckets (`tender = 'cash'` /
+/// `'card'`, cash-refund subtraction) and the EOD grouping, while
+/// every bridge/tablet checkout door stamps it trimmed and
+/// lowercased (`PaymentKind::stamped_method`). This door persisted
+/// the caller's spelling verbatim, so a completed " Cash " sale
+/// fell into the shift's other-tender bucket and its cash never
+/// entered the drawer expectation. A blank or control-bearing
+/// method names no tender at all, and the reserved `split` marker
+/// claims split legs this single-tender door never records, hiding
+/// the whole total from the cash/card buckets the same way.
+#[test]
+fn process_checkout_stamps_canonical_payment_method_and_refuses_unusable() {
+    for (wire, canonical) in [
+        (" Cash ", "cash"),
+        ("PAY_LATER", "pay_later"),
+        ("bank transfer", "bank transfer"),
+    ] {
+        let mut conn = fresh_conn();
+        let sale =
+            SalesService::process_checkout(&mut conn, &cart_with_line(), None, wire.to_string())
+                .unwrap_or_else(|e| panic!("method {wire:?} must settle: {e:?}"));
+        assert_eq!(sale.payment_method.as_deref(), Some(canonical), "{wire:?}");
+        let fetched = SalesService::get_sale(&conn, &sale.id).unwrap().unwrap();
+        assert_eq!(
+            fetched.payment_method.as_deref(),
+            Some(canonical),
+            "{wire:?}: persisted stamp"
+        );
+    }
+
+    for wire in ["", "   ", "cash\u{7}", "split", " Split "] {
+        let mut conn = fresh_conn();
+        let err =
+            SalesService::process_checkout(&mut conn, &cart_with_line(), None, wire.to_string())
+                .expect_err("an unusable single-tender method must be refused");
+        assert!(
+            matches!(
+                &err,
+                SalesError::Validation {
+                    field: "payment_method",
+                    ..
+                }
+            ),
+            "{wire:?}: expected a Validation error on `payment_method`, got {err:?}"
+        );
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "{wire:?}: sale written despite refusal");
+    }
+}

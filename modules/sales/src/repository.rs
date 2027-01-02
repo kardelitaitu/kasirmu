@@ -279,7 +279,17 @@ impl<'a> SalesRepository<'a> {
     /// the bridge stamps it verbatim, so a padded spelling evades
     /// exact-match duplicate and warranty lookups, and two lines
     /// carrying one serial record that unit sold twice while the
-    /// second line's goods leave with no tracked identity.
+    /// second line's goods leave with no tracked identity. A
+    /// present `payment_method` is the same stamp class: every
+    /// checkout producer writes it trimmed and lowercased
+    /// (`PaymentKind::stamped_method`), and the shift drawer
+    /// buckets and cash-refund subtraction match it verbatim
+    /// (`tender = 'cash'`), so a padded, cased, blank or
+    /// control-bearing spelling stored here files a completed
+    /// sale under other tender and its cash never enters the
+    /// drawer expectation. `None` stays the legacy no-method
+    /// shape; canonical custom rails and the `split` marker
+    /// (whose legs live in `payments`) stay legitimate.
     fn validate_sale_coherence(sale: &Sale) -> Result<(), SalesError> {
         kasirmu_core::validate_sale_charges(sale).map_err(|e| match e {
             kasirmu_core::CoreError::Validation { field, message } => {
@@ -287,6 +297,19 @@ impl<'a> SalesRepository<'a> {
             }
             other => SalesError::validation("sale", other.to_string()),
         })?;
+        if let Some(method) = &sale.payment_method
+            && (method.is_empty()
+                || method.chars().any(char::is_control)
+                || *method != method.trim().to_ascii_lowercase())
+        {
+            return Err(SalesError::validation(
+                "payment_method",
+                format!(
+                    "sale payment_method {method:?} is not the trimmed, \
+                     lowercased, non-empty stamp every checkout producer writes"
+                ),
+            ));
+        }
         if sale.line_count != i64::try_from(sale.lines.len()).unwrap_or(-1) {
             return Err(SalesError::validation(
                 "line_count",
