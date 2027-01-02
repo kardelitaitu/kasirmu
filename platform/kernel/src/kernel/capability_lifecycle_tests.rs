@@ -157,6 +157,15 @@ fn declare_from_manifest_rejects_a_malformed_capability() {
 }
 
 #[test]
+fn declare_from_manifest_rejects_a_capability_with_multiple_colons() {
+    let mut kernel = Kernel::new();
+    let err = kernel
+        .declare_from_manifest("crm", &["read:sales:extra".to_string()])
+        .expect_err("a capability must have exactly one namespace/action separator");
+    assert!(matches!(err, KernelError::InvalidCapability { .. }));
+}
+
+#[test]
 fn context_for_is_scoped_to_the_named_module() {
     let mut kernel = Kernel::new();
     kernel.declare_capabilities(
