@@ -454,6 +454,58 @@ fn update_terminal_result_serialize() {
 
 // ── Device binding (parity with desktop client) ─────────────────────
 
+struct FailingBindingKeyring {
+    fail_on_write: bool,
+}
+
+impl kasirmu_security::Keyring for FailingBindingKeyring {
+    fn get_secret(&self, _name: &str) -> Result<Option<String>, kasirmu_security::SecurityError> {
+        if self.fail_on_write {
+            Ok(None)
+        } else {
+            Err(kasirmu_security::SecurityError::KeyUnavailable(
+                "injected read failure".into(),
+            ))
+        }
+    }
+
+    fn set_secret(&self, _name: &str, _value: &str) -> Result<(), kasirmu_security::SecurityError> {
+        Err(kasirmu_security::SecurityError::KeyUnavailable(
+            "injected write failure".into(),
+        ))
+    }
+
+    fn delete_secret(&self, _name: &str) -> Result<bool, kasirmu_security::SecurityError> {
+        Ok(false)
+    }
+}
+
+#[test]
+fn sign_binding_surfaces_keyring_read_failure() {
+    let keyring = FailingBindingKeyring {
+        fail_on_write: false,
+    };
+
+    let err = sign_binding(&keyring, "term-1", "store-a", "ws-a-1").unwrap_err();
+
+    assert!(
+        matches!(err, AppError::Internal(message) if message == "keyring read failed: key unavailable: injected read failure")
+    );
+}
+
+#[test]
+fn sign_binding_surfaces_keyring_write_failure_when_secret_is_absent() {
+    let keyring = FailingBindingKeyring {
+        fail_on_write: true,
+    };
+
+    let err = sign_binding(&keyring, "term-1", "store-a", "ws-a-1").unwrap_err();
+
+    assert!(
+        matches!(err, AppError::Internal(message) if message == "keyring write failed: key unavailable: injected write failure")
+    );
+}
+
 #[test]
 fn sign_binding_roundtrip_matches() {
     let keyring = kasirmu_security::InMemoryKeyring::new();

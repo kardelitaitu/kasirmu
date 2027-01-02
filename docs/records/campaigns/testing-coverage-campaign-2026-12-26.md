@@ -21397,3 +21397,11 @@ Clean archive pair filtered to `image_download::tests`: 56 tests passed before a
 Added `open_product_images_reports_a_missing_sku_after_authentication` to `apps/mobile-tauri/src/commands/browser_tests.rs`. An owner session resolves successfully and passes the products-read gate; a missing SKU then returns the core not-found error before any native opener is needed. Focused test passed.
 
 Clean archive pair filtered to `commands::browser::tests`: 3 tests passed before and 4 after; `apps/mobile-tauri/src/commands/browser.rs` moved from 15/37 (40.54%) to 23/37 (62.16%), same denominator, +8 covered lines. Reports: `/Volumes/External/kasirmu-tmp/browser131-before.json` and `/Volumes/External/kasirmu-tmp/browser131-after.json`.
+
+## Round 132 — terminal binding keyring failures (2027-01-02, mobile)
+
+Added `sign_binding_surfaces_keyring_read_failure` and `sign_binding_surfaces_keyring_write_failure_when_secret_is_absent` to `apps/mobile-tauri/src/commands/terminals_tests.rs`. A deterministic `Keyring` fixture injects both failures and the tests pin the user-facing `AppError::Internal` mappings.
+
+Focused tests: 2/2 passed. Clean same-filter pair (`commands::terminals::tests`) passed 54 tests before and 56 after; `terminals.rs` moved from 419/477 (87.84%) to 421/477 (88.26%), identical denominator, +2 covered lines. Reports: `/Volumes/External/kasirmu-tmp/term132-before.json` and `/Volumes/External/kasirmu-tmp/term132-after.json`.
+
+Open objectives: continue improving test coverage.
