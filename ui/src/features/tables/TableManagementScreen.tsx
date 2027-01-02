@@ -28,6 +28,7 @@ import { TableActionError } from './TableActionError';
 import { TableArrangeInspector } from './TableArrangeInspector';
 import { TableLoadError } from './TableLoadError';
 import { TableCapacityBadge } from './TableCapacityBadge';
+import { TableIdentityLabel } from './TableIdentityLabel';
 import { TableReservationBadge } from './TableReservationBadge';
 import { TableJoinedBadge } from './TableJoinedBadge';
 import { TableBillBadge } from './TableBillBadge';
@@ -2128,7 +2129,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
               }
             >
               <TableCapacityBadge capacity={t.capacity} />
-              <span className="tables-table-name">{t.name}</span>
+              <TableIdentityLabel name={t.name} />
               <span className="tables-table-status">
                 {reservation ? (
                   <TableReservationBadge guestName={reservation.guestName} time={reservation.time} testId={`tables-reservation-tag-${t.name}`} />
