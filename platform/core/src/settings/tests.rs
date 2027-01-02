@@ -1756,8 +1756,8 @@ fn brand_primary_colour_roundtrip_and_clear() {
 // `decrypt(value).unwrap_or(value)`:
 //
 //   typed.rs:501  get_sync_api_key          -> decrypt_sync_api_key
-//   typed.rs:549  get_sync_terminal_secret  -> decrypt_sync_terminal_secret
-//   typed.rs:643  get_pg_sync_password      -> decrypt_pg_sync_password
+//   typed.rs:670  get_sync_terminal_secret  -> decrypt_sync_terminal_secret
+//   typed.rs:764  get_pg_sync_password      -> decrypt_pg_sync_password
 //   typed.rs:802  get_rate_sync_api_key     -> decrypt_rate_api_key
 //   typed.rs:901  get_lan_server_psk        -> decrypt_lan_psk
 //

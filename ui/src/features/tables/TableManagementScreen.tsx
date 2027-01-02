@@ -3746,13 +3746,18 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       e.preventDefault();
       const trimmed = newSectionInput.trim();
       if (!trimmed || !sessionToken) return;
-      if (sectionsRef.current.includes(trimmed)) {
-        setSection(trimmed);
-        setNewSectionInput('');
+      // No duplicate pre-check here: the optimistic list contains a pending
+      // add, so only addSection can tell a genuine duplicate from a second
+      // tap on an add still in flight (see useSectionListState).
+      const result = await addSection(trimmed);
+      if (result.status === 'in-flight') {
+        // The pending add owns the outcome; keep the input as retry text.
         return;
       }
-      const result = await addSection(trimmed);
-      if (result.ok) {
+      if (result.status === 'duplicate') {
+        setSection(trimmed);
+        setNewSectionInput('');
+      } else if (result.status === 'added') {
         addToast({ message: l10n.getString('tables-toast-section-added', { section: trimmed }), type: 'success' });
         setSection(trimmed);
         setNewSectionInput('');
@@ -3760,7 +3765,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         addToast({ message: l10nErrorMessage(result.error, l10n, 'tables-action-error'), type: 'error' });
       }
     },
-    [newSectionInput, sessionToken, addSection, addToast, l10n, sectionsRef],
+    [newSectionInput, sessionToken, addSection, addToast, l10n],
   );
 
 

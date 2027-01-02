@@ -138,6 +138,11 @@ const DECLARED: string[] = [
   'features/sales/useBarcodeScanner.ts',
   'features/sales/useCustomerDisplay.ts',
   'features/tables/TableManagementScreen.tsx',
+  // LOAD: loadSections is the mount/token-change effect read extracted from
+  // TableManagementScreen; tokenless it defers the section read until a token
+  // arrives. The addSection mutation in the same file has no bare guard --
+  // its caller gates on the token before calling it.
+  'features/tables/useSectionListState.ts',
   // LOAD: the SMTP-config fetch effect; a tokenless mount shows the default config
   // and an empty form rather than pretending a save happened.
   'features/settings/EmailReportSettings.tsx',

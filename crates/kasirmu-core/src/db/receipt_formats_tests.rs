@@ -350,8 +350,21 @@ fn legacy_fallback_reads_exactly_the_pinned_keys() {
     // silently drifting.
     let store_db = migrations::fresh_db();
     let store = store(&store_db);
+    // Seed a VALID value per pinned key: the typed getters refuse
+    // malformed persisted values (e.g. show_tax="x"), and this pin is
+    // about the key list engaging the fallback, not garbage tolerance.
     for key in LEGACY_RECEIPT_KEYS {
-        platform_core::settings::Settings::set(store.conn, key, "x").unwrap();
+        let value = match *key {
+            "receipt.paper_width" => "standard",
+            "receipt.decimal_separator" => "dot",
+            "receipt.show_tax" | "receipt.show_currency" | "receipt.show_table_number" => "1",
+            "receipt.margin_top"
+            | "receipt.margin_bottom"
+            | "receipt.margin_left"
+            | "receipt.margin_right" => "0",
+            _ => "x",
+        };
+        platform_core::settings::Settings::set(store.conn, key, value).unwrap();
     }
     // Every pinned key must resolve through the legacy Settings API —
     // proving the literal list matches the platform-core spellings.
