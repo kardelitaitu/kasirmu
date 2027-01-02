@@ -2145,3 +2145,99 @@ fn control_bearing_customer_name_never_plants_or_projects_a_balance() {
         "Sari Déwi O'Neil"
     );
 }
+
+/// Affinity is the twin of the collation loosening pinned above: a
+/// rebuilt/restored table declaring `id` with NUMERIC affinity stores
+/// '001234' as the integer 1234 and applies that affinity to the
+/// presented text, so numeric-variant spellings ('1234', '+1234',
+/// '1234.0') compare equal to the row. No spelling may resolve the
+/// balance: the stored id is not text, so every matching spelling —
+/// the planted one included — refuses as stored corruption naming
+/// `id`, the classification every other non-text stored field gets,
+/// rather than projecting points under a spelling that was never
+/// established as text. The create door keeps the same affinity
+/// match in its erased-id check on purpose: a numeric variant of an
+/// erased id refuses as erased instead of planting a second row the
+/// column cannot tell from the tombstone, and a variant of a live id
+/// meets the primary-key conflict, so neither plants a duplicate. A
+/// text id on the same rebuilt schema still resolves exactly, so the
+/// refusal is the affinity, not the schema.
+#[test]
+fn numeric_affinity_id_never_resolves_or_plants_a_balance() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE customers;
+         CREATE TABLE customers (
+             id NUMERIC PRIMARY KEY, name TEXT NOT NULL,
+             email TEXT, phone TEXT,
+             loyalty_points INTEGER NOT NULL DEFAULT 0,
+             total_spent_minor INTEGER NOT NULL DEFAULT 0,
+             currency TEXT NOT NULL DEFAULT 'USD',
+             notes TEXT NOT NULL DEFAULT '',
+             created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+             erased_at TEXT
+         );
+         INSERT INTO customers
+             (id, name, loyalty_points, total_spent_minor, currency, created_at, updated_at)
+         VALUES
+             ('001234', 'Numeric', 900, 12345, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+             ('cust-text', 'Text', 700, 54321, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    let stored_type: String = conn
+        .query_row(
+            "SELECT typeof(id) FROM customers WHERE name = 'Numeric'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored_type, "integer", "fixture must really store a number");
+    let repo = CrmRepository::new(&conn);
+
+    for spelling in ["001234", "1234", "+1234", "1234.0"] {
+        let err = repo.get_customer(spelling).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "id"),
+            "numeric spelling {spelling:?} must refuse on id, never resolve \
+             the balance, got {err:?}"
+        );
+    }
+    let exact = repo.get_customer("cust-text").unwrap().unwrap();
+    assert_eq!(exact.loyalty_points, 700);
+    assert_eq!(exact.total_spent_minor, 54321);
+
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo
+        .create_customer_tx(&tx, &make_customer("1234", "Variant"))
+        .unwrap_err();
+    assert!(
+        matches!(&err, CrmError::Namespace(inner) if format!("{inner:?}").contains("UNIQUE")),
+        "numeric variant of a live id meets the storage conflict, got {err:?}"
+    );
+    drop(tx);
+
+    conn.execute(
+        "UPDATE customers SET erased_at = '2025-06-01T00:00:00.000Z' WHERE name = 'Numeric'",
+        [],
+    )
+    .unwrap();
+    for spelling in ["001234", "1234"] {
+        let tx = conn.unchecked_transaction().unwrap();
+        let err = repo
+            .create_customer_tx(&tx, &make_customer(spelling, "Reuse"))
+            .unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "id"),
+            "numeric spelling {spelling:?} of an erased id must refuse as \
+             erased, got {err:?}"
+        );
+        drop(tx);
+    }
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM customers", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 2, "no numeric variant may plant a row");
+}
