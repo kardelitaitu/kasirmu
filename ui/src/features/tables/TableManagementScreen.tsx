@@ -33,6 +33,7 @@ import { TableStatusLabel } from './TableStatusLabel';
 import { TableResizeHandle } from './TableResizeHandle';
 import { getTableBillTiming } from './tableBillTiming';
 import { getReservationDetails } from './tableReservationDetails';
+import { getJoinedTableLabel } from './tableJoinedLabel';
 import { TableReservationBadge } from './TableReservationBadge';
 import { TableJoinedBadge } from './TableJoinedBadge';
 import { TableBillBadge } from './TableBillBadge';
@@ -319,10 +320,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const getTableJoined = useCallback(
     (tableName: string): string | null => {
       const bill = getTableBill(tableName);
-      if (!bill) return null;
-      const str = (bill.customer_name || '') + ' ' + (bill.label || '');
-      const match = str.match(/\[\+T([^\]]+)\]/);
-      return match ? match[1] ?? null : null;
+      return getJoinedTableLabel(bill);
     },
     [getTableBill],
   );
