@@ -1059,8 +1059,9 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           // Set status to 'available' with the open bill attached.
           updated = await updateTableStatusScoped(sessionToken, table.id, 'available');
         }
-        setTables((prev) => replaceTableById(prev, updated));
-        setTablePool((prev) => replaceTableById(prev, updated));
+        const nextCollections = replaceTableInCollections(tables, tablePool, updated);
+        setTables(nextCollections.tables);
+        setTablePool(nextCollections.tablePool);
         setSelected(null);
 
         addToast({
@@ -1093,7 +1094,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         setPendingId(null);
       }
     },
-    [sessionToken, openBills, onSelectTable, l10n, addToast, loadTables, storeCurrency],
+    [sessionToken, openBills, onSelectTable, l10n, addToast, loadTables, storeCurrency, tables, tablePool],
   );
 
   const handlePointerDownTable = useCallback((e: React.PointerEvent<HTMLButtonElement>, t: Table) => {
@@ -1353,8 +1354,9 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       setPendingId(table.id);
       try {
         const updated = await updateTableStatusScoped(sessionToken, table.id, 'available');
-        setTables((prev) => replaceTableById(prev, updated));
-        setTablePool((prev) => replaceTableById(prev, updated));
+        const nextCollections = replaceTableInCollections(tables, tablePool, updated);
+        setTables(nextCollections.tables);
+        setTablePool(nextCollections.tablePool);
         setSelected(null);
         addToast({
           message: l10n.getString('tables-toast-cleaned', { table: table.name }),
@@ -1371,7 +1373,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         setPendingId(null);
       }
     },
-    [sessionToken, addToast, l10n, loadTables],
+    [sessionToken, addToast, l10n, loadTables, tables, tablePool],
   );
 
   const handleQuickSeatWalkin = useCallback(
@@ -1407,8 +1409,9 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           // TBL-01 fallback: table remains 'available' with the open bill attached
           updated = table;
         }
-        setTables((prev) => replaceTableById(prev, updated));
-        setTablePool((prev) => replaceTableById(prev, updated));
+        const nextCollections = replaceTableInCollections(tables, tablePool, updated);
+        setTables(nextCollections.tables);
+        setTablePool(nextCollections.tablePool);
         setSelected(null);
 
         addToast({
@@ -1430,7 +1433,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         setPendingId(null);
       }
     },
-    [sessionToken, addToast, l10n, onSelectTable, loadTables, storeCurrency],
+    [sessionToken, addToast, l10n, onSelectTable, loadTables, storeCurrency, tables, tablePool],
   );
 
   const handleAddSection = useCallback(
