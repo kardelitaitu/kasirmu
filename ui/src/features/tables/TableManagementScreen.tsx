@@ -79,6 +79,7 @@ import { buildTableBillReceipt } from './tableBillReceipt';
 import { mergePriceConflict, MERGE_PRICE_CONFLICT_IDS, readHeldCartPriceSettings } from './heldCartMergePricing';
 import { combinedIncludedTaxMinor, heldCartCurrency, deductionLocationField } from './tableReceiptAmounts';
 import { buildTableTransferHoldArgs } from './tableTransferPayload';
+import { normalizeReservationFields } from './normalizeReservationFields';
 import './TableManagementScreen.css';
 
 export type { TableModalState, TableReservationModalState } from './tableModalState';
@@ -798,11 +799,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       setReservingTable(true);
       try {
         const table = reserveModal.table;
-        const guestName = reserveModal.guestName.trim();
-        const phone = reserveModal.phone.trim();
-        const partySize = reserveModal.partySize || table.capacity;
-        const time = reserveModal.time.trim();
-        const notes = reserveModal.notes.trim();
+        const { guestName, phone, partySize, time, notes } = normalizeReservationFields(reserveModal, table.capacity);
 
         const reservationPayload = {
           ...reservationCartData({
