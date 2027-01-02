@@ -1351,3 +1351,76 @@ fn legacy_ticket_without_lines_still_reaches_broadcast_display() {
         "summary-only ticket still reaches the broadcast display"
     );
 }
+
+#[test]
+fn invisible_only_rule_identities_and_inexact_resolve_scope_refuse() {
+    // Twin of the padded-spelling save gate and the create-from-sale
+    // store stamp: a zero-width spelling is neither whitespace nor
+    // control, so the exact gate let it through. An invisible-only
+    // matcher never matches a line, an invisible-only station
+    // matches no device (the unclaimed-station catch-all then
+    // broadcasts the ticket to every display), and an
+    // invisible-only scope saves rules under a restaurant no
+    // session names — all while the save reports success. The
+    // resolve door had no scope gate at all: a blank, padded,
+    // control-bearing or invisible-only scope matched no devices
+    // or rules and answered an empty target list, so the caller
+    // pushed the paid ticket to nobody without any error. Both
+    // doors must refuse by field; the exact scope still resolves.
+    let (conn, order_id, grill, _bar) = routed_conn();
+    let rule = |value: &str, station: &str| KdsRoutingRuleInput {
+        priority: 1,
+        matcher: KdsRuleMatcher::Sku,
+        matcher_value: value.into(),
+        target_station: station.into(),
+        is_active: true,
+    };
+    let saved = save_rules(&conn, "pos-main", &[rule("BURGER", "grill")]).unwrap();
+
+    for (scope, rules, field) in [
+        ("pos-main", vec![rule("\u{200b}", "grill")], "matcher_value"),
+        (
+            "pos-main",
+            vec![rule("BURGER", "\u{feff}")],
+            "target_station",
+        ),
+        (
+            "\u{200b}",
+            vec![rule("BURGER", "grill")],
+            "restaurant_pos_id",
+        ),
+    ] {
+        let err = save_rules(&conn, scope, &rules).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                KitchenError::Validation { field: f, .. } if f == field
+            ),
+            "invisible-only {field} must refuse by field: {err:?}"
+        );
+        assert_eq!(
+            list_rules(&conn, "pos-main").unwrap(),
+            saved,
+            "refused save preserves the previous rule set"
+        );
+    }
+
+    for scope in ["", " pos-main", "pos-main\u{1b}", "\u{200b}"] {
+        let err = resolve_targets(&conn, scope, &order_id).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                KitchenError::Validation {
+                    field: "restaurant_pos_id",
+                    ..
+                }
+            ),
+            "inexact resolve scope {scope:?} must refuse by field: {err:?}"
+        );
+    }
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![grill],
+        "exact scope still resolves to the grill device"
+    );
+}

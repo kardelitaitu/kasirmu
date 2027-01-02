@@ -40,7 +40,11 @@ use crate::error::KitchenError;
 ///
 /// # Errors
 ///
-/// Returns [`KitchenError::OrderNotFound`] when the order does not
+/// Returns [`KitchenError::Validation`] when `restaurant_pos_id`
+/// is blank, padded, control-bearing or invisible-only — it names
+/// no restaurant, so the device/rule lookups would miss and the
+/// caller would push the paid ticket to nobody without an error —
+/// [`KitchenError::OrderNotFound`] when the order does not
 /// exist, [`KitchenError::Validation`] when stored active rules
 /// contradict at equal rank for a line of this order, or carry a
 /// padded/control matcher or station spelling that bears on a line
@@ -63,6 +67,23 @@ pub fn resolve_targets(
     restaurant_pos_id: &str,
     order_id: &str,
 ) -> Result<Vec<String>, KitchenError> {
+    // Scope gate, twin of the save door below: devices and rules
+    // are matched verbatim against this scope, so an inexact
+    // spelling resolves to no devices instead of refusing.
+    // `validate_identity_exact` refuses blank/padded/control
+    // spellings; the invisible-only supplement covers format
+    // characters it cannot see.
+    if foundation::identity::is_blank_identity(restaurant_pos_id)
+        || foundation::identity::validate_identity_exact("restaurant_pos_id", restaurant_pos_id)
+            .is_err()
+    {
+        return Err(KitchenError::Validation {
+            field: "restaurant_pos_id",
+            message:
+                "restaurant_pos_id must not be blank, padded, control-bearing or invisible-only"
+                    .to_owned(),
+        });
+    }
     let store = Store::new(conn);
 
     // Validate the order exists and get its line items.
@@ -431,7 +452,8 @@ pub fn list_rules(
 /// value, different target stations — the router cannot rank them,
 /// so the winner would be decided by list order over identical
 /// batch timestamps and random id tails), or when the scope, a
-/// matcher value or a target station is padded or control-bearing
+/// matcher value or a target station is padded, control-bearing
+/// or invisible-only
 /// — every
 /// one is matched verbatim downstream (scope against the session,
 /// matcher against the line SKU / product category, station
@@ -450,6 +472,16 @@ pub fn save_rules(
     let exact = |field: &'static str, value: &str| -> Result<(), KitchenError> {
         if value.trim().is_empty() {
             return Ok(());
+        }
+        // Invisible-only supplement, as at the resolve scope gate:
+        // a zero-width spelling is neither whitespace nor control,
+        // so the exact gate alone would save an identity that
+        // matches nothing downstream.
+        if foundation::identity::is_blank_identity(value) {
+            return Err(KitchenError::Validation {
+                field,
+                message: format!("{field} must not be invisible-only"),
+            });
         }
         foundation::identity::validate_identity_exact(field, value).map_err(|e| {
             KitchenError::Validation {
