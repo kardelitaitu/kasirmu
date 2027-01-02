@@ -230,6 +230,12 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     setTableTransferEnabled,
   });
 
+  useTableFeatureSettings({
+    sessionToken,
+    setPrintBillEnabled,
+    setTableTransferEnabled,
+  });
+
   const loadTables = useTableDataLoader({
     sessionToken,
     section,
