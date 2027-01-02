@@ -66,7 +66,7 @@ credential keys before touching the table, asking platform-core's
 `is_secret_setting_key` through the kasirmu-core re-export — the deny list
 (`platform/core/src/settings/keys.rs`) is never copied here, and near-miss
 spellings fold onto it. The funnel's exact-spelling `smtp_config` cleartext
-exception is deliberately not replicated, so this door is stricter there. The scoped spelling of a credential (`smtp_config:{tenant}`, the per-tenant form the cloud API writes) refuses on both doors too — the base before the first colon is asked of the same predicate, value never named; ordinary scoped keys pass. Pinned by `scoped_credential_names_refuse_on_both_doors`.
+exception is deliberately not replicated, so this door is stricter there. The scoped spelling of a credential (`smtp_config:{tenant}`, the per-tenant form the cloud API writes) refuses on both doors too — the base before the first colon is asked of the same predicate, value never named; ordinary scoped keys pass. Pinned by `scoped_credential_names_refuse_on_both_doors`. Both doors also refuse the hardware attestation token `hardware.token` — folded and scoped spellings included — as `Validation` on `key`, value never named: it is a cleartext credential the licence server mints and the bridge presents back on every status check, yet it sits on neither the secret deny list nor the non-exportable device list, so the mirror names it explicitly instead of asking `is_secret_setting_key`. Pinned by `hardware_token_refuses_on_both_mirror_doors`.
 The write door also asks the canonical typed-value and bounds gate
 (`Settings::validated_value` through kasirmu-core, the same question the
 tracked funnel and the sync receiving door ask) and stores the
