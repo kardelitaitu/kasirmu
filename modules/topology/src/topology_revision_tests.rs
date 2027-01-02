@@ -1966,3 +1966,112 @@ fn pinning_duplicate_revision_rows_refuses_and_mutates_neither() {
         "only the exact branch row is pinned"
     );
 }
+
+/// The retention sweep is the third mutation door over one
+/// (branch_id, revision) identity, after load and pin: two rows
+/// carrying one identity — only possible without the UNIQUE
+/// constraint — must refuse that branch instead of ranking the
+/// twins as separate revisions. Ranking them separately lets a
+/// duplicate of the NEWEST revision consume the whole keep budget,
+/// so the cutoff lands on the newest revision itself and the
+/// deflation UPDATE destroys every snapshot in the branch,
+/// including both copies of the revision the budget exists to
+/// keep. Deflated diagrams cannot be recovered, so the ambiguous
+/// branch must lose nothing; a clean branch in the same sweep
+/// still deflates, and the refusal surfaces as an error rather
+/// than a silent skip the daemon would report as retention done.
+#[test]
+fn sweep_refuses_branch_with_duplicate_revision_rows_and_deflates_none_of_it() {
+    fn diagrams(conn: &rusqlite::Connection) -> Vec<(String, Option<String>)> {
+        let mut stmt = conn
+            .prepare("SELECT id, diagram FROM topology_revisions ORDER BY id")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    }
+
+    let conn = fresh_conn();
+    rebuild_revisions_table(&conn, "BINARY", false);
+    // Duplicate of the newest revision, plus one older revision:
+    // keep=1 must keep revision 2, never deflate the whole branch.
+    insert_revision_row(&conn, "row-1", "branch-case", 2);
+    insert_revision_row(&conn, "row-2", "branch-case", 2);
+    insert_revision_row(&conn, "row-3", "branch-case", 1);
+    // A clean branch in the same sweep still gets its retention.
+    insert_revision_row(&conn, "clean-1", "branch-clean", 2);
+    insert_revision_row(&conn, "clean-2", "branch-clean", 1);
+
+    let err = cleanup_old_topology_revisions(&conn, 1)
+        .expect_err("duplicate revision identity must refuse the branch, not deflate it");
+    assert!(
+        matches!(err, TopologyError::Invalid(_)),
+        "ambiguous identity refusal, got {err:?}"
+    );
+    assert_eq!(
+        diagrams(&conn),
+        vec![
+            ("clean-1".to_string(), Some("{}".to_string())),
+            ("clean-2".to_string(), None),
+            ("row-1".to_string(), Some("{}".to_string())),
+            ("row-2".to_string(), Some("{}".to_string())),
+            ("row-3".to_string(), Some("{}".to_string())),
+        ],
+        "the ambiguous branch loses no snapshot; the clean branch still sweeps"
+    );
+
+    // A deflated twin is still an ambiguous identity: the surviving
+    // diagram is the only copy of that revision, and ranking the
+    // pair separately would deflate it plus everything older.
+    let conn = fresh_conn();
+    rebuild_revisions_table(&conn, "BINARY", false);
+    insert_revision_row(&conn, "row-1", "branch-case", 2);
+    insert_revision_row(&conn, "row-2", "branch-case", 2);
+    insert_revision_row(&conn, "row-3", "branch-case", 1);
+    conn.execute(
+        "UPDATE topology_revisions SET diagram = NULL WHERE id = 'row-2'",
+        [],
+    )
+    .unwrap();
+    let err = cleanup_old_topology_revisions(&conn, 1)
+        .expect_err("a deflated duplicate twin must still refuse the branch");
+    assert!(
+        matches!(err, TopologyError::Invalid(_)),
+        "ambiguous identity refusal, got {err:?}"
+    );
+    assert_eq!(
+        diagrams(&conn),
+        vec![
+            ("row-1".to_string(), Some("{}".to_string())),
+            ("row-2".to_string(), None),
+            ("row-3".to_string(), Some("{}".to_string())),
+        ],
+        "a refused sweep must not destroy the only surviving diagram copy"
+    );
+
+    // The duplicate probe matches branch identity exactly: under a
+    // rebuilt `COLLATE NOCASE` table, a case-variant branch at the
+    // same revisions is a DIFFERENT branch, not a duplicate, so
+    // both branches sweep normally.
+    let conn = fresh_conn();
+    rebuild_revisions_table(&conn, "NOCASE", false);
+    insert_revision_row(&conn, "row-1", "branch-case", 2);
+    insert_revision_row(&conn, "row-2", "branch-case", 1);
+    insert_revision_row(&conn, "row-3", "BRANCH-CASE", 2);
+    insert_revision_row(&conn, "row-4", "BRANCH-CASE", 1);
+    assert_eq!(
+        cleanup_old_topology_revisions(&conn, 1).unwrap(),
+        2,
+        "case-variant branches are distinct identities and both sweep"
+    );
+    assert_eq!(
+        diagrams(&conn),
+        vec![
+            ("row-1".to_string(), Some("{}".to_string())),
+            ("row-2".to_string(), None),
+            ("row-3".to_string(), Some("{}".to_string())),
+            ("row-4".to_string(), None),
+        ]
+    );
+}
