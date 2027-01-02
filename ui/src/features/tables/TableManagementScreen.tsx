@@ -21,6 +21,7 @@ import {
   appendTable,
   removeTableById,
   replaceTableById,
+  replaceTableInCollections,
   updateTableDimensions,
   updateTablePosition,
   restoreTableDimensionsIfUnchanged,
@@ -1292,8 +1293,9 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       currentTable.height ?? 8,
     );
     const updated: Table = { ...currentTable, shape: newShape, width: w, height: h };
-    setTables((prev) => replaceTableById(prev, updated));
-    setTablePool((prev) => replaceTableById(prev, updated));
+    const nextCollections = replaceTableInCollections(tables, tablePool, updated);
+    setTables(nextCollections.tables);
+    setTablePool(nextCollections.tablePool);
     // Mirror synchronously (see handleAdjustArrangeSize): a second inspector
     // tap dispatched before the re-render reads tablesRef, not state.
     tablesRef.current = replaceTableById(tablesRef.current, updated);
@@ -1303,7 +1305,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       rollbackArrangeGeometry(currentTable, updated);
       addToast({ message: l10nErrorMessage(err, l10n, 'tables-action-error'), type: 'error' });
     }
-  }, [sessionToken, arrangeSelectedTableId, addToast, l10n, rollbackArrangeGeometry]);
+  }, [sessionToken, arrangeSelectedTableId, addToast, l10n, rollbackArrangeGeometry, tables, tablePool]);
 
   const handleAdjustArrangeSize = useCallback(async (deltaW: number, deltaH: number) => {
     if (!sessionToken || !arrangeSelectedTableId) return;
@@ -1317,8 +1319,9 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       deltaH,
     );
     const updated: Table = { ...currentTable, width: newW, height: newH };
-    setTables((prev) => replaceTableById(prev, updated));
-    setTablePool((prev) => replaceTableById(prev, updated));
+    const nextCollections = replaceTableInCollections(tables, tablePool, updated);
+    setTables(nextCollections.tables);
+    setTablePool(nextCollections.tablePool);
     // Mirror the optimistic step into tablesRef NOW, not on the re-render
     // that assigns it from state: the next tap reads its base width from
     // tablesRef, so two taps dispatched before that render both stepped
@@ -1332,7 +1335,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       rollbackArrangeGeometry(currentTable, updated);
       addToast({ message: l10nErrorMessage(err, l10n, 'tables-action-error'), type: 'error' });
     }
-  }, [sessionToken, arrangeSelectedTableId, addToast, l10n, rollbackArrangeGeometry]);
+  }, [sessionToken, arrangeSelectedTableId, addToast, l10n, rollbackArrangeGeometry, tables, tablePool]);
 
   const handleQuickMarkCleaned = useCallback(
     async (table: Table) => {
