@@ -16,7 +16,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -95,6 +95,12 @@ function generate(root) {
   });
   assert.equal(r.status, 0, r.stderr);
   return JSON.parse(readFileSync(join(root, 'docs/index.json'), 'utf8'));
+}
+
+function runCli(root, args) {
+  return spawnSync('node', [GENERATOR, ...args], {
+    env: { ...process.env, KASIRMU_DOCS_ROOT: root }, encoding: 'utf8',
+  });
 }
 
 describe('generate-docs-index', () => {
@@ -196,6 +202,66 @@ describe('generate-docs-index', () => {
       const idx = generate(root);
       assert.equal(idx.docs.find((d) => d.path.endsWith('done-plan-probe.md')).token, 'done-plan');
       assert.equal(idx.docs.find((d) => d.path.endsWith('floor-plan-drag.md')).token, undefined);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  // The --check drift guard is the gate (check.sh "docs index freshness",
+  // CI, pre-commit), yet until now this suite only ever drove write mode:
+  // nothing proved --check can FAIL, so a comparison that always passed
+  // would have shipped green. Both directions, plus the missing-index
+  // case, are pinned here against the throwaway tree.
+  it('--check passes on a freshly generated index', () => {
+    const root = makeTree();
+    try {
+      generate(root);
+      const r = runCli(root, ['--check']);
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, /docs\/index\.json current/);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('--check fails on a stale (hand-edited) index and does not rewrite it', () => {
+    const root = makeTree();
+    try {
+      generate(root);
+      const indexPath = join(root, 'docs/index.json');
+      writeFileSync(indexPath, '{"tampered": true}\n');
+      const r = runCli(root, ['--check']);
+      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.match(r.stderr, /docs\/index\.json is stale/);
+      assert.equal(readFileSync(indexPath, 'utf8'), '{"tampered": true}\n',
+        '--check must report drift, never repair it as a side effect');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('--check fails when the index is missing and does not create it', () => {
+    const root = makeTree();
+    try {
+      generate(root);
+      const indexPath = join(root, 'docs/index.json');
+      rmSync(indexPath);
+      const r = runCli(root, ['--check']);
+      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.match(r.stderr, /docs\/index\.json is stale/);
+      assert.equal(existsSync(indexPath), false, '--check must not create the index');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('refuses an unknown argument instead of rewriting the index', () => {
+    const root = makeTree();
+    try {
+      generate(root);
+      const indexPath = join(root, 'docs/index.json');
+      const before = readFileSync(indexPath, 'utf8');
+      // A typo'd flag (--chek) used to fall through to write mode and
+      // silently regenerate the index -- the exact opposite of refusing.
+      for (const args of [['--chek'], ['--bogus'], ['--check', 'extra']]) {
+        const r = runCli(root, args);
+        assert.equal(r.status, 2, args.join(' ') + ': ' + r.stdout + r.stderr);
+        assert.match(r.stderr, /unknown argument/);
+        assert.equal(readFileSync(indexPath, 'utf8'), before,
+          'refused run must not modify the index: ' + args.join(' '));
+      }
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

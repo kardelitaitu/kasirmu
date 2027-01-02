@@ -5,6 +5,10 @@
 // Deterministic: sorted paths, stable key order, no timestamps. `--check`
 // exits 1 when the committed index differs from a fresh generation, so CI
 // can gate drift the same way generate-records-index.mjs does.
+// Strict argv: no argument writes, exactly `--check` checks, anything else
+// is refused (exit 2) without writing -- a typo'd flag used to fall
+// through to write mode and silently regenerate the index. Pinned by
+// scripts/__tests__/generate-docs-index.test.mjs.
 import { readFileSync, writeFileSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { join, relative, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +21,13 @@ const root = process.env.KASIRMU_DOCS_ROOT
   : join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const docsDir = join(root, 'docs');
 const outPath = join(docsDir, 'index.json');
+
+const args = process.argv.slice(2);
+if (args.length > 1 || (args.length === 1 && args[0] !== '--check')) {
+  console.error(`error: unknown argument(s): ${args.join(' ')}; expected --check, ` +
+    'or no argument to regenerate docs/index.json');
+  process.exit(2);
+}
 
 const CLAIM_DIRS = new Set(['architecture', 'guides', 'operations', 'security', 'legal', 'decisions']);
 const GENERATED = new Set(['docs/records/README.md', 'docs/architecture/codebase-map.md', 'docs/index.json']);
@@ -289,7 +300,7 @@ const index = {
 };
 const rendered = JSON.stringify(index, null, 1) + '\n';
 
-if (process.argv.includes('--check')) {
+if (args[0] === '--check') {
   let current = '';
   try { current = readFileSync(outPath, 'utf8'); } catch { /* missing */ }
   if (current !== rendered) {
