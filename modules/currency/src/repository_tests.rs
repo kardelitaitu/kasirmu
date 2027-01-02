@@ -2892,3 +2892,86 @@ fn exchange_rate_doors_agree_on_tied_latest_row() {
         "bounded list first row must be the winner"
     );
 }
+
+#[test]
+fn garbage_magnitude_rates_are_refused_and_never_returned_as_usable() {
+    // Rate-sync refuses magnitudes at or above 1e10 outright: such a
+    // value "must never reach the repository" because it persists a
+    // garbage rate (platform/startup/src/rate_sync.rs rate_to_millionths,
+    // scaled bound 1e16 millionths). The repository write doors only
+    // checked `> 0`, so the manual/API doors accepted i64::MAX
+    // millionths (a ~9.2e12 rate, past the JS safe-integer range the
+    // IPC DTO crosses) and every read door offered it as the current
+    // conversion. The bound belongs at this layer, on both write
+    // twins and on stored rows, falling back to the newest usable
+    // rate instead of converting at garbage magnitude.
+    let conn = fresh();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    seed_currency(&conn, "JPY", "392", "Japanese Yen", 0, "\u{a5}");
+    let repo = CurrencyRepository::new(&conn);
+    let legit = repo
+        .create_exchange_rate("USD", "EUR", 920_000, "ecb", "2026-01-01")
+        .unwrap();
+    for huge in [10_000_000_000_000_000_i64, i64::MAX] {
+        let err = repo
+            .create_exchange_rate("USD", "EUR", huge, "manual", "2026-02-01")
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CurrencyError::Validation {
+                    field: "rate_millionths",
+                    ..
+                }
+            ),
+            "create must refuse {huge} naming rate_millionths, got {err:?}"
+        );
+        let err = repo
+            .upsert_exchange_rate("USD", "EUR", huge, "manual", "2026-01-01")
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CurrencyError::Validation {
+                    field: "rate_millionths",
+                    ..
+                }
+            ),
+            "upsert must refuse {huge} naming rate_millionths, got {err:?}"
+        );
+    }
+    // The refused upserts must not replace the legit row.
+    let kept = repo
+        .get_latest_exchange_rate("USD", "EUR", "2026-03-01")
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept.id, legit.id);
+    assert_eq!(kept.rate_millionths, 920_000);
+    // A stored garbage-magnitude row (legacy/foreign writer) reads as
+    // absent on every door, never shadowing the legit rate.
+    conn.execute(
+        "INSERT INTO exchange_rates (id, from_currency, to_currency, rate_millionths, source, effective_date)
+         VALUES ('stored-huge', 'USD', 'EUR', ?1, 'manual', '2026-02-01')",
+        rusqlite::params![i64::MAX],
+    )
+    .unwrap();
+    let found = repo
+        .get_latest_exchange_rate("USD", "EUR", "2026-03-01")
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.id, legit.id, "stored huge rate must not shadow");
+    assert_eq!(repo.list_latest_exchange_rates().unwrap().len(), 1);
+    assert_eq!(
+        repo.list_exchange_rates_for_pair("USD", "EUR")
+            .unwrap()
+            .len(),
+        1
+    );
+    // Just inside the rate-sync bound still stores verbatim: the cap
+    // refuses garbage magnitude, not merely large legitimate rates.
+    let boundary = repo
+        .create_exchange_rate("USD", "JPY", 9_999_999_999_999_999, "manual", "2026-01-01")
+        .unwrap();
+    assert_eq!(boundary.rate_millionths, 9_999_999_999_999_999);
+}
