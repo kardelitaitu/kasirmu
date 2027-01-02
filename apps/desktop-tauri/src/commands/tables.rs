@@ -81,7 +81,20 @@ pub async fn list_sections_scoped(
 /// peer refuses whole -- and an ungated peer wedges on -- while the
 /// local edit answered Ok. Refusing whole here, rather than
 /// inventing a repaired pair no transition committed, keeps the
-/// producer honest about what peers will accept.
+/// producer honest about what peers will accept. The carried
+/// geometry is judged for finiteness only, the one whole-row field
+/// that can break the frame itself: JSON has no non-finite number,
+/// so `serde_json` spells a NaN or infinite position/size as `null`
+/// and every peer's `Table` deserialisation refuses the frame
+/// whole, while the local door answered Ok. Core's
+/// create/update/discovery doors refuse non-finite geometry
+/// (TBL-08), but the status/assign/release doors carry a legacy
+/// row's geometry through unjudged. Finite geometry outside the
+/// discovery bounds, a blank name, and a negative capacity still
+/// publish verbatim: the status receivers judge only the stamp and
+/// the pair above and core writes only those fields, so
+/// withholding them would lose a transition every peer would have
+/// applied.
 fn table_status_event(table: &Table, occurred_at: String) -> Option<kasirmu_lan::TableSyncEvent> {
     let mut table = table.clone();
     table.id = foundation::identity::trimmed_identity_strict_control(Some(table.id))?;
@@ -93,6 +106,9 @@ fn table_status_event(table: &Table, occurred_at: String) -> Option<kasirmu_lan:
     };
     if kasirmu_core::TableStatus::from_str(&table.status).is_none()
         || (table.status == "occupied") != table.active_sale_id.is_some()
+        || ![table.pos_x, table.pos_y, table.width, table.height]
+            .iter()
+            .all(|value| value.is_finite())
     {
         return None;
     }
@@ -106,7 +122,7 @@ async fn publish_table_sync(state: &AppState, table: &Table) {
     let occurred_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let Some(event) = table_status_event(table, occurred_at) else {
         tracing::warn!(
-            "table.sync not published: carried identity or status/sale pair names no peer row or sale"
+            "table.sync not published: carried identity, status/sale pair, or geometry names no peer row or sale"
         );
         return;
     };
