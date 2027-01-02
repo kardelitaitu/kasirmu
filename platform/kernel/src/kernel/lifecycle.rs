@@ -890,11 +890,14 @@ impl Kernel {
         // stop_module's unsubscribe_module call are never re-registered.
         if current_status == ModuleStatus::Stopped {
             debug!(module = id, "re-loading module on restart");
-            module.on_load().map_err(|e| KernelError::LifecycleError {
-                module: id,
-                operation: "load",
-                source: e,
-            })?;
+            if let Err(source) = module.on_load() {
+                self.event_bus.unsubscribe_module(id);
+                return Err(KernelError::LifecycleError {
+                    module: id,
+                    operation: "load",
+                    source,
+                });
+            }
             let ctx = KernelContext::new(id, &self.capabilities);
             module.on_context(&ctx);
             // The reload half of the restart has completed, so the
