@@ -469,7 +469,7 @@ fn line_bump_publishes_line_item_bumped_frame() {
     assert_eq!(v["stations"], serde_json::json!([]));
     assert_eq!(v["to_status"], "ready");
     assert_eq!(v["bumped_by"], "tablet-7");
-    assert_eq!(v["occurred_at"], "2026-12-30T05:05:01Z");
+    assert_eq!(v["occurred_at"], "2026-12-30T05:05:01.000Z");
 }
 
 /// A bump whose parent ticket cannot be resolved (lookup missed or
@@ -821,4 +821,47 @@ fn table_status_with_non_finite_geometry_publishes_nothing() {
     assert_eq!(v["table"]["width"], 1.0);
     assert_eq!(v["table"]["capacity"], -1);
     assert_eq!(v["table"]["status"], "occupied");
+}
+
+/// The line-bump builder judges `occurred_at` itself, like the
+/// desktop line-bump builder: it is a required stamp with no absent
+/// spelling, and reconnect consumers order replayed KDS events
+/// against the snapshot `generated_at` as text, so a blank, padded,
+/// garbled, pre-floor, or far-future stamp must publish nothing
+/// rather than a frame discarded as already-applied or replayed on
+/// the wrong side there while the local bump answers Ok. A
+/// believable stamp publishes in the canonical spelling, not an
+/// offset spelling that sorts on the wrong side. The caller minting
+/// `Utc::now` first does not excuse the seam.
+#[test]
+fn line_bump_occurred_at_is_judged_in_the_builder() {
+    let json = kds_line_bumped_uplink(
+        &line_item(),
+        Some("sale-1".to_string()),
+        Some("tablet-7".to_string()),
+        "2026-12-30T12:05:01+07:00".to_string(),
+    )
+    .expect("line bump with a believable stamp still publishes");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["occurred_at"], "2026-12-30T05:05:01.000Z");
+    for occurred_at in [
+        "",
+        "   ",
+        "not-a-timestamp",
+        " 2026-12-30T05:05:01Z ",
+        "2026-12-30T05:05:01Z\u{7}",
+        "1970-01-01T00:00:00Z",
+        "2999-01-01T00:00:00Z",
+    ] {
+        assert!(
+            kds_line_bumped_uplink(
+                &line_item(),
+                Some("sale-1".to_string()),
+                Some("tablet-7".to_string()),
+                occurred_at.to_string(),
+            )
+            .is_none(),
+            "line bump occurred_at {occurred_at:?} must publish no frame"
+        );
+    }
 }

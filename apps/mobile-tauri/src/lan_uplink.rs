@@ -104,8 +104,14 @@ pub(crate) fn kds_status_uplink(
 /// and every peer's receive door refuses anything else, so a row
 /// carrying an unknown, blank, padded, or garbled `item_status`
 /// publishes nothing rather than a frame every peer refuses while
-/// the local bump answers Ok. Stations stay empty (broadcast), as
-/// in `kds_status_uplink`.
+/// the local bump answers Ok. `occurred_at` is judged with the
+/// required-stamp outcome, like the desktop line-bump builder: it
+/// has no absent spelling and reconnect consumers order replayed
+/// events against the snapshot `generated_at` as text, so a blank,
+/// padded, garbled, pre-floor, or far-future stamp publishes
+/// nothing and a believable one publishes canonical, not an offset
+/// spelling that sorts on the wrong side. Stations stay empty
+/// (broadcast), as in `kds_status_uplink`.
 pub(crate) fn kds_line_bumped_uplink(
     item: &KdsLineItem,
     sale_id: Option<String>,
@@ -115,6 +121,7 @@ pub(crate) fn kds_line_bumped_uplink(
     if kasirmu_core::KdsStatus::from_str(&item.item_status).is_none() {
         return None;
     }
+    let occurred_at = foundation::timestamp::bounded_stamp(&occurred_at).ok()?;
     let sale_id = foundation::identity::trimmed_identity_strict_control(sale_id)?;
     let kds_order_id =
         foundation::identity::trimmed_identity_strict_control(Some(item.kds_order_id.clone()))?;
