@@ -12,6 +12,7 @@ import { MergeTableModal } from './MergeTableModal';
 import { ReservationModal } from './ReservationModal';
 import { TableDetailSummary } from './TableDetailSummary';
 import { TabConflictWarning } from './TabConflictWarning';
+import { ReleaseConfirmation } from './ReleaseConfirmation';
 import { DeleteTableConfirmation } from './DeleteTableConfirmation';
 import { TableActionError } from './TableActionError';
 import { SelectedTableArrangeInspector } from './SelectedTableArrangeInspector';
@@ -24,6 +25,7 @@ import { getTableStatusLabel } from './resolveTableStatusLabel';
 import { useSectionListState } from './useSectionListState';
 import { useSelectedReservationDetails } from './useSelectedReservationDetails';
 import { useTableRealtimeSync } from './useTableRealtimeSync';
+import { useTableDataLoader } from './useTableDataLoader';
 import type { TableModalState, TableReservationModalState } from './tableModalState';
 import { useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -32,10 +34,8 @@ import { useOptionalToast, type ToastContextValue } from '@/components/Toast';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useStoreTimezone } from '@/hooks/useStoreTimezone';
 import { l10nErrorMessage } from '@/utils/app-error';
-import { asArray } from '@/utils/ipc-payload';
 import { type CartLine, type Money } from '@/types/domain';
 import {
-  listOpenBillsScoped,
   getHeldCartScoped,
   holdCartScoped,
   deleteHeldCartScoped,
@@ -44,7 +44,6 @@ import {
 } from '@/api/sales';
 import { getSettingScoped } from '@/api/settings';
 import {
-  listTablesScoped,
   updateTableStatusScoped,
   releaseTableScoped,
   createTableScoped,
@@ -189,9 +188,6 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const [tableModal, setTableModal] = useState<TableModalState | null>(null);
   const [tableModalSaving, setTableModalSaving] = useState(false);
   const [tableModalError, setTableModalError] = useState<string | null>(null);
-  // Request-generation guard (TBL-02): a stale response from an earlier
-  // section/token/refresh can never overwrite a fresher result.
-  const loadSeqRef = useRef(0);
   // TBL-06: dialog panel + the trigger that opened it (for focus restoration).
   const detailRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
@@ -240,42 +236,17 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     return () => { cancelled = true; };
   }, [sessionToken]);
 
-  // TBL-02: durable loading/error/retry with a seq guard. Known-good tables
-  // are preserved during a refresh (the floor plan stays visible); failures
-  // surface a localized error and a retry path.
-  const loadTables = useCallback(async () => {
-    const seq = ++loadSeqRef.current;
-    setLoading(true);
-    setError(null);
-    try {
-      // The bills read reports its own failure rather than resolving to `[]`:
-      // an empty list is a CLAIM (every table is free), and a failed read is
-      // not entitled to make it. `null` keeps the load itself succeeding so the
-      // floor plan still renders — see `billsUnknown` above.
-      let billsFailed = false;
-      const [tableData, billData] = await Promise.all([
-        listTablesScoped(sessionToken, section ?? undefined),
-        listOpenBillsScoped(sessionToken).catch(() => {
-          billsFailed = true;
-          return [] as HeldCartRow[];
-        }),
-      ]);
-      if (seq !== loadSeqRef.current) return;
-      setBillsUnknown(billsFailed);
-      // asArray: see utils/ipc-payload — the render maps/finds these.
-      const loadedTables = asArray<typeof tableData[number]>(tableData);
-      setTables(loadedTables);
-      if (section === null) {
-        setTablePool(loadedTables);
-      }
-      setOpenBills(asArray<typeof billData[number]>(billData));
-    } catch (err) {
-      if (seq !== loadSeqRef.current) return;
-      setError(l10nErrorMessage(err, l10n, 'app-error-generic'));
-    } finally {
-      if (seq === loadSeqRef.current) setLoading(false);
-    }
-  }, [sessionToken, section, l10n]);
+  const loadTables = useTableDataLoader({
+    sessionToken,
+    section,
+    l10n,
+    setTables,
+    setTablePool,
+    setOpenBills,
+    setBillsUnknown,
+    setLoading,
+    setError,
+  });
 
   useEffect(() => {
     if (!sessionToken) return;
@@ -1940,8 +1911,19 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
             {actionError && <TableActionError message={actionError} />}
 
 
-            {showDeleteConfirm && <DeleteTableConfirmation tableName={selected.name} pending={pendingId === selected.id} onConfirm={() => void handleDeleteTable(selected.id)} onCancel={() => setShowDeleteConfirm(false)} />}
+            {showReleaseConfirm && activeBill && (
+              <ReleaseConfirmation
+                total={{ minor_units: activeBill.total_minor, currency: activeBill.currency }}
+                pending={pendingId === selected.id}
+                onConfirm={() => {
+                  setShowReleaseConfirm(false);
+                  void statusAction(selected);
+                }}
+                onCancel={() => setShowReleaseConfirm(false)}
+              />
+            )}
 
+            {showDeleteConfirm && <DeleteTableConfirmation tableName={selected.name} pending={pendingId === selected.id} onConfirm={() => void handleDeleteTable(selected.id)} onCancel={() => setShowDeleteConfirm(false)} />}
 
             <TableDetailActions
               table={selected}
