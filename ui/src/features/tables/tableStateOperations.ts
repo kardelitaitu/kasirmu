@@ -82,3 +82,12 @@ export function restoreTableDimensionsIfUnchanged(
     ? { ...item, width: origin.width, height: origin.height }
     : item;
 }
+
+export function restoreTableGeometryIfUnchanged(item: Table, before: Table, optimistic: Table): Table {
+  return item.id === optimistic.id &&
+      item.shape === optimistic.shape &&
+      item.width === optimistic.width &&
+      item.height === optimistic.height
+    ? { ...item, shape: before.shape, width: before.width, height: before.height }
+    : item;
+}

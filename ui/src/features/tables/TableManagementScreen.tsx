@@ -25,6 +25,7 @@ import {
   updateTableDimensions,
   updateTablePosition,
   restoreTableDimensionsIfUnchanged,
+  restoreTableGeometryIfUnchanged,
   restoreTablePositionIfUnchanged,
 } from './tableStateOperations';
 import { TableEditorModal } from './TableEditorModal';
@@ -1278,12 +1279,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   // the refused write was in flight is not clobbered by the rollback.
   const rollbackArrangeGeometry = useCallback((before: Table, optimistic: Table) => {
     const restore = (item: Table): Table =>
-      item.id === optimistic.id &&
-      item.shape === optimistic.shape &&
-      item.width === optimistic.width &&
-      item.height === optimistic.height
-        ? { ...item, shape: before.shape, width: before.width, height: before.height }
-        : item;
+      restoreTableGeometryIfUnchanged(item, before, optimistic);
     setTables((prev) => prev.map(restore));
     setTablePool((prev) => prev.map(restore));
     tablesRef.current = tablesRef.current.map(restore);
