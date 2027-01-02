@@ -1805,9 +1805,16 @@ fn write_bundle_into_refuses_squatting_directory_per_section() {
     let err = write_bundle_into(&empty_bundle(), &staging)
         .expect_err("a squatting marker directory must refuse staging");
     let message = internal_message(err);
+    // The marker is staged through the same exclusive create as
+    // every section, so a squatting entry refuses at create time
+    // (never truncating or following it), not at write time.
     assert!(
-        message.contains("failed to write metadata.json"),
+        message.contains("failed to create metadata.json"),
         "message: {message}"
+    );
+    assert!(
+        staging.join("metadata.json").is_dir(),
+        "the squatting marker directory must be left as found"
     );
 }
 
