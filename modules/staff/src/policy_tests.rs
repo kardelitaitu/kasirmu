@@ -3632,3 +3632,76 @@ fn duplicate_target_user_rows_are_judged_by_every_spelling() {
     )
     .expect("demoting the ambiguous id is allowed once a real Owner remains");
 }
+
+#[test]
+fn corrupt_assignment_does_not_resurrect_owner_on_assignment_door() {
+    // Twin of `corrupt_assignment_does_not_resurrect_users_role_spelling`
+    // (reach + authoring ceiling) on the assignment door, which that
+    // pin never exercised. `assignment_for_user` collapses a corrupt
+    // row to `None`, so both arms below see the `users.role_id`
+    // Owner spelling unless they fail closed on the unreadable row:
+    // as CALLER it would read as a `*` holder who may mint Owners,
+    // and as TARGET it would read as an in-place Owner edit an
+    // Admin may PIN-reset. A corrupt row proves no role either way.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-admin', 'admin', 'hash', 'Admin', 'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-corrupt-owner', 'corruptowner', 'hash', 'Corrupt Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id)
+         VALUES ('user-corrupt-owner', 'role-lite', 'scoped', 'list', 'list', 'organization', NULL);",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    // Positive controls while the Lite assignment is readable: the
+    // real Owner may mint an Owner, and the Admin may edit the
+    // divergent account down to the Lite role it effectively holds.
+    enforce_role_assignment_policy(&store, "user-owner", None, "role-owner", true)
+        .expect("Owner may create an Owner");
+    enforce_role_assignment_policy(
+        &store,
+        "user-admin",
+        Some("user-corrupt-owner"),
+        "role-lite",
+        true,
+    )
+    .expect("demoting the divergent account to its effective role is allowed");
+
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    conn.execute(
+        "UPDATE assignments SET branch_scope = 'bogus' WHERE user_id = 'user-corrupt-owner'",
+        [],
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+
+    // Caller arm: the corrupt account must not mint an Owner on the
+    // strength of its stale users-row spelling.
+    let err =
+        enforce_role_assignment_policy(&store, "user-corrupt-owner", None, "role-owner", true)
+            .expect_err("corrupt assignment must not resurrect the Owner spelling for the caller");
+    assert!(
+        matches!(err, StaffPolicyError::PermissionDenied(_)),
+        "caller arm: got {err:?}"
+    );
+
+    // Target arm: naming the stale Owner spelling is not an
+    // in-place edit, so an Admin may not take the account over
+    // (PIN reset rides the same update) as if it already held `*`.
+    let err = enforce_role_assignment_policy(
+        &store,
+        "user-admin",
+        Some("user-corrupt-owner"),
+        "role-owner",
+        true,
+    )
+    .expect_err("corrupt assignment must not read as an in-place Owner edit");
+    assert!(
+        matches!(&err, StaffPolicyError::PermissionDenied(msg)
+            if msg == "only an Owner may assign a role with full access"),
+        "target arm: got {err:?}"
+    );
+}
