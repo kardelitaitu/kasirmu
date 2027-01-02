@@ -27,6 +27,7 @@ import { CloseTableDetailAction } from './CloseTableDetailAction';
 import { TableActionError } from './TableActionError';
 import { TableArrangeInspector } from './TableArrangeInspector';
 import { TableLoadError } from './TableLoadError';
+import { TableCapacityBadge } from './TableCapacityBadge';
 import { useSectionListState } from './useSectionListState';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -2123,11 +2124,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
                   : l10n.getString('tables-table-label', { name: t.name, status: statusLabel(t.status) })
               }
             >
-              {t.capacity > 0 && (
-                <span className="tables-table-capacity" aria-hidden="true">
-                  {t.capacity}p
-                </span>
-              )}
+              <TableCapacityBadge capacity={t.capacity} />
               <span className="tables-table-name">{t.name}</span>
               <span className="tables-table-status">
                 {reservation ? (
