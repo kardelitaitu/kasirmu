@@ -421,7 +421,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       pendingRef.current = null;
       setPendingId(null);
     }
-  }, [sessionToken, l10n, addToast]);
+  }, [sessionToken, l10n, addToast, tables, tablePool]);
 
   // TBL-03: async, pending-guarded, error-aware status mutation. The affected
   // table is disabled while persisting; the panel stays open with a localized
