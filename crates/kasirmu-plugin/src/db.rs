@@ -433,6 +433,19 @@ const BLOCKED_KEYWORDS: &[&str] = &[
     "CREATE VIRTUAL TABLE",
 ];
 
+/// SQL functions that reach outside the database, refused as calls.
+///
+/// `load_extension` loads native code, `readfile`/`writefile` read and
+/// write arbitrary files. None of them names a table, so the prefix
+/// scan below has nothing to refuse, and they are absent or disabled
+/// on a default SQLite connection — which is the only reason passing
+/// them was latent rather than live. [`PluginDb::new`] takes a
+/// host-owned connection: a host that enabled extension loading, or
+/// registered the file functions as several SQLite embeddings do,
+/// would hand every plugin those doors with its SQL. The call itself
+/// refuses, whatever the connection happens to provide.
+const BLOCKED_FUNCTIONS: &[&str] = &["load_extension", "readfile", "writefile"];
+
 // ── Static SQL-validation regexes ──────────────────────────────────────
 // The ten pattern literals below are compiled once into `static` `OnceLock`s
 // at first use. Because they are compile-time constants, the only way
@@ -603,6 +616,13 @@ pub fn validate_sql(sql: &str, prefix: &str) -> Result<(), PluginError> {
     // leaves later host writes inside the plugin's transaction.
     ensure_no_transaction_control(&stripped)?;
 
+    // 3d. Host-reaching function calls name no table either (see
+    // BLOCKED_FUNCTIONS). Scanned on the blanked text, so the same
+    // words inside a string literal stay data, and comments are
+    // already stripped, so `readfile/**/('...')` reads as the call it
+    // is.
+    ensure_no_blocked_function_calls(&blanked)?;
+
     // 4. Fail-closed: reject quoted identifiers (PLG-11) — on the
     // comment-stripped text, never the raw statement. A single quote inside
     // a comment is comment text, but scanning raw SQL read it as a string
@@ -762,6 +782,43 @@ fn ensure_no_transaction_control(sql: &str) -> Result<(), PluginError> {
                     }
                 }
                 at_statement_start = false;
+                i = end;
+            }
+            _ => i += 1,
+        }
+    }
+    Ok(())
+}
+
+/// Reject a call to any [`BLOCKED_FUNCTIONS`] function.
+///
+/// Only the call shape refuses — the name as a whole identifier
+/// immediately (modulo whitespace, which is all a stripped comment
+/// leaves behind) followed by `(`. The same words as column names,
+/// aliases or longer identifiers (`readfile2`, `xload_extension`)
+/// are legitimate plugin SQL, and string-literal content never
+/// reaches this scan: the caller passes the blanked text, whose
+/// literal interiors are spaces.
+fn ensure_no_blocked_function_calls(sql: &str) -> Result<(), PluginError> {
+    let bytes = sql.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\'' => i = skip_string_literal(bytes, i),
+            b if is_ident_start(b) => {
+                let end = ident_end(bytes, i);
+                let word = &sql[i..end];
+                if let Some(blocked) = BLOCKED_FUNCTIONS
+                    .iter()
+                    .find(|name| word.eq_ignore_ascii_case(name))
+                {
+                    let paren = skip_ws(bytes, end);
+                    if paren < bytes.len() && bytes[paren] == b'(' {
+                        return Err(PluginError::PermissionDenied(format!(
+                            "SQL function '{blocked}' is not allowed for plugins"
+                        )));
+                    }
+                }
                 i = end;
             }
             _ => i += 1,
