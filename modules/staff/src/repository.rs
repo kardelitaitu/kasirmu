@@ -61,7 +61,15 @@ impl<'a> StaffRepository<'a> {
     /// was rebuilt/restored outside the writers, and the rows can
     /// disagree on the credential hash and role a caller trusts.
     /// The query reads at most two rows, which is all the
-    /// ambiguity verdict needs.
+    /// ambiguity verdict needs. A second live row claiming the
+    /// same id under another SQLite storage type (a BLOB carrying
+    /// the id bytes, an integer/real whose cast spelling is the
+    /// id) refuses beside the text row for the same reason: text
+    /// equality never returns that twin, so without the claimant
+    /// check the lookup would present the text row's `pin_hash`
+    /// and role while another row claims the identity under
+    /// different ones. A type-variant row with no live text twin
+    /// still resolves for no spelling.
     pub fn get_user(&self, id: &str) -> Result<Option<User>, StaffError> {
         let rows = self.ns.own().query(
             "SELECT id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at
@@ -90,6 +98,16 @@ impl<'a> StaffRepository<'a> {
                 format!("user id {id} matches more than one row; identity is ambiguous"),
             ));
         }
+        if !rows.is_empty() {
+            self.refuse_type_variant_claimant(
+                "SELECT id FROM users
+                 WHERE typeof(id) <> 'text'
+                   AND CAST(id AS TEXT) = ?1 COLLATE BINARY
+                   AND deleted_at IS NULL LIMIT 1",
+                id,
+                "user",
+            )?;
+        }
         // Exact booleans only, as on the core projection doors: a stored
         // value outside {0, 1} is inactive to every `is_active = 1` gate,
         // so presenting it (pin_hash included) as active would split the
@@ -108,9 +126,9 @@ impl<'a> StaffRepository<'a> {
     /// as on [`Self::get_user`] — its grants revive only through
     /// the restore door, never through a plain lookup. The exact-id
     /// and duplicate-row rules are [`Self::get_user`]'s too: a
-    /// loosened collation or a first-row-wins duplicate would
-    /// present one role's permission grants under another
-    /// spelling's name.
+    /// loosened collation, a first-row-wins duplicate, or a
+    /// type-variant second row claiming the id would present one
+    /// role's permission grants under another spelling's name.
     pub fn get_role(&self, id: &str) -> Result<Option<Role>, StaffError> {
         let rows = self.ns.own().query(
             "SELECT id, name, description, permissions, created_at, updated_at
@@ -133,7 +151,45 @@ impl<'a> StaffRepository<'a> {
                 format!("role id {id} matches more than one row; identity is ambiguous"),
             ));
         }
+        if !rows.is_empty() {
+            self.refuse_type_variant_claimant(
+                "SELECT id FROM roles
+                 WHERE typeof(id) <> 'text'
+                   AND CAST(id AS TEXT) = ?1 COLLATE BINARY
+                   AND deleted_at IS NULL LIMIT 1",
+                id,
+                "role",
+            )?;
+        }
         Ok(rows.into_iter().next())
+    }
+
+    /// Refuse when a live row claims `id` under a non-text SQLite
+    /// storage type beside the text row a lookup would present:
+    /// `CAST(id AS TEXT)` names the BLOB/integer/real spellings
+    /// text equality cannot see, and the `typeof` arm keeps the
+    /// text row itself out of the claimant set. The caller only
+    /// asks beside a row it would present, so a lone type-variant
+    /// row still resolves for no spelling, and the live-only
+    /// filter mirrors the duplicate check it twins.
+    fn refuse_type_variant_claimant(
+        &self,
+        sql: &'static str,
+        id: &str,
+        entity: &'static str,
+    ) -> Result<(), StaffError> {
+        let claimants: Vec<()> = self
+            .ns
+            .own()
+            .query(sql, rusqlite::params![id], |_row| Ok(()))?;
+        if claimants.is_empty() {
+            Ok(())
+        } else {
+            Err(StaffError::validation(
+                "id",
+                format!("{entity} id {id} matches more than one row; identity is ambiguous"),
+            ))
+        }
     }
 }
 
