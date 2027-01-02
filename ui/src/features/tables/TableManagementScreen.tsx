@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { requiredLocalized } from '@/components';
 import { SectionDeleteConfirmation } from './SectionDeleteConfirmation';
 import { SectionTabs } from './SectionTabs';
@@ -625,15 +625,20 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const allTotal = activeTableList.length;
   const allOccupied = activeTableList.filter((t) => t.status === 'occupied').length;
 
+  const sectionCounts = useMemo(() => {
+    const countsBySection = new Map<string, { total: number; occupied: number }>();
+    for (const table of activeTableList) {
+      const key = table.section || 'Main';
+      const counts = countsBySection.get(key) ?? { total: 0, occupied: 0 };
+      counts.total += 1;
+      if (table.status === 'occupied') counts.occupied += 1;
+      countsBySection.set(key, counts);
+    }
+    return countsBySection;
+  }, [activeTableList]);
   const getSectionCounts = useCallback(
-    (secName: string) => {
-      const inSection = activeTableList.filter((t) => (t.section || 'Main') === secName);
-      return {
-        total: inSection.length,
-        occupied: inSection.filter((t) => t.status === 'occupied').length,
-      };
-    },
-    [activeTableList],
+    (secName: string) => sectionCounts.get(secName) ?? { total: 0, occupied: 0 },
+    [sectionCounts],
   );
 
   const handlePrintBillForTable = useCallback(async (t: Table) => {
