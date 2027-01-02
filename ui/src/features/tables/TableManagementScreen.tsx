@@ -590,9 +590,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     try {
       const full = await getHeldCartScoped(sessionToken, activeBill.id);
       if (!full) throw new Error('Held cart not found');
-      const parsed = parseHeldCartRecord(full.cart_data) as
-        | { lines?: unknown[]; customerName?: string; tableNumber?: string }
-        | null;
+      const parsed = parseHeldCartRecord(full.cart_data);
       if (!parsed) {
         // Refuse before any write: holding a replacement built from an
         // unreadable record and deleting the original loses the lines.
@@ -706,12 +704,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       ]);
       if (!srcFull || !destFull) throw new Error('Held carts not found');
 
-      const srcParsed = parseHeldCartRecord(srcFull.cart_data) as
-        | { lines?: unknown[]; customerName?: string; tableNumber?: string; guestCount?: string }
-        | null;
-      const destParsed = parseHeldCartRecord(destFull.cart_data) as
-        | { lines?: unknown[]; customerName?: string; tableNumber?: string; guestCount?: string; includedTaxMinor?: number }
-        | null;
+      const srcParsed = parseHeldCartRecord(srcFull.cart_data);
+      const destParsed = parseHeldCartRecord(destFull.cart_data);
       if (!srcParsed || !destParsed) {
         // One unreadable side refuses the merge: its lines would be dropped
         // while its total was still summed into the combined tab, and both
