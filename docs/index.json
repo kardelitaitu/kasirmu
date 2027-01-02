@@ -21241,7 +21241,7 @@
     "5. Handling a deletion/export request (operating procedure, today)",
     "6. Business dates, money, timestamps (§K invariants already true)"
    ],
-   "keywords": "api apps audit backup both cadangan cashier client cloud crates days delete device email exists hashes kasirmu key langganan licence license lisensi memos never opname path pengguna pos postgres purge retained rows server sinkronisasi src stock stok subscription sweep tenant tier users v1 window",
+   "keywords": "api apps audit backup both cadangan cashier client cloud crates days delete device email exists hashes kasirmu key langganan licence license lisensi memos never opname path pengguna pos postgres purge retained row server sinkronisasi src stock stok subscription sweep tenant tier users v1 window",
    "audited": "2026-10-11"
   },
   {
