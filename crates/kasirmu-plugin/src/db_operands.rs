@@ -160,3 +160,21 @@ pub(super) fn ensure_sql_nesting_within_budget(blanked: &str) -> Result<(), crat
     }
     Ok(())
 }
+
+/// Refuse statement text longer than `super::MAX_SQL_TEXT_BYTES`.
+/// Runs on the raw text before the caller copies/tokenises it for
+/// the lexical scans, so the refusal lands before validation has
+/// paid for the text several times over.
+pub(super) fn ensure_sql_text_within_budget(sql: &str) -> Result<(), crate::PluginError> {
+    if sql.len() > super::MAX_SQL_TEXT_BYTES {
+        return Err(crate::PluginError::PermissionDenied(format!(
+            "SQL text is {} bytes, which exceeds the maximum of {} bytes \
+             -- plugin statements are capped at {} bytes; split the \
+             statement or batch",
+            sql.len(),
+            super::MAX_SQL_TEXT_BYTES,
+            super::MAX_SQL_TEXT_BYTES
+        )));
+    }
+    Ok(())
+}

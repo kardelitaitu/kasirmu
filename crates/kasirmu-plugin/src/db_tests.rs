@@ -58,6 +58,36 @@ fn deeply_parenthesised_table_operand_is_refused_not_a_crash() {
     assert!(validate_sql(&literal, "plugin_4_test_").is_ok());
 }
 
+#[test]
+fn sql_text_over_cap_is_refused_and_at_cap_still_validates() {
+    // Every other plugin budget is capped (rows, result bytes, value
+    // bytes, columns, VM ops, nesting), but statement TEXT was not:
+    // validate_sql makes several full-length copies (BOM replace,
+    // comment strip, literal blanking, uppercase normalisation, token
+    // vec) and runs a dozen regex scans over each, so a statement far
+    // past anything a plugin can legitimately deliver -- a script file
+    // caps at 1 MiB, the Lua VM at 10 MiB, a package entry at 16 MiB --
+    // multiplied host memory and CPU before any engine limit could
+    // refuse it. The cap is that 16 MiB package-entry ceiling, so no
+    // deliverable statement or migration batch changes; one byte past
+    // it refuses as a permission error naming the cap. Comment filler
+    // keeps the at-cap validation cheap: the bytes still count toward
+    // the text length even though the comment strips away.
+    const CAP: usize = 16 * 1024 * 1024;
+    assert_eq!(MAX_SQL_TEXT_BYTES, CAP);
+    let head = "SELECT 1 --";
+    let at_cap = format!("{head}{}", "x".repeat(CAP - head.len()));
+    assert_eq!(at_cap.len(), CAP);
+    assert!(validate_sql(&at_cap, "plugin_4_test_").is_ok());
+
+    let over_cap = format!("{at_cap}x");
+    let result = validate_sql(&over_cap, "plugin_4_test_");
+    assert!(
+        matches!(&result, Err(PluginError::PermissionDenied(msg)) if msg.contains(&CAP.to_string())),
+        "over-cap SQL text must refuse as a permission error naming the cap, got: {result:?}"
+    );
+}
+
 // ── O-M47: the cached keyword regexes keep the WORD-BOUNDARY rule ──
 
 /// The keyword set is now compiled once into a `OnceLock` instead of once per

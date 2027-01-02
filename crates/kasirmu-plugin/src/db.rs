@@ -161,6 +161,17 @@ pub const MAX_STATEMENT_COLUMNS: usize = 2000;
 /// [`PluginError::PermissionDenied`], like every other plugin budget.
 pub const MAX_SQL_NESTING_DEPTH: usize = 512;
 
+/// Maximum length, in bytes, of one plugin statement (or one
+/// `execute` batch). Validation copies/tokenises the whole text
+/// several times and regex-scans each copy, so uncapped text
+/// multiplied host memory/CPU before any engine limit (a gigabyte
+/// by default) could refuse it. 16 MiB is the largest deliverable
+/// text -- script file 1 MiB, Lua VM 10 MiB, package entry (the
+/// migration-batch producer) 16 MiB -- so nothing legitimate
+/// changes; exceeding it refuses [`PluginError::PermissionDenied`]
+/// before the first copy.
+pub const MAX_SQL_TEXT_BYTES: usize = 16 * 1024 * 1024;
+
 /// Progress-handler granularity: the handler runs (and charges the
 /// budget) once per this many VM operations.
 const VM_OPS_PER_PROGRESS_TICK: i32 = 1_000;
@@ -607,6 +618,8 @@ fn sql_regex(pattern: &'static str) -> Regex {
 /// Returns `Ok(())` if validation passes, or `Err(PluginError::PermissionDenined)`
 /// with a descriptive message.
 pub fn validate_sql(sql: &str, prefix: &str) -> Result<(), PluginError> {
+    // Text budget first, before any copy (see MAX_SQL_TEXT_BYTES).
+    operands::ensure_sql_text_within_budget(sql)?;
     // SQLite's tokenizer skips a U+FEFF byte-order mark between
     // tokens, so `\u{feff}ROLLBACK` and `SELECT \u{feff}readfile(..)`
     // execute as their BOM-free spellings. The lexical scans below
