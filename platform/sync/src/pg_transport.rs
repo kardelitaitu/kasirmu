@@ -1147,6 +1147,14 @@ impl PgTransport {
             .map_err(|e| SyncError::Transport(format!("pg connection failed: {e}")))?;
 
         let (cursor_ts, cursor_id) = decode_pull_cursor(cursor);
+        // PostgreSQL infers cursor-only `$2` as `timestamptz`; bind a chrono
+        // value instead of the decoded String so tokio-postgres serializes the
+        // parameter with the matching wire type.
+        let cursor_ts = cursor_ts
+            .as_deref()
+            .map(str::parse::<chrono::DateTime<chrono::Utc>>)
+            .transpose()
+            .map_err(|e| SyncError::Transport(format!("invalid pull cursor timestamp: {e}")))?;
         let limit = PG_PULL_FETCH_LIMIT;
         let tenant = self.tenant_id.clone();
         // C3 S5: this install's own identity, or NULL when unpaired — the
