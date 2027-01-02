@@ -192,15 +192,20 @@ pub fn hash_plugin_set(registry: &PluginRegistry) -> u64 {
 ///   the plugin directory fail the plugin; a symlink that stays inside the
 ///   plugin directory is permitted because the canonical containment check is
 ///   the authoritative boundary.
-/// - One canonical file may be declared only once, under any spelling:
+/// - One file may be declared only once, under any spelling:
 ///   the manager executes every resolved script, and re-running a chunk
 ///   creates a distinct closure, so a duplicated declaration (or a
-///   symlink alias of an already-declared script) would register its
-///   `oz.on` handlers twice and fire them -- discount included -- twice
-///   per event. That is an author error, refused like a duplicate
-///   plugin id, not silently deduplicated: a signed plugin's digest
-///   covers the declared list, so quietly dropping an entry would
-///   surface as an unexplained signature failure instead.
+///   symlink or hard-link alias of an already-declared script) would
+///   register its `oz.on` handlers twice and fire them -- discount
+///   included -- twice per event. That is an author error, refused
+///   like a duplicate plugin id, not silently deduplicated: a signed
+///   plugin's digest covers the declared list, so quietly dropping an
+///   entry would surface as an unexplained signature failure instead.
+///   Identity is the canonical path plus, on Unix, the file itself
+///   (device/inode): hard-linked names have distinct canonical paths
+///   for one inode, so path identity alone resolves both. (Windows
+///   has no stable std file identity; the canonical-path check is
+///   the residual there, as with the extraction hard-link refusal.)
 ///
 /// Returns the resolved scripts — canonical path, plugin-relative
 /// name, and the bytes read exactly once — on success, or an error
@@ -217,6 +222,10 @@ fn resolve_plugin_scripts(
     })?;
 
     let mut resolved: Vec<LoadedScript> = Vec::new();
+    // File identities already declared, for the hard-link alias
+    // shape the canonical-path check below cannot see.
+    #[cfg(unix)]
+    let mut seen_identities: Vec<(u64, u64)> = Vec::new();
     for script in scripts {
         // Structural check first: reject traversal / absolute / drive / UNC.
         let safe = sanitise_entry_name(script)
@@ -238,16 +247,31 @@ fn resolve_plugin_scripts(
                 "script '{script}' resolves outside the plugin directory (symlink?)"
             )));
         }
-        // Duplicate identity is the canonical path, so an exact repeat
-        // and a symlink alias of an already-declared script refuse
-        // alike (see the fn docs: executing one file twice doubles
-        // its handler registrations). Checked before the read so the
+        // Duplicate identity is the canonical path and (Unix) the
+        // file itself, so an exact repeat, a symlink alias and a
+        // hard-link alias of an already-declared script refuse alike
+        // (see the fn docs: executing one file twice doubles its
+        // handler registrations). Checked before the read so the
         // duplicate bytes are never retained.
         if resolved.iter().any(|loaded| loaded.path == canonical) {
             return Err(PluginError::Manifest(format!(
                 "script '{script}' duplicates an earlier declaration of the same file \
                  — each script may be declared only once"
             )));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            let meta = std::fs::metadata(&canonical)
+                .map_err(|e| PluginError::Manifest(format!("script '{script}': {e}")))?;
+            let identity = (meta.dev(), meta.ino());
+            if seen_identities.contains(&identity) {
+                return Err(PluginError::Manifest(format!(
+                    "script '{script}' duplicates an earlier declaration of the same file \
+                     — each script may be declared only once"
+                )));
+            }
+            seen_identities.push(identity);
         }
         let relative_path = canonical
             .strip_prefix(&canonical_dir)
