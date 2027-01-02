@@ -85,37 +85,14 @@ pub(super) fn extract_target_operands(sql: &str, tables: &mut Vec<String>) {
                     }
                     // Optional `OR <conflict>` before the target.
                     if sql[start..operand_end].eq_ignore_ascii_case("OR")
-                        && let Some((conflict_start, conflict_end)) = word_at(bytes, operand_end) {
-                            let conflict = &sql[conflict_start..conflict_end];
-                            if ["ROLLBACK", "ABORT", "FAIL", "IGNORE", "REPLACE"]
-                                .iter()
-                                .any(|kw| conflict.eq_ignore_ascii_case(kw))
-                            {
-                                match word_at(bytes, conflict_end) {
-                                    Some((target_start, target_end)) => {
-                                        start = target_start;
-                                        operand_end = target_end;
-                                    }
-                                    None => {
-                                        i = end;
-                                        continue;
-                                    }
-                                }
-                            }
-                        }
-                }
-                if is_table && sql[start..operand_end].eq_ignore_ascii_case("IF") {
-                    // Optional `IF [NOT] EXISTS` before the target;
-                    // only the full form is skipped, mirroring
-                    // TABLE_PATTERN.
-                    let mut probe = operand_end;
-                    if let Some((next_start, next_end)) = word_at(bytes, probe)
-                        && sql[next_start..next_end].eq_ignore_ascii_case("NOT") {
-                            probe = next_end;
-                        }
-                    if let Some((exists_start, exists_end)) = word_at(bytes, probe)
-                        && sql[exists_start..exists_end].eq_ignore_ascii_case("EXISTS") {
-                            match word_at(bytes, exists_end) {
+                        && let Some((conflict_start, conflict_end)) = word_at(bytes, operand_end)
+                    {
+                        let conflict = &sql[conflict_start..conflict_end];
+                        if ["ROLLBACK", "ABORT", "FAIL", "IGNORE", "REPLACE"]
+                            .iter()
+                            .any(|kw| conflict.eq_ignore_ascii_case(kw))
+                        {
+                            match word_at(bytes, conflict_end) {
                                 Some((target_start, target_end)) => {
                                     start = target_start;
                                     operand_end = target_end;
@@ -126,6 +103,32 @@ pub(super) fn extract_target_operands(sql: &str, tables: &mut Vec<String>) {
                                 }
                             }
                         }
+                    }
+                }
+                if is_table && sql[start..operand_end].eq_ignore_ascii_case("IF") {
+                    // Optional `IF [NOT] EXISTS` before the target;
+                    // only the full form is skipped, mirroring
+                    // TABLE_PATTERN.
+                    let mut probe = operand_end;
+                    if let Some((next_start, next_end)) = word_at(bytes, probe)
+                        && sql[next_start..next_end].eq_ignore_ascii_case("NOT")
+                    {
+                        probe = next_end;
+                    }
+                    if let Some((exists_start, exists_end)) = word_at(bytes, probe)
+                        && sql[exists_start..exists_end].eq_ignore_ascii_case("EXISTS")
+                    {
+                        match word_at(bytes, exists_end) {
+                            Some((target_start, target_end)) => {
+                                start = target_start;
+                                operand_end = target_end;
+                            }
+                            None => {
+                                i = end;
+                                continue;
+                            }
+                        }
+                    }
                 }
                 i = push_table_operand(sql, start, operand_end, &[], tables);
             }
