@@ -369,17 +369,17 @@ impl Module for CountingDependency {
     }
 }
 
-/// Replay: starting an already-started kernel is idempotent. The
-/// kernel start-retry contract (a retry after a partial start must
-/// preserve the modules that already started) means a full replay
-/// skips every Started module instead of re-running its `on_start` --
-/// the safety property this pin exists for, since a promoted
+/// Replay: starting an already-started kernel is refused. The
+/// kernel start-retry contract resumes only after a partial start
+/// (preserving the modules that already started); a replay after a
+/// full start refuses instead of re-running any `on_start` -- the
+/// safety property this pin exists for, since a promoted
 /// purchasing `on_start` that re-registered receipt handlers could
-/// receive a purchase order twice. The replay must succeed without
-/// re-running hooks, leave the module Started, and a later clean
-/// stop must still work.
+/// receive a purchase order twice. The refusal must re-run no
+/// hooks, leave the module Started, and a later clean stop must
+/// still work.
 #[test]
-fn start_replay_is_idempotent_and_never_reruns_hooks() {
+fn start_replay_refuses_double_start_and_never_reruns_hooks() {
     use platform_kernel::ModuleStatus;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -400,12 +400,28 @@ fn start_replay_is_idempotent_and_never_reruns_hooks() {
     kernel.start_all().expect("first start_all");
     assert_eq!(starts.load(Ordering::SeqCst), 1);
 
-    kernel
+    let err = kernel
         .start_all()
-        .expect("replayed start_all is idempotent");
-    kernel
+        .expect_err("replayed start_all after a full start is refused");
+    assert!(
+        matches!(
+            err,
+            platform_kernel::KernelError::Internal(ref msg)
+                if msg == "kernel is already started; stop_all before starting again"
+        ),
+        "unexpected replay refusal: {err:?}"
+    );
+    let err = kernel
         .start_all()
-        .expect("second replayed start_all is idempotent");
+        .expect_err("second replayed start_all is refused the same way");
+    assert!(
+        matches!(
+            err,
+            platform_kernel::KernelError::Internal(ref msg)
+                if msg == "kernel is already started; stop_all before starting again"
+        ),
+        "unexpected replay refusal: {err:?}"
+    );
     assert_eq!(
         starts.load(Ordering::SeqCst),
         1,

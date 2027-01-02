@@ -318,10 +318,11 @@ fn missing_dependency_names_exact_dep_and_load_recovers_after_registration() {
 }
 
 #[test]
-fn lifecycle_replay_is_idempotent_and_restarts_after_stop() {
+fn lifecycle_replay_refuses_double_start_and_restarts_after_stop() {
     // Replay discipline under the kernel's retry semantics: a retried
-    // start_all skips already-started modules instead of refusing, so
-    // the property that matters is that no lifecycle hook re-runs on
+    // start_all after a FULL start is refused (only a retry after a
+    // partial start resumes), and the property that matters is that
+    // no lifecycle hook re-runs on
     // replay -- once issuance/redemption handlers register in on_load
     // or on_start, a replay that re-ran them could double-register a
     // redemption handler and debit a card twice for one sale. A stray
@@ -417,14 +418,30 @@ fn lifecycle_replay_is_idempotent_and_restarts_after_stop() {
         "stray load_all while started must not re-run on_load"
     );
 
-    // Replay: the retried start_all succeeds by skipping
-    // already-started modules, without re-running any on_start.
-    kernel
+    // Replay: the retried start_all after a full start is refused,
+    // without re-running any on_start.
+    let err = kernel
         .start_all()
-        .expect("replayed start_all is idempotent");
-    kernel
+        .expect_err("replayed start_all after a full start is refused");
+    assert!(
+        matches!(
+            err,
+            platform_kernel::KernelError::Internal(ref msg)
+                if msg == "kernel is already started; stop_all before starting again"
+        ),
+        "unexpected replay refusal: {err:?}"
+    );
+    let err = kernel
         .start_all()
-        .expect("second replayed start_all is idempotent");
+        .expect_err("second replayed start_all is refused the same way");
+    assert!(
+        matches!(
+            err,
+            platform_kernel::KernelError::Internal(ref msg)
+                if msg == "kernel is already started; stop_all before starting again"
+        ),
+        "unexpected replay refusal: {err:?}"
+    );
     assert!(kernel.is_started());
     assert_eq!(
         kernel.all_statuses().get("giftcards"),

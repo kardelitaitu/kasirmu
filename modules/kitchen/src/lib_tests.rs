@@ -161,17 +161,16 @@ fn missing_dependency_names_exact_dep_and_load_recovers_after_registration() {
 }
 
 #[test]
-fn lifecycle_replay_is_idempotent_and_restarts_after_stop() {
+fn lifecycle_replay_refuses_double_start_and_restarts_after_stop() {
     // Replay discipline for the promotion path: a second start_all
     // must not re-run on_start (which will spawn the SLA timer -- a
     // double start could leave two timers escalating the same
     // ticket), a stray load_all while started must neither fail nor
     // demote the module, and a stopped module must restart through a
-    // fresh load/start cycle. The kernel's start-retry contract (a
-    // retry after a partial start preserves modules that already
-    // started) makes a full replay skip every Started module instead
-    // of refusing it, so assert the no-re-run property directly with
-    // counting dependencies rather than a refusal. Registration
+    // fresh load/start cycle. The kernel's start-retry contract
+    // resumes only after a partial start; a replay after a full
+    // start is refused, and the counting dependencies pin that the
+    // refusal re-runs no hook. Registration
     // order is kitchen-first to pin that dependency order, not
     // registration order, drives the lifecycle.
     use std::sync::Arc;
@@ -229,12 +228,28 @@ fn lifecycle_replay_is_idempotent_and_restarts_after_stop() {
         Some(&platform_kernel::ModuleStatus::Started)
     );
 
-    kernel
+    let err = kernel
         .start_all()
-        .expect("replayed start_all is idempotent");
-    kernel
+        .expect_err("replayed start_all after a full start is refused");
+    assert!(
+        matches!(
+            err,
+            platform_kernel::KernelError::Internal(ref msg)
+                if msg == "kernel is already started; stop_all before starting again"
+        ),
+        "unexpected replay refusal: {err:?}"
+    );
+    let err = kernel
         .start_all()
-        .expect("second replayed start_all is idempotent");
+        .expect_err("second replayed start_all is refused the same way");
+    assert!(
+        matches!(
+            err,
+            platform_kernel::KernelError::Internal(ref msg)
+                if msg == "kernel is already started; stop_all before starting again"
+        ),
+        "unexpected replay refusal: {err:?}"
+    );
     assert_eq!(
         sales_starts.load(Ordering::SeqCst),
         1,

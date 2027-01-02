@@ -527,14 +527,23 @@ fn kernel_replay_and_restart_preserve_exact_grants() {
         Some(&platform_kernel::ModuleStatus::Started)
     );
 
-    // Replay: a retried `start_all` skips already-started modules, so
-    // the second call succeeds without re-running any `on_start` --
-    // the no-double-registration property this pin exists for, under
-    // the kernel's current retry semantics.
+    // Replay: a retried `start_all` after a full start is refused
+    // (only a retry after a partial start resumes), without
+    // re-running any `on_start` -- the no-double-registration
+    // property this pin exists for, under the kernel's current
+    // retry semantics.
     assert_eq!(sales_starts.load(std::sync::atomic::Ordering::SeqCst), 1);
-    kernel
+    let err = kernel
         .start_all()
-        .expect("replayed start_all is idempotent");
+        .expect_err("replayed start_all after a full start is refused");
+    assert!(
+        matches!(
+            err,
+            platform_kernel::KernelError::Internal(ref msg)
+                if msg == "kernel is already started; stop_all before starting again"
+        ),
+        "unexpected replay refusal: {err:?}"
+    );
     assert_eq!(
         sales_starts.load(std::sync::atomic::Ordering::SeqCst),
         1,
