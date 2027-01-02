@@ -651,17 +651,33 @@ export default function TerminalManagementScreen() {
     setOverridesError(null);
     setOverrideSaving(true);
     try {
-      await setTerminalOverrideScoped(sessionToken, editingId, featureKey, nextEnabled);
+      try {
+        await setTerminalOverrideScoped(sessionToken, editingId, featureKey, nextEnabled);
+      } catch {
+        if (writeSuperseded(sessionToken)) return;
+        // The write itself refused: undo the optimistic flip, or the
+        // switch keeps advertising a state the backend never stored.
+        setOverrides(previous);
+        setOverridesError(l10n.getString('terminal-error-override-update'));
+        return;
+      }
       if (writeSuperseded(sessionToken)) return;
-      const data = await listTerminalOverridesScoped(sessionToken, editingId);
-      if (writeSuperseded(sessionToken)) return;
-      setOverrides(asArray<typeof data[number]>(data));
-    } catch {
-      if (writeSuperseded(sessionToken)) return;
-      // The write or the refetch failed: undo the optimistic flip, or the
-      // switch keeps advertising a state the backend never stored.
-      setOverrides(previous);
-      setOverridesError(l10n.getString('terminal-error-override-update'));
+      try {
+        const data = await listTerminalOverridesScoped(sessionToken, editingId);
+        if (writeSuperseded(sessionToken)) return;
+        setOverrides(asArray<typeof data[number]>(data));
+      } catch {
+        if (writeSuperseded(sessionToken)) return;
+        // The write LANDED and only the reconciliation read failed.
+        // Rolling back here would advertise the state the backend no
+        // longer holds, and the update error would claim a refusal
+        // that never happened -- so keep the landed flip showing and
+        // report the read that actually failed. (A first-time override
+        // has no optimistic row to keep, per the note above; the load
+        // error is what tells the operator the list is unconfirmed
+        // until the dialog is reopened.)
+        setOverridesError(l10n.getString('terminal-error-overrides-load'));
+      }
     } finally {
       overrideSavingRef.current = false;
       setOverrideSaving(false);
