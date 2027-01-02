@@ -289,7 +289,14 @@ fn kds_placed_event(
 /// here too, not only at the producer: peers bind the claimed
 /// bumper exactly, so padding publishes trimmed and a blank or
 /// garbled claim publishes absent (the bump still goes out
-/// unattributed) rather than verbatim into a refused frame.
+/// unattributed) rather than verbatim into a refused frame. So
+/// is `occurred_at`, with the required-stamp outcome like the
+/// status and placed frames: it has no absent spelling and
+/// reconnect consumers order replayed events against the
+/// snapshot `generated_at` as text, so a blank, padded,
+/// garbled, pre-floor, or far-future stamp publishes nothing
+/// and a believable one publishes canonical, not an offset
+/// spelling that sorts on the wrong side.
 fn kds_line_bumped_event(
     item: &kasirmu_core::KdsLineItem,
     sale_id: &str,
@@ -300,6 +307,7 @@ fn kds_line_bumped_event(
     if kasirmu_core::KdsStatus::from_str(&item.item_status).is_none() {
         return None;
     }
+    let occurred_at = foundation::timestamp::bounded_stamp(&occurred_at).ok()?;
     Some(KdsSyncEvent::LineItemBumped(KdsLineItemBumped {
         kds_order_id: carried_identity(&item.kds_order_id)?,
         sale_id: carried_identity(sale_id)?,
