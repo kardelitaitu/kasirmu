@@ -20,6 +20,17 @@ export function updateTableDimensions(tables: Table[], tableId: string, width: n
   return tables.map((table) => (table.id === tableId ? { ...table, width, height } : table));
 }
 
+export function appendTableToCollections(
+  tables: Table[],
+  tablePool: Table[],
+  created: Table,
+): { tables: Table[]; tablePool: Table[] } {
+  return {
+    tables: appendTable(tables, created),
+    tablePool: appendTable(tablePool, created),
+  };
+}
+
 export function replaceTableInCollections(
   tables: Table[],
   tablePool: Table[],

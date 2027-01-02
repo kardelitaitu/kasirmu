@@ -18,7 +18,7 @@ import { findTableById } from './tableLookup';
 import { findTableBill, tableBillLabel, tableCustomerName } from './tableBillLookup';
 import { tableSectionName } from './tableSectionName';
 import {
-  appendTable,
+  appendTableToCollections,
   removeTableFromCollections,
   replaceTableById,
   replaceTableInCollections,
@@ -383,8 +383,9 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           created_at: '',
           updated_at: '',
         });
-        setTables((prev) => appendTable(prev, created));
-        setTablePool((prev) => appendTable(prev, created));
+        const nextCollections = appendTableToCollections(tables, tablePool, created);
+        setTables(nextCollections.tables);
+        setTablePool(nextCollections.tablePool);
       }
 
       if (trimmedSection && !sections.includes(trimmedSection)) {
