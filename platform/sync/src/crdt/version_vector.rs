@@ -81,6 +81,16 @@ impl<'de> Deserialize<'de> for VersionVector {
                     "version vector terminal identity must not be blank",
                 ));
             }
+            if terminal_id.chars().any(char::is_control) {
+                return Err(serde::de::Error::custom(
+                    "version vector terminal identity must not contain control characters",
+                ));
+            }
+            if terminal_id.chars().any(char::is_whitespace) {
+                return Err(serde::de::Error::custom(
+                    "version vector terminal identity must not contain whitespace",
+                ));
+            }
             if counter > 0 {
                 normalized.insert(terminal_id, counter);
             }

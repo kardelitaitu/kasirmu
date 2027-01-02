@@ -209,11 +209,14 @@ fn iter_yields_str_references_in_terminal_order() {
 /// ceiling itself is a legitimate counter.
 #[test]
 fn blank_terminal_identity_is_rejected() {
-    let result: Result<VersionVector, _> = serde_json::from_str(r#"{"":1}"#);
-    assert!(
-        result.is_err(),
-        "blank terminal identities must not enter causal state"
-    );
+    for terminal_id in ["", "   ", "term id", "term\t id", "term\u{7}id"] {
+        let raw = serde_json::json!({terminal_id: 1}).to_string();
+        let result: Result<VersionVector, _> = serde_json::from_str(&raw);
+        assert!(
+            result.is_err(),
+            "{terminal_id:?} terminal identities must not enter causal state"
+        );
+    }
 }
 
 #[test]
