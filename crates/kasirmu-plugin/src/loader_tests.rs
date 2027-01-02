@@ -721,6 +721,88 @@ fn fingerprint_ignores_permission_order_and_duplicates() {
     );
 }
 
+/// The fingerprint identifies the plugin SET, not where it happens to
+/// be installed or the order the directory walk returned it in: the
+/// manager logs it for an operator to compare across restarts, and
+/// the signature digest already names scripts by plugin-relative
+/// path for exactly this reproducibility. Hashing the canonical
+/// absolute script path (and registry order) made a moved install --
+/// same ids, versions, permissions and script bytes -- read as a
+/// changed set. Script identity still counts: renaming a script
+/// (same bytes, new relative name) must move the fingerprint.
+#[test]
+fn fingerprint_is_stable_across_install_location_and_registry_order() {
+    let first_root = kasirmu_test_support::tempdir();
+    write_plugin(
+        first_root.path(),
+        "alpha",
+        &["main.lua"],
+        &[("main.lua", "-- alpha bytes")],
+    );
+    write_plugin(
+        first_root.path(),
+        "beta",
+        &["rules/discount.lua"],
+        &[("rules/discount.lua", "-- beta bytes")],
+    );
+    let mut first = load_plugins(first_root.path()).unwrap();
+    assert_eq!(first.len(), 2);
+    let installed = hash_plugin_set(&first);
+
+    // Registry order is directory-iteration order, not behaviour:
+    // the manager id-sorts before executing hooks.
+    first.plugins.reverse();
+    assert_eq!(
+        hash_plugin_set(&first),
+        installed,
+        "registry order must not move the fingerprint"
+    );
+
+    // The identical set under a different root is the same set.
+    let second_root = kasirmu_test_support::tempdir();
+    write_plugin(
+        second_root.path(),
+        "alpha",
+        &["main.lua"],
+        &[("main.lua", "-- alpha bytes")],
+    );
+    write_plugin(
+        second_root.path(),
+        "beta",
+        &["rules/discount.lua"],
+        &[("rules/discount.lua", "-- beta bytes")],
+    );
+    let moved = load_plugins(second_root.path()).unwrap();
+    assert_eq!(
+        hash_plugin_set(&moved),
+        installed,
+        "install location must not move the fingerprint"
+    );
+
+    // A renamed script is a different declared set even with the
+    // same bytes: the relative name is part of the identity the
+    // signature covers, so it stays in the fingerprint.
+    let renamed_root = kasirmu_test_support::tempdir();
+    write_plugin(
+        renamed_root.path(),
+        "alpha",
+        &["renamed.lua"],
+        &[("renamed.lua", "-- alpha bytes")],
+    );
+    write_plugin(
+        renamed_root.path(),
+        "beta",
+        &["rules/discount.lua"],
+        &[("rules/discount.lua", "-- beta bytes")],
+    );
+    let renamed = load_plugins(renamed_root.path()).unwrap();
+    assert_ne!(
+        hash_plugin_set(&renamed),
+        installed,
+        "renaming a script must move the fingerprint"
+    );
+}
+
 /// Aggregate bounds: per-script (1 MiB) and per-manifest (64 scripts)
 /// caps do not bound the SET. `load_plugins` retains every script
 /// buffer in memory and the manager verifies signatures only after
