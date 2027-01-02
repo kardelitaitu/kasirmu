@@ -858,6 +858,70 @@ fn a_remote_table_status_is_applied_and_announced_once() {
 }
 
 #[test]
+fn a_garbled_stamp_status_change_is_not_rebroadcast_to_peers() {
+    use kasirmu_lan::TableStatusChanged;
+
+    // The receive arm refuses a garbled-stamp status frame whole:
+    // no producer mints a non-RFC-3339 stamp, and core's text-order
+    // freshness fallback would let "zzzz..." wedge the floor plan.
+    // But the frame was still re-broadcast raw to every other peer
+    // BEFORE that verdict -- the lease/claim arms defer for exactly
+    // this reason -- so this terminal forwarded a frame it had just
+    // judged unapplyable to peers whose older freshness rule would
+    // apply and store it. A frame no peer may legitimately apply
+    // must not be forwarded; a parseable one keeps the immediate
+    // re-broadcast (a peer holding the unique copy still needs it).
+    let probe = UplinkProbe::new();
+    probe
+        .manager
+        .open_store("store-pos")
+        .expect("open the store");
+    let table = kasirmu_core::Table {
+        id: "T1".to_string(),
+        name: "Table 1".to_string(),
+        capacity: 4,
+        pos_x: 0.0,
+        pos_y: 0.0,
+        shape: "square".to_string(),
+        width: 80.0,
+        height: 80.0,
+        status: "occupied".to_string(),
+        active_sale_id: None,
+        section: String::new(),
+        active: true,
+        sort_order: 0,
+        created_at: now(),
+        updated_at: now(),
+    };
+    probe.run(
+        &serde_json::to_string(&TableSyncEvent::StatusChanged(TableStatusChanged {
+            table: table.clone(),
+            occurred_at: "zzzz-not-a-stamp".to_string(),
+        }))
+        .expect("wire form"),
+    );
+    assert_eq!(
+        probe.broadcast_count(),
+        0,
+        "a garbled-stamp status frame must not be forwarded to peers"
+    );
+    assert!(probe.emit_names().is_empty());
+
+    probe.run(
+        &serde_json::to_string(&TableSyncEvent::StatusChanged(TableStatusChanged {
+            table,
+            occurred_at: now(),
+        }))
+        .expect("wire form"),
+    );
+    assert_eq!(
+        probe.broadcast_count(),
+        1,
+        "a parseable status frame keeps the immediate re-broadcast"
+    );
+}
+
+#[test]
 fn a_status_change_for_an_unknown_table_announces_nothing() {
     use kasirmu_lan::TableStatusChanged;
 
