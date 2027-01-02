@@ -698,6 +698,24 @@ pub fn verify_remote_topology_revision<'a>(
     let nodes: Vec<Value> = nodes.to_vec();
     let wires: Vec<Value> = wires.to_vec();
 
+    // Load-shape gate (I3): the editor load door keys every node
+    // and wire by `id` and refuses a stored diagram whose elements
+    // carry none, while the semantic gate below only judges ids
+    // that are present -- an id-less or non-object extra element
+    // is invisible to it. Applying such a signed diagram whole
+    // would overwrite the live diagram with one the editor can no
+    // longer load and advance the watermark past the corrected
+    // revision at the same number. Refuse whole here, where the
+    // refusal still leaves the watermark unmoved; every diagram
+    // the editor itself can load carries these ids by
+    // construction, so no legitimate publish is wedged.
+    crate::semantics::validate_load_shape(&nodes, &wires).map_err(|e| {
+        TopologyReplicationError::InvalidTopology {
+            revision: item.revision,
+            reason: e.to_string(),
+        }
+    })?;
+
     // Inner/outer revision equality (I3/I4): the envelope carries its
     // own `revision` and the live setting is stored byte-for-byte, so
     // `current_topology_revision` reads the inner number while the

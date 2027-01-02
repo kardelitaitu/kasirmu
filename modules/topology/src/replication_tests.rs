@@ -2732,3 +2732,94 @@ fn watermark_matches_branch_identity_exactly_not_by_column_collation() {
         5
     );
 }
+
+/// The editor load door keys every node and wire by `id` and
+/// refuses a stored diagram whose elements carry none
+/// (`validate_load_shape`); the semantic gate only judges ids
+/// that are PRESENT, so a signed diagram with an id-less (or
+/// non-object) extra node, or an id-less wire, verified whole,
+/// applied, and advanced the watermark -- after which the live
+/// diagram could no longer load in the editor and the corrected
+/// revision at the same number could only diverge. Refuse whole
+/// at verify, leaving the watermark unmoved so the legitimate
+/// revision still applies.
+#[test]
+fn id_less_diagram_element_refuses_instead_of_bricking_the_live_diagram() {
+    let config = test_config("branch-main", "tenant-1");
+    let legitimate = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+
+    // Each variant is the legitimate signed diagram with one
+    // element the load door cannot key, re-signed so the
+    // signature itself is valid.
+    let variants: Vec<(&str, Box<dyn Fn(&mut Value)>)> = vec![
+        (
+            "node without id",
+            Box::new(|envelope: &mut Value| {
+                envelope["nodes"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"type": "hardware", "name": "Printer"}));
+            }),
+        ),
+        (
+            "non-object node",
+            Box::new(|envelope: &mut Value| {
+                envelope["nodes"].as_array_mut().unwrap().push(json!(42));
+            }),
+        ),
+        (
+            "wire without id",
+            Box::new(|envelope: &mut Value| {
+                envelope["wires"][0].as_object_mut().unwrap().remove("id");
+            }),
+        ),
+    ];
+
+    for (label, mutate) in variants {
+        let mut poisoned = legitimate.clone();
+        let mut envelope: Value =
+            serde_json::from_str(poisoned.diagram.as_deref().unwrap()).unwrap();
+        mutate(&mut envelope);
+        let diagram = serde_json::to_string(&envelope).unwrap();
+        poisoned.signature = Some(sign_topology_revision_payload(
+            TEST_KEY,
+            &canonical_topology_revision_payload(
+                "tenant-1",
+                "org-hq",
+                "branch-main",
+                1,
+                None,
+                &diagram,
+            ),
+        ));
+        poisoned.diagram = Some(diagram);
+
+        let mut conn = fresh_conn();
+        let err = apply_single_replicated_revision(&mut conn, &poisoned, &config)
+            .expect_err(&format!("{label}: id-less element must refuse whole"));
+        assert!(
+            matches!(
+                err,
+                TopologyReplicationError::InvalidTopology { revision: 1, .. }
+            ),
+            "{label}: expected InvalidTopology refusal, got {err:?}"
+        );
+        assert_eq!(
+            get_local_topology_watermark(&conn, "branch-main").unwrap(),
+            0,
+            "{label}: refusal must not advance the watermark"
+        );
+
+        let outcome = apply_single_replicated_revision(&mut conn, &legitimate, &config)
+            .unwrap_or_else(|e| panic!("{label}: legitimate revision must still apply: {e:?}"));
+        assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 1 });
+    }
+}
