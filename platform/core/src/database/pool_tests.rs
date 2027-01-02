@@ -76,6 +76,24 @@ fn pool_open_file_fails_with_invalid_path() {
     assert!(result.is_err());
 }
 
+#[cfg(unix)]
+#[test]
+fn pool_open_refuses_symlink_before_touching_target() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("target.sqlite");
+    let link = dir.path().join("link.sqlite");
+    symlink(&target, &link).unwrap();
+
+    let result = Pool::open(link.to_str().unwrap());
+    assert!(result.is_err(), "database symlink must be refused");
+    assert!(
+        !target.exists(),
+        "refusing a symlink must not create or modify its target"
+    );
+}
+
 #[test]
 fn pool_conn_lock_reentrant() {
     let pool = Pool::open_in_memory().unwrap();
