@@ -74,6 +74,8 @@ Known hazard, pinned not fixed: unfreeze judges the status string alone (no expi
 
 Known hazard, pinned not fixed: the issue door judges `created_by` by `trim().is_empty()` alone, so an invisible-only, control-only, invisible/control-bearing, or edge-padded issuer identity mints stored value. `created_by` is caller-supplied (the bridge issue command does not stamp the session user over it) and core stores it verbatim, so minted value can be attributed to an issuer nobody can read, a padded spelling no exact staff-id lookup matches, or an invisible-bearing twin of a real staff id -- the issuer twin of the control/invisible card number the issue door now refuses. The durable fix judges `created_by` with the same identity classifiers in the foundation validator and stamps the session user at the bridge. Pinned by `issue_door_admits_invisible_or_control_only_created_by`.
 
+Known hazard, pinned not fixed: the issue door's invisible-character refusal enumerates six code points (U+00AD, U+200B-U+200D, U+2060, U+FEFF), so other invisible format characters (U+061C, U+206A-U+206F, U+FFF9, variation selectors, tag characters, U+034F, U+180E) still mint -- a visually identical twin beside the plain card number under the exact UNIQUE constraint, two balances behind what reads as one bearer credential, or an invisible-only number that is effectively a blank credential. The durable fix refuses the format-character class in the foundation validator instead of enumerating code points. Pinned by `issue_door_admits_invisible_format_characters_outside_the_refused_set`.
+
 ## Promotion Checklist
 
 - [x] Domain surface in `models.rs` — the six `GiftCard*` types and the pure

@@ -3315,3 +3315,75 @@ fn redemption_doors_bound_a_single_tender_against_the_money_ceiling() {
         "replay refuses a near-oversized amount too"
     );
 }
+
+#[test]
+fn issue_door_admits_invisible_format_characters_outside_the_refused_set() {
+    // Hazard pin, not a contract: the issue door refuses control
+    // characters and a fixed invisible set (U+00AD, U+200B..U+200D,
+    // U+2060, U+FEFF) in the card number, but other invisible format
+    // characters are in neither that set nor `char::is_control`, so
+    // they still mint. Core stores the trimmed spelling verbatim
+    // under an exact UNIQUE constraint, so `GC-1` carrying one of
+    // these is a second row an operator cannot tell apart from the
+    // plain card on screen or paper: two balances behind what reads
+    // as one bearer credential, and a redemption presented against
+    // the visible number can debit the twin the presenter never
+    // meant (or refuse on the empty twin while the funded card sits
+    // beside it). An invisible-only number from this set is also an
+    // effectively blank credential the blank-identity check cannot
+    // see. The durable fix widens the foundation validator's
+    // invisible set to the format-character class (or refuses every
+    // `Cf`/variation-selector/tag character) rather than enumerating
+    // six code points; when it lands, the Ok assertions below flip
+    // deliberately to `card_number` refusals.
+    let base = IssueGiftCardInput {
+        card_number: "GC-1".into(),
+        initial_amount_minor: 5_000,
+        currency: "IDR".into(),
+        issued_to: None,
+        created_by: "staff-1".into(),
+        expiry_date: None,
+    };
+    let with_card_number = |card_number: &str| {
+        let mut input = base.clone();
+        input.card_number = card_number.into();
+        models::validate_issue_input(&input)
+    };
+
+    for card_number in [
+        // Invisible-bearing twins of the plain number: arabic letter
+        // mark, deprecated format controls, interlinear annotation
+        // anchor, variation selector, tag space, combining grapheme
+        // joiner, mongolian vowel separator.
+        "GC\u{061c}-1",
+        "GC\u{206a}-1",
+        "GC\u{206f}-1",
+        "GC\u{fff9}-1",
+        "GC\u{fe0f}-1",
+        "GC\u{e0020}-1",
+        "GC\u{034f}-1",
+        "GC\u{180e}-1",
+        // Invisible-only: an effectively blank bearer credential.
+        "\u{206a}",
+        "\u{fe0f}",
+    ] {
+        assert_eq!(
+            with_card_number(card_number).unwrap(),
+            "IDR",
+            "hazard: card number {card_number:?} mints stored value"
+        );
+        assert_ne!(card_number, "GC-1");
+    }
+
+    // Controls: the refused set still refuses on `card_number`, and
+    // the plain spelling issues, so the admissions above are the
+    // unenumerated code points, not a blanket Ok.
+    for refused in ["GC\u{200b}-1", "GC\u{feff}-1", "\u{200b}"] {
+        assert_eq!(
+            refusal_field(with_card_number(refused)),
+            "card_number",
+            "enumerated invisible {refused:?} still refuses"
+        );
+    }
+    assert_eq!(with_card_number("GC-1").unwrap(), "IDR");
+}
