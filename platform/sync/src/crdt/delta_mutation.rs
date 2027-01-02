@@ -32,6 +32,7 @@ NOT ADOPTED 2026-10-04, and the reason changed: the crdt_delta blob was NOT reti
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use foundation::identity::classify_identity;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -65,11 +66,21 @@ impl DeltaMutation {
         terminal_id: impl Into<String>,
         clock: LamportClock,
     ) -> Self {
+        let terminal_id = terminal_id.into();
+        assert!(
+            classify_identity(&terminal_id).is_ok(),
+            "delta terminal identity must be valid"
+        );
+        assert_eq!(
+            terminal_id,
+            clock.terminal_id(),
+            "delta terminal identity must match its clock"
+        );
         Self {
             movement_id: movement_id.into(),
             sku: sku.into(),
             quantity,
-            terminal_id: terminal_id.into(),
+            terminal_id,
             clock,
         }
     }
@@ -100,6 +111,12 @@ impl DeltaMutation {
             if identity.trim().is_empty() {
                 return Err(DeltaError::EmptyIdentity(field));
             }
+            if field == "terminal_id" && classify_identity(identity).is_err() {
+                return Err(DeltaError::MalformedIdentity(field));
+            }
+        }
+        if delta.terminal_id != delta.clock.terminal_id() {
+            return Err(DeltaError::TerminalClockMismatch);
         }
         Ok(delta)
     }
@@ -141,6 +158,12 @@ pub enum DeltaError {
     /// An identity field (`movement_id`, `sku`) was empty.
     #[error("invalid delta payload: {0} must not be empty")]
     EmptyIdentity(&'static str),
+    /// An identity contains whitespace or control characters.
+    #[error("invalid delta payload: {0} is malformed")]
+    MalformedIdentity(&'static str),
+    /// The delta and its Lamport clock name different terminals.
+    #[error("invalid delta payload: terminal_id does not match clock.terminal_id")]
+    TerminalClockMismatch,
 }
 
 /// Merge local and remote deltas into one deterministic, idempotent set.
