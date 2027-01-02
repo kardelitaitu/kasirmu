@@ -641,6 +641,72 @@ fn pc2_typed_migrate_local_api_secret_reencrypts_legacy_once() {
 }
 
 #[test]
+fn typed_hardware_and_currency_closed_sets_reject_unknown_and_preserve() {
+    let conn = fresh();
+    Settings::set_printer_paper_size(&conn, "80").unwrap();
+    let err = Settings::set_printer_paper_size(&conn, "legal")
+        .expect_err("unknown paper size must reject");
+    assert!(
+        matches!(err, PlatformError::Validation { field, .. } if field == keys::PRINTER_PAPER_SIZE)
+    );
+    assert_eq!(Settings::get_printer_paper_size(&conn).unwrap(), "80");
+
+    Settings::set_scanner_input_mode(&conn, "auto").unwrap();
+    let err = Settings::set_scanner_input_mode(&conn, "camera")
+        .expect_err("unknown scanner mode must reject");
+    assert!(
+        matches!(err, PlatformError::Validation { field, .. } if field == keys::SCANNER_INPUT_MODE)
+    );
+    assert_eq!(Settings::get_scanner_input_mode(&conn).unwrap(), "auto");
+
+    Settings::set_currency_decimal_separator(&conn, "dot").unwrap();
+    let err = Settings::set_currency_decimal_separator(&conn, "semicolon")
+        .expect_err("unknown decimal separator must reject");
+    assert!(
+        matches!(err, PlatformError::Validation { field, .. } if field == keys::CURRENCY_DECIMAL_SEPARATOR)
+    );
+    assert_eq!(
+        Settings::get_currency_decimal_separator(&conn).unwrap(),
+        "dot"
+    );
+
+    Settings::set_currency_thousands_separator(&conn, "comma").unwrap();
+    let err = Settings::set_currency_thousands_separator(&conn, "semicolon")
+        .expect_err("unknown thousands separator must reject");
+    assert!(
+        matches!(err, PlatformError::Validation { field, .. } if field == keys::CURRENCY_THOUSANDS_SEPARATOR)
+    );
+    assert_eq!(
+        Settings::get_currency_thousands_separator(&conn).unwrap(),
+        "comma"
+    );
+}
+
+#[test]
+fn typed_currency_format_rejects_unknown_value_and_preserves_existing() {
+    let conn = fresh();
+    Settings::set_currency_format(&conn, "symbol").unwrap();
+    let err = Settings::set_currency_format(&conn, "bogus")
+        .expect_err("unknown currency format must be rejected");
+    assert!(
+        matches!(err, PlatformError::Validation { field, .. } if field == keys::CURRENCY_FORMAT)
+    );
+    assert_eq!(Settings::get_currency_format(&conn).unwrap(), "symbol");
+}
+
+#[test]
+fn typed_printer_connection_rejects_unknown_value_and_preserves_existing() {
+    let conn = fresh();
+    Settings::set_printer_connection(&conn, "usb").unwrap();
+    let err = Settings::set_printer_connection(&conn, "bogus")
+        .expect_err("unknown printer connection must be rejected");
+    assert!(
+        matches!(err, PlatformError::Validation { field, .. } if field == keys::PRINTER_CONNECTION)
+    );
+    assert_eq!(Settings::get_printer_connection(&conn).unwrap(), "usb");
+}
+
+#[test]
 fn pc2_typed_migrate_local_api_secret_leaves_ciphertext_untouched() {
     let conn = fresh();
     Settings::set_local_api_secret(&conn, "already-encrypted-fixture").unwrap();

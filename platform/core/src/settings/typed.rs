@@ -396,7 +396,12 @@ impl Settings {
 
     /// Set printer connection type.
     pub fn set_printer_connection(conn: &Connection, val: &str) -> Result<(), PlatformError> {
-        Self::set(conn, keys::PRINTER_CONNECTION, val)
+        Self::set_choice(
+            conn,
+            keys::PRINTER_CONNECTION,
+            val,
+            &["auto", "network", "usb", "serial", "bluetooth", "disabled"],
+        )
     }
 
     /// Printer device path.
@@ -416,7 +421,12 @@ impl Settings {
 
     /// Set printer paper size.
     pub fn set_printer_paper_size(conn: &Connection, val: &str) -> Result<(), PlatformError> {
-        Self::set(conn, keys::PRINTER_PAPER_SIZE, val)
+        Self::set_choice(
+            conn,
+            keys::PRINTER_PAPER_SIZE,
+            val,
+            &["58", "80", "a4", "letter"],
+        )
     }
 
     // ── Scanner settings ─────────────────────────────────────────
@@ -438,7 +448,12 @@ impl Settings {
 
     /// Set scanner input mode.
     pub fn set_scanner_input_mode(conn: &Connection, val: &str) -> Result<(), PlatformError> {
-        Self::set(conn, keys::SCANNER_INPUT_MODE, val)
+        Self::set_choice(
+            conn,
+            keys::SCANNER_INPUT_MODE,
+            val,
+            &["keyboard", "serial", "auto", "none"],
+        )
     }
 
     // ── Credit settings ──────────────────────────────────────────
@@ -880,7 +895,7 @@ impl Settings {
 
     /// Set the currency display format.
     pub fn set_currency_format(conn: &Connection, fmt: &str) -> Result<(), PlatformError> {
-        Self::set(conn, keys::CURRENCY_FORMAT, fmt)
+        Self::set_choice(conn, keys::CURRENCY_FORMAT, fmt, &["symbol", "code"])
     }
 
     /// Get the currency symbol position: `"prefix"` or `"suffix"`.
@@ -890,7 +905,12 @@ impl Settings {
 
     /// Set the currency symbol position.
     pub fn set_currency_symbol_position(conn: &Connection, pos: &str) -> Result<(), PlatformError> {
-        Self::set(conn, keys::CURRENCY_SYMBOL_POSITION, pos)
+        Self::set_choice(
+            conn,
+            keys::CURRENCY_SYMBOL_POSITION,
+            pos,
+            &["prefix", "suffix"],
+        )
     }
 
     /// Get the decimal separator: `"dot"` or `"comma"`.
@@ -903,7 +923,12 @@ impl Settings {
         conn: &Connection,
         sep: &str,
     ) -> Result<(), PlatformError> {
-        Self::set(conn, keys::CURRENCY_DECIMAL_SEPARATOR, sep)
+        Self::set_choice(
+            conn,
+            keys::CURRENCY_DECIMAL_SEPARATOR,
+            sep,
+            &["dot", "comma", "none"],
+        )
     }
 
     /// Get the thousands separator: `"comma"`, `"dot"`, `"space"`, or `"none"`.
@@ -916,7 +941,12 @@ impl Settings {
         conn: &Connection,
         sep: &str,
     ) -> Result<(), PlatformError> {
-        Self::set(conn, keys::CURRENCY_THOUSANDS_SEPARATOR, sep)
+        Self::set_choice(
+            conn,
+            keys::CURRENCY_THOUSANDS_SEPARATOR,
+            sep,
+            &["comma", "dot", "space", "none"],
+        )
     }
 
     // ── LAN Server PSK (secret — encrypted at rest) ─────────────
