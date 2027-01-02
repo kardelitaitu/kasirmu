@@ -208,7 +208,12 @@ impl Settings {
         conn: &Connection,
         val: &str,
     ) -> Result<(), PlatformError> {
-        Self::set(conn, keys::RECEIPT_DECIMAL_SEP, val)
+        Self::set_choice(
+            conn,
+            keys::RECEIPT_DECIMAL_SEP,
+            val,
+            &["dot", "comma", "none"],
+        )
     }
 
     /// Whether to show the tax line on receipts.
@@ -241,7 +246,12 @@ impl Settings {
 
     /// Set the paper width.
     pub fn set_receipt_paper_width(conn: &Connection, val: &str) -> Result<(), PlatformError> {
-        Self::set(conn, keys::RECEIPT_PAPER_WIDTH, val)
+        Self::set_choice(
+            conn,
+            keys::RECEIPT_PAPER_WIDTH,
+            val,
+            &["standard", "narrow"],
+        )
     }
 
     /// Whether to show the table number on cart and receipts.
@@ -280,6 +290,23 @@ impl Settings {
             });
         }
         Self::set(conn, key, &value.to_string())
+    }
+
+    /// Store a closed-set string setting after validating the requested value.
+    /// Validation runs before any write, preserving the previous value on error.
+    fn set_choice(
+        conn: &Connection,
+        key: &'static str,
+        value: &str,
+        allowed: &[&str],
+    ) -> Result<(), PlatformError> {
+        if !allowed.contains(&value) {
+            return Err(PlatformError::Validation {
+                field: key,
+                message: format!("must be one of {}; got {value:?}", allowed.join(", ")),
+            });
+        }
+        Self::set(conn, key, value)
     }
 
     /// Margin from paper top edge in mm. Default `"0"`.
@@ -357,7 +384,7 @@ impl Settings {
 
     /// Set the tax rounding mode (`"half_up"` or `"truncate"`).
     pub fn set_tax_rounding_mode(conn: &Connection, val: &str) -> Result<(), PlatformError> {
-        Self::set(conn, keys::TAX_ROUNDING_MODE, val)
+        Self::set_choice(conn, keys::TAX_ROUNDING_MODE, val, &["half_up", "truncate"])
     }
 
     // ── Printer settings ─────────────────────────────────────────

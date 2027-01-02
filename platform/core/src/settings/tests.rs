@@ -384,6 +384,25 @@ fn set_receipt_decimal_separator_comma() {
 }
 
 #[test]
+fn typed_receipt_setters_reject_unknown_values_without_overwriting() {
+    let conn = fresh();
+    Settings::set_receipt_decimal_separator(&conn, "comma").unwrap();
+    Settings::set_receipt_paper_width(&conn, "narrow").unwrap();
+    Settings::set_tax_rounding_mode(&conn, "truncate").unwrap();
+
+    assert!(Settings::set_receipt_decimal_separator(&conn, "semicolon").is_err());
+    assert!(Settings::set_receipt_paper_width(&conn, "wide").is_err());
+    assert!(Settings::set_tax_rounding_mode(&conn, "bankers").is_err());
+
+    assert_eq!(
+        Settings::get_receipt_decimal_separator(&conn).unwrap(),
+        "comma"
+    );
+    assert_eq!(Settings::get_receipt_paper_width(&conn).unwrap(), "narrow");
+    assert_eq!(Settings::get_tax_rounding_mode(&conn).unwrap(), "truncate");
+}
+
+#[test]
 fn receipt_show_tax_default_true() {
     let conn = fresh();
     assert!(Settings::get_receipt_show_tax(&conn).unwrap());
