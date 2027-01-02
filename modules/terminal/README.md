@@ -23,6 +23,8 @@ The Terminal module manages registered POS terminals: device registration, heart
 | Dependencies | `[]`                   |
 | Permissions  | `terminal:view`, `terminal:edit` |
 
+Mirror-only: the device-claimant count at `get_terminal` also names type-variant spellings of the same device claim — a BLOB twin carrying the device bytes, or an integer/real twin whose cast spelling is the device identity — so a rebuilt table without the UNIQUE declaration cannot hide a second claimant from text equality; an ambiguous claimant set refuses instead of resolving to one terminal. Pinned by `get_terminal_refuses_type_variant_device_claimants`.
+
 ## Lifecycle
 
 The module implements `foundation::contracts::Module`. Its lifecycle hooks are currently **stubs** — each logs a message and returns `Ok(())`; none touch the database or event bus yet:

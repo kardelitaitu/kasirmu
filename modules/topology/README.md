@@ -93,3 +93,5 @@ Registered with the kernel during application setup in
 only log; the domain bodies are called directly by the bridge doors.
 
 The pin/unpin pruning warning is a biconditional with what the next retention sweep actually drops: while duplicate revision rows exist at other revisions of the branch (which make the sweep refuse that branch whole and deflate nothing), unpinning warns of no pruning, however far past the budget the row sits. Pinned by the duplicate-row pin-warning tests in `topology_revision_tests.rs`.
+
+The retention sweep isolates a corrupt branch instead of wedging every branch: a non-TEXT or invalid-UTF-8 stored `branch_id`, a duplicate revision identity, a corrupt cutoff spelling, or a faulting deflation UPDATE refuses that branch alone (its snapshots stay, first refusal surfaces after the sweep) while every readable branch still deflates; a missing table still faults the whole sweep. Pinned by `sweep_isolates_a_corrupt_branch_id_and_still_deflates_healthy_branches`.
