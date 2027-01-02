@@ -2001,6 +2001,7 @@ fn duplicate_identity_rows_refuse_at_both_balance_doors() {
              ('gc-single', 'GC-SINGLE', 7000, 7000, 'IDR', 'active', '', '2025-01-01', '2025-01-01');",
     )
     .unwrap();
+    seed_customer(&conn, "cust-single", "Holder");
     let repo = LoyaltyRepository::new(&conn);
 
     for customer_id in ["cust-dup", "cust-same"] {
@@ -2131,6 +2132,7 @@ fn exact_match_ignores_column_collation_at_both_balance_doors() {
                  ('gc-pad', 'GC-PAD ', 7000, 7000, 'IDR', 'active', '', '2025-01-01', '2025-01-01');"
         ))
         .unwrap();
+        seed_customer(&conn, "cust-Coll", "Holder");
         let repo = LoyaltyRepository::new(&conn);
 
         // Exact spellings still resolve their own balances.
@@ -2236,6 +2238,7 @@ fn numeric_affinity_identity_never_resolves_a_balance() {
         );
     }
 
+    seed_customer(&conn, "cust-text", "Holder");
     let repo = LoyaltyRepository::new(&conn);
     // Neither the issued spelling nor any numeric variant of it may
     // reach the integer-stored row's balance.
@@ -2314,6 +2317,7 @@ fn duplicate_row_id_refuses_at_both_balance_doors() {
              ('gc-lone', 'GC-ID-LONE', 7000, 7000, 'IDR', 'active', '', '2025-01-01', '2025-01-01');",
     )
     .unwrap();
+    seed_customer(&conn, "cust-id-lone", "Holder");
     let repo = LoyaltyRepository::new(&conn);
 
     for customer_id in ["cust-id-a", "cust-id-b"] {
@@ -2486,6 +2490,7 @@ fn duplicate_handle_count_uses_column_equality_at_both_balance_doors() {
             },
         ))
         .unwrap();
+        seed_customer(&conn, "cust-eq-lone", "Holder");
         let repo = LoyaltyRepository::new(&conn);
 
         // Both spellings name a handle the id-keyed writes cannot tell
@@ -2627,7 +2632,8 @@ fn type_variant_erased_holder_forfeits_spendable_points() {
              (5678.0, 'Real', '2026-01-01T00:00:00.000Z'),
              (CAST('cust-blob-live' AS BLOB), 'Live', NULL),
              (CAST('cust-blob-zero' AS BLOB), 'Zero', '2026-01-01T00:00:00.000Z'),
-             (9999.5, 'Fraction', '2026-01-01T00:00:00.000Z');",
+             (9999.5, 'Fraction', '2026-01-01T00:00:00.000Z'),
+             ('9999', 'Fraction Live', NULL);",
     )
     .unwrap();
     // The variant seeds really are stored non-text, or this proves nothing.
@@ -2679,4 +2685,48 @@ fn type_variant_erased_holder_forfeits_spendable_points() {
     assert_eq!(zeroed.lifetime_points, 2000);
     let fraction = repo.get_account_by_customer("9999").unwrap().unwrap();
     assert_eq!(fraction.points, 500);
+}
+
+// -- Bug: spendable points with no holder row projected as live -------
+//
+// The erased-holder refusal above only fires when a tombstone row
+// exists. An account whose holder row is gone entirely -- hard-deleted
+// or lost in an FK-off restore, the same rebuilt-table premise as the
+// duplicate-row refusals (`customer_id` REFERENCES customers(id)) --
+// projected its points as a spendable balance for a customer who does
+// not exist. The core doors already judge this state: `require_unerased`
+// refuses a missing customer as NotFound before crediting or spending,
+// so this door must not present the orphaned balance as live. Scoped
+// to the spendable balance like the erasure forfeit: a zero balance
+// still projects its lifetime accounting, and a live holder is
+// unaffected.
+#[test]
+fn spendable_points_without_a_holder_row_refuse_as_orphaned() {
+    let conn = fresh();
+    conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+    seed_loyalty_account(&conn, "acct-orphan", "cust-orphan", 500, 2000);
+    seed_loyalty_account(&conn, "acct-orphan-zero", "cust-orphan-zero", 0, 2000);
+    seed_customer(&conn, "cust-held", "Held");
+    seed_loyalty_account(&conn, "acct-held", "cust-held", 500, 2000);
+    let repo = LoyaltyRepository::new(&conn);
+
+    let err = repo.get_account_by_customer("cust-orphan").unwrap_err();
+    assert!(
+        matches!(
+            err,
+            LoyaltyError::NotFound { entity, ref id }
+                if entity == "customer" && id == "cust-orphan"
+        ),
+        "spendable points without a holder row must refuse, got {err:?}"
+    );
+
+    let zeroed = repo
+        .get_account_by_customer("cust-orphan-zero")
+        .unwrap()
+        .unwrap();
+    assert_eq!(zeroed.points, 0);
+    assert_eq!(zeroed.lifetime_points, 2000);
+
+    let held = repo.get_account_by_customer("cust-held").unwrap().unwrap();
+    assert_eq!(held.points, 500);
 }

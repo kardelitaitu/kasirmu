@@ -152,7 +152,12 @@ impl<'a> LoyaltyRepository<'a> {
     /// type (BLOB, INTEGER, integral REAL) as the same rendered
     /// identity, the twin of the CRM door's type-variant erased
     /// refusal: a TEXT-only match let forfeited points project
-    /// beside such a tombstone.
+    /// beside such a tombstone. Spendable points with no holder
+    /// row at all refuse likewise, as `NotFound`: `customer_id`
+    /// references `customers(id)`, so an orphaned account arrived
+    /// by bypassing that foreign key (hard delete, FK-off
+    /// restore), and the core credit/spend doors already refuse
+    /// a missing customer rather than act on the balance.
     pub fn get_account_by_customer(
         &self,
         customer_id: &str,
@@ -222,29 +227,39 @@ impl<'a> LoyaltyRepository<'a> {
         // match above, widened only to the same rendered identity
         // stored in a non-text type (BLOB/INTEGER/integral REAL),
         // as the CRM door judges its type-variant tombstones, and
-        // `erased_at` non-NULL is the only erased spelling. A zero
+        // `erased_at` non-NULL is the only erased spelling. No
+        // matching holder row at all is the same refusal one step
+        // further: the balance is orphaned, and the core doors
+        // refuse a missing customer rather than spend it. A zero
         // balance skips the read: nothing spendable survived, and
         // lifetime accounting is the erasure's to keep.
         if account.points > 0 {
             // namespace: cross-vertical read customers granted (loyalty judges holder erasure but crm owns the table)
-            let erased = self.ns.read(CRM)?.query_try(
-                "SELECT 1 FROM customers
+            let holders = self.ns.read(CRM)?.query_try(
+                "SELECT COUNT(*), COALESCE(SUM(erased_at IS NOT NULL), 0)
+                 FROM customers
                  WHERE (id = ?1 COLLATE BINARY
                         OR (typeof(id) <> 'text'
                             AND CAST(id AS TEXT) = ?1 COLLATE BINARY)
                         OR (typeof(id) = 'real'
                             AND id = CAST(id AS INTEGER)
                             AND CAST(CAST(id AS INTEGER) AS TEXT)
-                                = ?1 COLLATE BINARY))
-                   AND erased_at IS NOT NULL LIMIT 1",
+                                = ?1 COLLATE BINARY))",
                 rusqlite::params![customer_id],
-                |row| -> Result<i64, LoyaltyError> { Ok(row.get(0)?) },
+                |row| -> Result<(i64, i64), LoyaltyError> { Ok((row.get(0)?, row.get(1)?)) },
             )?;
-            if !erased.is_empty() {
+            let (holder_rows, erased_rows) = holders.into_iter().next().unwrap_or((0, 0));
+            if erased_rows > 0 {
                 return Err(LoyaltyError::validation(
                     "customer_id",
                     "customer has been erased; points balance was forfeited",
                 ));
+            }
+            if holder_rows == 0 {
+                return Err(LoyaltyError::NotFound {
+                    entity: "customer",
+                    id: customer_id.to_owned(),
+                });
             }
         }
         Ok(Some(account))
