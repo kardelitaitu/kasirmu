@@ -892,18 +892,26 @@ pub fn caller_staff_reach(
         Ok(Some(reach)) => {
             // The assignment alone is not reach: its holder must be a
             // known user and its role — the caller's effective role —
-            // must be live. A trashed or missing role grants nothing
-            // at the authorize root, and the ceiling, assignment
-            // policy and org-global exemption already read it through
-            // the live door; restricted reach returning the row
-            // anyway left the scope policy administering accounts for
-            // a caller holding no grants at all. An assignment naming
+            // must be live with readable grants. A trashed or missing
+            // role grants nothing at the authorize root, and the
+            // ceiling, assignment policy and org-global exemption
+            // already read it through the live door; restricted reach
+            // returning the row anyway left the scope policy
+            // administering accounts for a caller holding no grants
+            // at all. A live role whose stored grants cannot be read
+            // is the same unprovable caller — it authorizes nothing
+            // today and revives whole when the row is repaired, so
+            // every other grant-deciding door refuses it rather than
+            // reading it as empty. A readable empty grant set is
+            // proven empty and keeps its reach; the permission gate
+            // decides what its holder may do. An assignment naming
             // no user proves no holder either. Checked after the
             // verdict so a faulted assignment table still surfaces
             // as Core for an unknown caller, never as out-of-scope.
-            if store.get_user(caller_user_id)?.is_none()
-                || store.get_live_role(&reach.role_id)?.is_none()
-            {
+            let role_provable = store
+                .get_live_role(&reach.role_id)?
+                .is_some_and(|role| stored_role_grants(&role).is_some());
+            if store.get_user(caller_user_id)?.is_none() || !role_provable {
                 return Err(staff_scope_refusal());
             }
             Ok(Some(reach))

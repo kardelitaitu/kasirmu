@@ -3080,3 +3080,70 @@ fn duplicate_owner_rows_do_not_inflate_the_last_owner_count() {
     enforce_role_assignment_policy(&store, "user-admin", Some("user-owner"), "role-lite", true)
         .expect("demoting the ambiguous id is allowed once a real Owner remains");
 }
+
+#[test]
+fn unreadable_grants_caller_role_holds_no_staff_reach() {
+    // Twin of the trashed/missing-role reach refusal: a live role
+    // whose stored grants cannot be read authorizes nothing at the
+    // gate (`permission_keys` collapses malformed JSON to the empty
+    // set), and every other grant-deciding door judges it
+    // unprovable rather than empty. Restricted reach checked only
+    // that the role row is live, so the scope policy alone still
+    // let such a caller administer every account inside its
+    // assignment. A readable empty grant set is different — proven
+    // empty, with the permission gate deciding what its holder may
+    // do — so it keeps its reach.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-target', 'target', 'hash', 'Target', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id) VALUES
+            ('user-cashier', 'role-lite', 'scoped', 'list', 'list', 'organization', NULL),
+            ('user-target',  'role-lite', 'scoped', 'list', 'list', 'organization', NULL);
+         INSERT INTO assignment_branches (assignment_user_id, branch_id) VALUES
+            ('user-cashier', 'b1'), ('user-target', 'b1');
+         INSERT INTO assignment_workspaces (assignment_user_id, workspace_key) VALUES
+            ('user-cashier', 'retail-pos'), ('user-target', 'retail-pos');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    // Positive control while the caller's grants are readable.
+    enforce_staff_scope_policy(&store, "user-cashier", Some("user-target"), None)
+        .expect("readable restricted caller reaches the covered target");
+
+    // A mixed array can hide a grant behind the parse failure; the
+    // row is live, but nothing about its grants is provable.
+    conn.execute(
+        "UPDATE roles SET permissions = '[\"staff:update\", 1]' WHERE id = 'role-lite'",
+        [],
+    )
+    .unwrap();
+    let denied = caller_staff_reach(&store, "user-cashier");
+    assert!(
+        matches!(&denied, Err(StaffPolicyError::PermissionDenied(msg))
+            if msg == STAFF_SCOPE_REFUSAL),
+        "unreadable-grants caller role must hold no reach, got {denied:?}"
+    );
+    let denied = enforce_staff_scope_policy(&store, "user-cashier", Some("user-target"), None);
+    assert!(
+        matches!(&denied, Err(StaffPolicyError::PermissionDenied(msg))
+            if msg == STAFF_SCOPE_REFUSAL),
+        "unreadable-grants caller role must administer nobody, got {denied:?}"
+    );
+
+    // Readable-but-empty is proven, not unprovable: reach returns,
+    // and the permission gate remains the door that denies its
+    // holder any staff write.
+    conn.execute(
+        "UPDATE roles SET permissions = '[]' WHERE id = 'role-lite'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        caller_staff_reach(&store, "user-cashier")
+            .unwrap()
+            .is_some(),
+        "readable empty grants keep restricted reach"
+    );
+}
