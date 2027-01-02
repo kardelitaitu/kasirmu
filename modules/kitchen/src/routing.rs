@@ -40,7 +40,10 @@ use crate::error::KitchenError;
 /// exist, [`KitchenError::Validation`] when stored active rules
 /// contradict at equal rank for a line of this order, or carry a
 /// padded/control matcher or station spelling that bears on a line
-/// of this order, when the product `kitchen_zone` a line falls
+/// of this order, when a line's stored product `category_id` is
+/// padded/control-bearing and an active category rule naming its
+/// trimmed spelling would win or tie-break the line if it were
+/// exact, when the product `kitchen_zone` a line falls
 /// back to is blank-but-present or padded/control-bearing, or when
 /// an active device's stored `station_ids`
 /// carry a padded/control spelling of a station a line resolves
@@ -129,6 +132,15 @@ pub fn resolve_targets(
     //    to every display instead of the named station. A
     //    lower-ranked disagreement or inexact station stays
     //    legitimate because it cannot win the line.
+    // 3. The fact-side twin of (1) for categories: a stored padded
+    //    product `category_id` whose trimmed spelling an active
+    //    category rule names. It never matches that rule verbatim,
+    //    so the line silently falls back to the zone (or a
+    //    lower-ranked rule) and the named station never sees the
+    //    ticket. It bears only when that rule would win or
+    //    tie-break the line if the category were exact; an
+    //    inactive/unrelated rule and a rule outranked by the
+    //    current winner stay legitimate.
     //
     // The stations lines actually resolve to are collected along
     // the way for the device-side twin gate below.
@@ -184,6 +196,46 @@ pub fn resolve_targets(
                 },
             )
         };
+        if let Some(category) = sku_to_category.get(&item.sku).cloned().flatten()
+            && !category.trim().is_empty()
+            && foundation::identity::validate_identity_exact("category_id", &category).is_err()
+        {
+            let trimmed = category.trim();
+            let top = matching.iter().map(|rule| rank(rule)).min();
+            let top_station = top.and_then(|top| {
+                let mut stations = matching
+                    .iter()
+                    .filter(|rule| rank(rule) == top)
+                    .map(|rule| rule.target_station.as_str());
+                let first = stations.next()?;
+                stations.all(|station| station == first).then_some(first)
+            });
+            let bears = rules
+                .iter()
+                .filter(|rule| {
+                    rule.is_active
+                        && matches!(rule.matcher, KdsRuleMatcher::Category)
+                        && rule.matcher_value == trimmed
+                })
+                .any(|rule| match top {
+                    None => true,
+                    Some(top) => {
+                        rank(rule) < top
+                            || (rank(rule) == top
+                                && top_station
+                                    .is_some_and(|station| station != rule.target_station))
+                    }
+                });
+            if bears {
+                return Err(KitchenError::Validation {
+                    field: "category_id",
+                    message: format!(
+                        "stored product category_id {category:?} for {} is padded or control-bearing and matches no category rule; correct the product category to the exact spelling",
+                        item.sku
+                    ),
+                });
+            }
+        }
         let Some(top) = matching.iter().map(|rule| rank(rule)).min() else {
             // No rule wins, so the product `kitchen_zone` is the
             // station — the third station source, gated like the
