@@ -1528,11 +1528,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           // the reported refusal.
           if (sectionListWriteSeqRef.current > writeSeq) {
             const live = sectionsRef.current;
-            const corrected = !live.includes(trimmed)
-              ? live
-              : live.includes(oldName)
-                ? live.filter((s) => s !== trimmed)
-                : live.map((s) => (s === trimmed ? oldName : s));
+            const corrected = rollbackRenamedSection(live, oldName, trimmed);
             await persistSectionList(sessionToken, corrected).catch(() => undefined);
           }
         }
