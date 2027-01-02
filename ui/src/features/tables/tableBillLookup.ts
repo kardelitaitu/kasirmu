@@ -17,3 +17,8 @@ export function tableBillLabel(tableName: string, customerName?: string): string
 export function tableCustomerName(tableName: string, customerName?: string): string {
   return customerName || (tableName ? `Table ${bareTableNumber(tableName)}` : '');
 }
+
+export function appendJoinedTableTag(customerName: string, sourceTableName: string): string {
+  const tag = `[+T${bareTableNumber(sourceTableName)}]`;
+  return customerName.includes(tag) ? customerName : `${customerName} ${tag}`.trim();
+}

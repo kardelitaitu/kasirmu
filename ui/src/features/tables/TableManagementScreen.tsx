@@ -15,7 +15,7 @@ import {
 import { geometryForNewTable, geometryForTableEdit, tablePositionForIndex } from './tableModalGeometry';
 import { tableStatusMutation } from './tableStatusMutation';
 import { findTableById } from './tableLookup';
-import { findTableBill, tableBillLabel, tableCustomerName } from './tableBillLookup';
+import { appendJoinedTableTag, findTableBill, tableBillLabel, tableCustomerName } from './tableBillLookup';
 import { tablesForSection } from './tableVisibility';
 import {
   appendTableToCollections,
@@ -770,9 +770,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       if (combinedPax) destParsed.guestCount = combinedPax;
 
       const originalCustomer = destParsed.customerName;
-      const joinedTag = `[+T${bareTableNumber(mergeTableModal.name)}]`;
       const baseCustomer = tableCustomerName(destTable.name, originalCustomer);
-      const mergedCustomer = baseCustomer.includes(joinedTag) ? baseCustomer : `${baseCustomer} ${joinedTag}`.trim();
+      const mergedCustomer = appendJoinedTableTag(baseCustomer, mergeTableModal.name);
       destParsed.customerName = mergedCustomer;
 
       const newLabel = tableBillLabel(destTable.name, originalCustomer);
