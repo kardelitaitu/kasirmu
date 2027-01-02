@@ -175,10 +175,33 @@ pub fn validate_issue_input(input: &IssueGiftCardInput) -> Result<String, GiftCa
             ),
         ));
     }
-    if input.card_number.trim().is_empty() {
+    // The number is the sole bearer credential since PIN removal,
+    // and core stores the trimmed spelling verbatim under an exact
+    // UNIQUE constraint: an invisible-only or control-only number
+    // is an effectively blank credential, a visible number carrying
+    // a control character is untypeable at the exact redemption
+    // lookup (and ESC material echoes into terminals/printers), and
+    // an invisible format character mints a visually identical twin
+    // beside the plain spelling. Refuse all three at mint; lookup
+    // doors stay exact so already-issued cards still resolve.
+    let card_number = input.card_number.trim();
+    if crate::identity::is_blank_identity(card_number) {
         return Err(GiftCardRefusal::validation(
             "card_number",
             "card number is required",
+        ));
+    }
+    if crate::identity::classify_identity_allowing_whitespace(card_number).is_err()
+        || card_number.chars().any(|c| {
+            matches!(
+                c,
+                '\u{00ad}' | '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}'
+            )
+        })
+    {
+        return Err(GiftCardRefusal::validation(
+            "card_number",
+            "card number must not contain control or invisible characters",
         ));
     }
     let currency = input

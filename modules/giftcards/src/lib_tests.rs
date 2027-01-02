@@ -2703,28 +2703,26 @@ fn unchallenged_denomination_still_refuses_at_redeem_and_top_up_doors() {
 }
 
 #[test]
-fn issue_door_admits_control_and_invisible_bearing_card_numbers() {
-    // Hazard pin, not a contract: the issue door judges the card
-    // number by `trim().is_empty()` alone, so a bearer credential
-    // made only of invisible or control characters mints stored
-    // value, and a visible number carrying an invisible or control
-    // character mints a second, visually identical card beside the
-    // plain spelling (core stores the trimmed spelling verbatim
-    // and the UNIQUE constraint is exact, so the two spellings are
-    // distinct rows). Since PIN removal the number is the sole
-    // bearer credential: an invisible-only number is effectively a
-    // blank credential anyone can present, an interior newline or
-    // tab makes the number practically untypeable at redemption
-    // (lookup is exact and untrimmed), and an ESC-bearing number
-    // carries terminal/printer escape material into every surface
-    // that echoes it. The barcode twin refuses control characters
-    // outright, and foundation already has the identity
-    // classifiers for exactly this shape
-    // (`classify_identity_allowing_whitespace`, `is_blank_identity`);
-    // the durable fix runs the trimmed card number through them in
-    // `validate_issue_input`, refusing `Validation` on
-    // `card_number`, and the Ok assertions below flip deliberately
-    // when it lands.
+fn issue_door_refuses_control_and_invisible_bearing_card_numbers() {
+    // Flipped hazard pin: the issue door judged the card number by
+    // `trim().is_empty()` alone, so a bearer credential made only
+    // of invisible or control characters minted stored value, and a
+    // visible number carrying an invisible or control character
+    // minted a second, visually identical card beside the plain
+    // spelling (core stores the trimmed spelling verbatim and the
+    // UNIQUE constraint is exact, so the two spellings are distinct
+    // rows). Since PIN removal the number is the sole bearer
+    // credential: an invisible-only number is effectively a blank
+    // credential anyone can present, an interior newline or tab
+    // makes the number practically untypeable at redemption (lookup
+    // is exact and untrimmed), and an ESC-bearing number carries
+    // terminal/printer escape material into every surface that
+    // echoes it. The door now runs the trimmed number through
+    // foundation's identity classifiers and refuses invisible
+    // format characters anywhere in the spelling -- the classifiers
+    // alone would still admit the `GC\u{200b}-1` twin, because a
+    // visible character makes it a real identity for exact-match
+    // lookup doors; a mint door may be stricter than a lookup door.
     let base = IssueGiftCardInput {
         card_number: "GC-1".into(),
         initial_amount_minor: 5_000,
@@ -2749,30 +2747,26 @@ fn issue_door_admits_control_and_invisible_bearing_card_numbers() {
         "GC\n-1",
         "GC\t-1",
         // Edge control: `trim()` strips whitespace, not ESC, so
-        // core stores this spelling with the ESC attached.
+        // core would store this spelling with the ESC attached.
         "\u{1b}GC-1",
+        // Invisible-bearing twins of a plain number: different
+        // strings an operator cannot tell apart from `GC-1` on
+        // screen or paper, so they must not mint beside it.
+        "GC\u{200b}-1",
+        "GC\u{feff}-1",
     ] {
         assert_eq!(
-            with(&|i| i.card_number = card_number.into()).unwrap(),
-            "IDR",
-            "hazard: card number {card_number:?} issues stored value"
+            refusal_field(with(&|i| i.card_number = card_number.into())),
+            "card_number",
+            "card number {card_number:?} must refuse at issue"
         );
     }
-
-    // The invisible-bearing twin of a plain number is a different
-    // string, so both spellings issue as distinct cards that an
-    // operator cannot tell apart on screen or paper.
     assert_ne!("GC\u{200b}-1", "GC-1");
-    assert_eq!(
-        with(&|i| i.card_number = "GC\u{200b}-1".into()).unwrap(),
-        "IDR",
-        "hazard: invisible-bearing twin of GC-1 issues beside it"
-    );
 
-    // Controls: the door is not blanket Ok -- a whitespace-only
-    // number still refuses on `card_number`, and the plain and
-    // edge-padded spellings issue (core trims edge padding before
-    // storing, so padding alone mints no twin).
+    // Controls: a whitespace-only number still refuses on
+    // `card_number`, and the plain and edge-padded spellings issue
+    // (core trims edge padding before storing, so padding alone
+    // mints no twin).
     assert_eq!(
         refusal_field(with(&|i| i.card_number = "  ".into())),
         "card_number",
@@ -2785,9 +2779,9 @@ fn issue_door_admits_control_and_invisible_bearing_card_numbers() {
         "edge-padded number issues; core trims it before storing"
     );
 
-    // Door order: no card-number refusal hides later in the order
-    // either -- with a control-bearing number, the neighbouring
-    // doors still report their own faults first and last.
+    // Door order: the amount doors still report before the card
+    // number, and the card-number refusal now reports before the
+    // currency and created_by doors behind it.
     assert_eq!(
         refusal_field(with(&|i| {
             i.card_number = "GC\u{1b}-1".into();
@@ -2801,19 +2795,18 @@ fn issue_door_admits_control_and_invisible_bearing_card_numbers() {
             i.card_number = "GC\u{1b}-1".into();
             i.currency = "ID".into();
         })),
-        "currency",
-        "currency is reported after the control-bearing number passes"
+        "card_number",
+        "control-bearing number is reported before currency"
     );
     assert_eq!(
         refusal_field(with(&|i| {
             i.card_number = "GC\u{1b}-1".into();
             i.created_by = "  ".into();
         })),
-        "created_by",
-        "created_by is reported after the control-bearing number passes"
+        "card_number",
+        "control-bearing number is reported before created_by"
     );
 }
-
 #[test]
 fn unfreeze_reactivates_expired_card_the_top_up_door_refuses_to_reactivate() {
     // Hazard pin, not a contract: a frozen card has two reactivation
