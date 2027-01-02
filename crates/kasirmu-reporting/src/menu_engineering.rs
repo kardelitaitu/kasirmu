@@ -221,8 +221,7 @@ const MENU_ENGINEERING_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, TRIM(sl
                 COALESCE(SUM(sl.qty), 0) AS total_volume,
                 sl.unit_minor AS unit_price_minor,
                 COALESCE(sl.cost_minor, p.cost_minor, 0) AS unit_cost_minor,
-                (sl.unit_minor - COALESCE(sl.cost_minor, p.cost_minor, 0)) AS margin_per_unit,
-                (SUM(sl.line_minor) - SUM(COALESCE(sl.cost_minor, p.cost_minor, 0) * sl.qty)) AS total_margin_minor,
+                SUM(COALESCE(sl.cost_minor, p.cost_minor, 0) * sl.qty) AS total_cost_minor,
                 SUM(sl.line_minor) AS total_revenue_minor
          FROM sale_lines sl
          JOIN sales s ON sl.sale_id = s.id
@@ -424,22 +423,64 @@ pub fn query_menu_engineering(
         MENU_ENGINEERING_SQL,
     )?;
 
-    let mut rows: Vec<MenuEngineeringRow> = stmt
+    // MONEY-BOUNDS: both margins are subtracted here, not in SQL.
+    // SQLite turns an overflowing integer subtraction into a REAL, so
+    // `unit_minor - cost` and `SUM(line_minor) - SUM(cost * qty)` in
+    // the query made a margin that leaves i64 fail to read back as a
+    // database error instead of refusing by field name like the merge
+    // and refund-netting folds below (and the margin report's
+    // exact-margin fix). The SQL returns the two sums separately and
+    // the checked subtractions name the margin that overflowed.
+    let raw_rows = stmt
         .query_map(params![start_instant, end_instant], |row| {
-            Ok(MenuEngineeringRow {
-                product_id: row.get("product_id")?,
-                sku: row.get("sku")?,
-                name: row.get("name")?,
-                total_volume: row.get("total_volume")?,
-                unit_price_minor: row.get("unit_price_minor")?,
-                unit_cost_minor: row.get("unit_cost_minor")?,
-                margin_per_unit: row.get("margin_per_unit")?,
-                total_margin_minor: row.get("total_margin_minor")?,
-                total_revenue_minor: row.get("total_revenue_minor")?,
-                currency: row.get("currency")?,
-            })
+            Ok((
+                row.get::<_, String>("product_id")?,
+                row.get::<_, String>("sku")?,
+                row.get::<_, String>("name")?,
+                row.get::<_, i64>("total_volume")?,
+                row.get::<_, i64>("unit_price_minor")?,
+                row.get::<_, i64>("unit_cost_minor")?,
+                row.get::<_, i64>("total_cost_minor")?,
+                row.get::<_, i64>("total_revenue_minor")?,
+                row.get::<_, String>("currency")?,
+            ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
+    let mut rows: Vec<MenuEngineeringRow> = raw_rows
+        .into_iter()
+        .map(
+            |(
+                product_id,
+                sku,
+                name,
+                total_volume,
+                unit_price_minor,
+                unit_cost_minor,
+                total_cost_minor,
+                total_revenue_minor,
+                currency,
+            )| {
+                Ok(MenuEngineeringRow {
+                    product_id,
+                    sku,
+                    name,
+                    total_volume,
+                    unit_price_minor,
+                    unit_cost_minor,
+                    margin_per_unit: checked_total(
+                        "margin_per_unit",
+                        unit_price_minor.checked_sub(unit_cost_minor),
+                    )?,
+                    total_margin_minor: checked_total(
+                        "total_margin_minor",
+                        total_revenue_minor.checked_sub(total_cost_minor),
+                    )?,
+                    total_revenue_minor,
+                    currency,
+                })
+            },
+        )
+        .collect::<Result<Vec<_>, CoreError>>()?;
 
     // The SQL normalises spelling (`UPPER(TRIM(...))`) but cannot
     // judge validity: a blank or garbage stored code would project

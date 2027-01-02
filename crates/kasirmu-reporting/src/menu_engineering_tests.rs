@@ -2708,3 +2708,40 @@ fn menu_engineering_nets_refund_whose_currency_is_tab_newline_padded() {
     assert_eq!(result.rows[0].total_revenue_minor, 1000);
     assert_eq!(result.rows[0].total_margin_minor, 700);
 }
+
+/// MONEY-BOUNDS: the menu SQL computed `margin_per_unit` and
+/// `total_margin_minor` as SQLite integer subtractions. SQLite turns an
+/// overflowing integer subtraction into a REAL, so reading it back as
+/// `i64` failed the whole report as a database error instead of the
+/// Validation refusal naming the overflowing field that the merge and
+/// refund-netting folds (and the margin report's exact-margin fix)
+/// already produce. A margin that leaves `i64` must refuse by field
+/// name, whichever subtraction leaves it.
+#[test]
+fn menu_engineering_refuses_unit_and_total_margin_overflow_by_field() {
+    for (sku, unit_minor, line_minor, cost_minor, field) in [
+        // Unit margin MAX - (-1) leaves i64; the total margin
+        // 0 - (-1) fits, isolating the per-unit subtraction.
+        ("ME-UNIT-OVF", i64::MAX, 0, -1, "margin_per_unit"),
+        // Per-unit margin 0 - (-1) fits; the total margin
+        // MAX - (-1) leaves i64.
+        ("ME-TOTAL-OVF", 0, i64::MAX, -1, "total_margin_minor"),
+    ] {
+        let conn = fresh();
+        seed_product(&conn, sku, 500, 0);
+        let sale_id = complete_sale(&conn, sku, 1, 500);
+        conn.execute(
+            "UPDATE sale_lines SET unit_minor = ?1, line_minor = ?2, \
+             cost_minor = ?3 WHERE sale_id = ?4",
+            params![unit_minor, line_minor, cost_minor, sale_id],
+        )
+        .unwrap();
+
+        let err = query_menu_engineering(&conn, "2000-01-01", "2099-12-31")
+            .expect_err("a margin past i64 must refuse, not wrap or read as REAL");
+        assert!(
+            matches!(err, CoreError::Validation { field: got, .. } if got == field),
+            "expected {field} validation refusal for {sku}, got {err:?}"
+        );
+    }
+}
