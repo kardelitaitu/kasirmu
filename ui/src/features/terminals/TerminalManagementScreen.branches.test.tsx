@@ -742,3 +742,69 @@ describe('TerminalManagementScreen dialogs left open across a session switch', (
     expect(api.remove).not.toHaveBeenCalled();
   });
 });
+
+describe('TerminalManagementScreen dismissal while a write is in flight', () => {
+  it('keeps the edit dialog open on Escape and X while saving, so the refusal lands in it', async () => {
+    // Cancel is disabled while saving, but Escape, the X and the overlay
+    // reach closeModal directly and bypassed that rule -- the shifts
+    // dialogs guard the same paths. Closing mid-save cleared the editing
+    // target, and the refusal then wrote its error into a closed dialog:
+    // the operator reopened the terminal to its old values with no word
+    // that the save they typed never landed.
+    let rejectSave: (err: Error) => void = () => {};
+    api.update.mockImplementation(
+      () => new Promise((_res, rej) => { rejectSave = rej; }),
+    );
+    renderScreen();
+    await openEdit();
+    const name = document.querySelector('#terminal-field-name') as HTMLInputElement;
+    fireEvent.change(name, { target: { value: 'Renamed Counter' } });
+    await userEvent.click(screen.getByRole('button', { name: /^save$/i }));
+    await waitFor(() => expect(api.update).toHaveBeenCalledTimes(1));
+
+    await userEvent.keyboard('{Escape}');
+    expect(document.querySelector('#terminal-field-name')).not.toBeNull();
+    await userEvent.click(screen.getByTestId('settings-popup-close'));
+    expect(document.querySelector('#terminal-field-name')).not.toBeNull();
+
+    // The write refuses: the error must be visible in the still-open
+    // dialog, next to the typed values it refused.
+    await act(async () => { rejectSave(new Error('device id taken')); });
+    expect(await screen.findByText(/failed to save terminal/i)).toBeInTheDocument();
+    expect(
+      (document.querySelector('#terminal-field-name') as HTMLInputElement).value,
+    ).toBe('Renamed Counter');
+
+    // Once no write is in flight, dismissal works again.
+    await userEvent.click(screen.getByTestId('settings-popup-cancel'));
+    await waitFor(() =>
+      expect(document.querySelector('#terminal-field-name')).toBeNull(),
+    );
+  });
+
+  it('keeps the delete confirmation open on Escape while deleting', async () => {
+    // Same bypass, destructive arm: the confirmation could be dismissed
+    // mid-delete, so its outcome arrived with no dialog to report in and
+    // the operator could reopen Edit on a terminal being deleted under
+    // them.
+    let releaseDelete: () => void = () => {};
+    api.remove.mockImplementation(
+      () => new Promise<void>((res) => { releaseDelete = () => res(); }),
+    );
+    renderScreen();
+    await waitFor(() => expect(screen.getByText('Front Counter')).toBeInTheDocument());
+    await userEvent.click(
+      within(rowOf('Front Counter')).getByRole('button', { name: /delete/i }),
+    );
+    await userEvent.click(await screen.findByRole('button', { name: /^delete$/i }));
+    await waitFor(() => expect(api.remove).toHaveBeenCalledTimes(1));
+
+    await userEvent.keyboard('{Escape}');
+    expect(screen.getByRole('button', { name: /^delete$/i })).toBeInTheDocument();
+
+    await act(async () => { releaseDelete(); });
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /^delete$/i })).toBeNull(),
+    );
+  });
+});

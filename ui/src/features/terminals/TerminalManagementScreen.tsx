@@ -521,6 +521,29 @@ export default function TerminalManagementScreen() {
     setEditingId(null);
   }, []);
 
+  // Dismissal is not the same act as the success path's close above.
+  // Cancel is disabled while a write is in flight, but Escape, the X
+  // and the overlay reach the popup's onClose directly and bypassed
+  // that rule -- the shifts write dialogs guard the same paths.
+  // Closing mid-write cleared the editing target and the loaded lists,
+  // and a refusal then wrote its error into a closed dialog: the
+  // operator reopened the terminal to its old values with no word that
+  // the typed save (or toggle, reset, or bind) never landed. The refs,
+  // not the state flags, because they are current in the same tick the
+  // write started. handleSave's own closeModal call stays unguarded:
+  // it runs while savingRef is still set, in the success arm.
+  const requestCloseModal = useCallback(() => {
+    if (
+      savingRef.current ||
+      overrideSavingRef.current ||
+      overridesResettingRef.current ||
+      bindingSavingRef.current
+    ) {
+      return;
+    }
+    closeModal();
+  }, [closeModal]);
+
   // ── Device binding handlers (ADR #4 Phase 3) ────────────────────
 
   const handleBind = async () => {
@@ -578,6 +601,17 @@ export default function TerminalManagementScreen() {
   const closeDelete = useCallback(() => {
     setDeleteTarget(null);
   }, []);
+
+  // Same dismissal guard as requestCloseModal, destructive arm: the
+  // confirmation must stay up while its delete is in flight, or the
+  // outcome arrives with no dialog to report in and Edit can be
+  // reopened on a terminal being deleted underneath it. The footer
+  // Cancel is already disabled while deleting; Escape/X/overlay were
+  // not. handleDelete's own closeDelete stays unguarded.
+  const requestCloseDelete = useCallback(() => {
+    if (deletingRef.current) return;
+    closeDelete();
+  }, [closeDelete]);
 
   // ── Save / Update ──────────────────────────────────────────────
 
@@ -928,7 +962,7 @@ export default function TerminalManagementScreen() {
       {/* ── Add/Edit Modal ──────────────────────────────────────── */}
       <SettingsPopup
         open={showModal}
-        onClose={closeModal}
+        onClose={requestCloseModal}
         title={l10n.getString(isEditing ? 'terminal-edit-title' : 'terminal-register-title')}
         error={formError}
         saving={saving}
@@ -1215,7 +1249,7 @@ export default function TerminalManagementScreen() {
       {/* ── Delete Confirmation Modal ────────────────────────────── */}
       <SettingsPopup
         open={deleteTarget !== null}
-        onClose={closeDelete}
+        onClose={requestCloseDelete}
         title={l10n.getString('terminal-delete-title')}
         onSave={handleDelete}
         saveLabel={l10n.getString('terminal-delete')}
