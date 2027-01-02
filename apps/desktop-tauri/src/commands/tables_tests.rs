@@ -1034,3 +1034,43 @@ fn table_status_without_sale_link_publishes_absent_link() {
     assert_eq!(published.status, "available");
     assert_eq!(published.active_sale_id, None);
 }
+
+/// A (status, active_sale_id) pair no producer can mint publishes
+/// nothing: core's update door carries a legacy row's pair through
+/// unchanged (renaming a seated table stays valid), so this publish
+/// seam is where an occupied-with-no-sale or free-with-a-link row
+/// would otherwise leave as a frame every gated peer refuses whole
+/// -- and an ungated peer wedges on, occupied-yet-unopenable or
+/// free-yet-owned -- while the local edit answered Ok. An unknown
+/// status spelling is refused the same way, matching the receive
+/// and discovery gates. Consistent reserved/cleaning rows (no link)
+/// still publish.
+#[test]
+fn table_status_with_inconsistent_sale_pair_publishes_nothing() {
+    for (status, sale) in [
+        ("occupied", None),
+        ("available", Some("sale-42")),
+        ("reserved", Some("sale-42")),
+        ("cleaning", Some("sale-42")),
+        ("seated", Some("sale-42")),
+        ("seated", None),
+        (" occupied ", Some("sale-42")),
+    ] {
+        let mut table = sync_table();
+        table.status = status.into();
+        table.active_sale_id = sale.map(str::to_owned);
+        assert!(
+            published_table(&table).is_none(),
+            "status {status:?} with sale {sale:?} must publish nothing"
+        );
+    }
+    for status in ["reserved", "cleaning"] {
+        let mut table = sync_table();
+        table.status = status.into();
+        table.active_sale_id = None;
+        let published =
+            published_table(&table).expect("consistent unlinked status still publishes");
+        assert_eq!(published.status, status);
+        assert_eq!(published.active_sale_id, None);
+    }
+}

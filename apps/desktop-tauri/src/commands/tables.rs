@@ -73,7 +73,15 @@ pub async fn list_sections_scoped(
 /// and a blank/garbled identity names no row or sale a peer holds,
 /// so nothing publishes. An absent sale link stays absent (a free
 /// table); a present-but-blank link is not published as absent, which
-/// would hand peers an occupied row with no sale.
+/// would hand peers an occupied row with no sale. The (status,
+/// active_sale_id) pair gets the receive/discovery judgement too:
+/// core's update door carries a legacy row's pair through unchanged,
+/// so without this gate an occupied-with-no-sale or free-with-a-link
+/// row (or an unknown status spelling) left as a frame every gated
+/// peer refuses whole -- and an ungated peer wedges on -- while the
+/// local edit answered Ok. Refusing whole here, rather than
+/// inventing a repaired pair no transition committed, keeps the
+/// producer honest about what peers will accept.
 fn table_status_event(table: &Table, occurred_at: String) -> Option<kasirmu_lan::TableSyncEvent> {
     let mut table = table.clone();
     table.id = foundation::identity::trimmed_identity_strict_control(Some(table.id))?;
@@ -83,6 +91,11 @@ fn table_status_event(table: &Table, occurred_at: String) -> Option<kasirmu_lan:
         )?),
         None => None,
     };
+    if kasirmu_core::TableStatus::from_str(&table.status).is_none()
+        || (table.status == "occupied") != table.active_sale_id.is_some()
+    {
+        return None;
+    }
     Some(kasirmu_lan::TableSyncEvent::StatusChanged(
         kasirmu_lan::TableStatusChanged { table, occurred_at },
     ))
@@ -92,7 +105,9 @@ fn table_status_event(table: &Table, occurred_at: String) -> Option<kasirmu_lan:
 async fn publish_table_sync(state: &AppState, table: &Table) {
     let occurred_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let Some(event) = table_status_event(table, occurred_at) else {
-        tracing::warn!("table.sync not published: carried identity names no peer row or sale");
+        tracing::warn!(
+            "table.sync not published: carried identity or status/sale pair names no peer row or sale"
+        );
         return;
     };
     let kernel = state.kernel.lock().await;
