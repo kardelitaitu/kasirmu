@@ -17,7 +17,6 @@ import { tableStatusMutation } from './tableStatusMutation';
 import { findTableById } from './tableLookup';
 import { findTableBill, tableBillLabel, tableCustomerName } from './tableBillLookup';
 import { tablesForSection } from './tableVisibility';
-import { cartLinesMinorUnits } from './tableReceiptAmounts';
 import {
   appendTableToCollections,
   removeTableFromCollections,
@@ -91,7 +90,7 @@ import { useTabLeases } from '@/features/sales/hooks/useTabLeases';
 import { bareTableNumber } from '@/features/sales/utils/tableLabel';
 import { buildPreCheckoutBillReceipt } from '@/features/sales/payment/completedSale';
 import { mergePriceConflict, MERGE_PRICE_CONFLICT_IDS, readHeldCartPriceSettings } from './heldCartMergePricing';
-import { cartChargeAmounts, discountedTotal } from '@/features/sales/cartTotals';
+import { heldCartReceiptAmounts, cartLinesMinorUnits } from './tableReceiptAmounts';
 import './TableManagementScreen.css';
 
 export type { TableModalState, TableReservationModalState } from './tableModalState';
@@ -524,14 +523,13 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       const currency = full.currency || storeCurrency;
       const storedTotal: Money = { minor_units: full.total_minor, currency };
       const settings = readHeldCartPriceSettings(full.cart_data);
-      const linesMinor = cartLinesMinorUnits(cartLines);
-      const linesMoney: Money = { minor_units: linesMinor, currency };
-      const discounted = discountedTotal(linesMoney, settings.discountPercent);
-      const charges = cartChargeAmounts(discounted, settings);
-      const discountMinor = linesMinor - discounted.minor_units;
-      const derivedMinor =
-        discounted.minor_units + charges.serviceChargeMinor + charges.tipMinor + settings.includedTaxMinor;
-      const reconciles = linesMinor > 0 && derivedMinor === full.total_minor;
+      const amounts = heldCartReceiptAmounts(
+        cartLinesMinorUnits(cartLines),
+        currency,
+        settings,
+        full.total_minor,
+      );
+      const { lines: linesMoney, discountMinor, serviceChargeMinor, tipMinor, taxMinor, reconciles } = amounts;
       const receipt = buildPreCheckoutBillReceipt({
         billNumber: `CHECK-${bareTableNumber(t.name) || t.name}-${Date.now().toString().slice(-4)}`,
         cartLines,
@@ -542,13 +540,13 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           ? {
               discount: discountMinor > 0 ? { minor_units: discountMinor, currency } : null,
               serviceCharge:
-                charges.serviceChargeMinor > 0
-                  ? { minor_units: charges.serviceChargeMinor, currency }
+                serviceChargeMinor > 0
+                  ? { minor_units: serviceChargeMinor, currency }
                   : null,
-              tip: charges.tipMinor > 0 ? { minor_units: charges.tipMinor, currency } : null,
+              tip: tipMinor > 0 ? { minor_units: tipMinor, currency } : null,
               taxAmount:
-                settings.includedTaxMinor > 0
-                  ? { minor_units: settings.includedTaxMinor, currency }
+                taxMinor > 0
+                  ? { minor_units: taxMinor, currency }
                   : null,
             }
           : {}),
