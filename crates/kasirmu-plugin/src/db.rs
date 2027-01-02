@@ -134,6 +134,25 @@ pub const MAX_VALUE_BYTES: usize = MAX_QUERY_RESULT_BYTES;
 /// Exceeding it refuses as [`PluginError::PermissionDenied`].
 pub const MAX_STATEMENT_VM_OPS: u64 = 10_000_000;
 
+/// Maximum columns one plugin statement may name — in a result set,
+/// a table definition, or a value row — enforced by the engine via
+/// `SQLITE_LIMIT_COLUMN` on the plugin connection.
+///
+/// The query ceilings above charge encoded bytes per cell, but they
+/// fire while rows are read: `query` first materialises a name, an
+/// escaped-length entry and a one-entry map per column, so statement
+/// width is its own allocation axis, before any charge can refuse
+/// it. Width was bounded only by inheritance — the engine's
+/// compile-time column maximum happens to be 2000 in the bundled
+/// build, and a host connection configured wider (or a future build
+/// with a higher maximum) would silently widen every plugin's
+/// budget with it, the same inheritance [`MAX_VALUE_BYTES`] refuses
+/// for value length. 2000 is that stock maximum, so no statement a
+/// default connection accepts today changes; exceeding it refuses
+/// as [`PluginError::PermissionDenied`], like every other budget
+/// here, instead of surfacing as an internal engine error.
+pub const MAX_STATEMENT_COLUMNS: usize = 2000;
+
 /// Progress-handler granularity: the handler runs (and charges the
 /// budget) once per this many VM operations.
 const VM_OPS_PER_PROGRESS_TICK: i32 = 1_000;
@@ -181,19 +200,26 @@ impl PluginDb {
         let sanitised = plugin_id.replace('-', "_");
         let prefix = format!("plugin_{}_{sanitised}_", sanitised.len());
         // Bound the engine itself, not just the doors (see
-        // MAX_VALUE_BYTES / MAX_STATEMENT_VM_OPS). The connection is
-        // owned by this handle — clones share it through the Arc and
-        // the host keeps no second handle — so connection-level
-        // limits cannot leak into host work. The value limit is only
-        // ever lowered: a host that already set a tighter bound keeps
-        // it. Both installs are best-effort hardening on an open
-        // connection (the recovery.rs idiom); the tests prove they
-        // take effect on a plain connection.
+        // MAX_VALUE_BYTES / MAX_STATEMENT_COLUMNS /
+        // MAX_STATEMENT_VM_OPS). The connection is owned by this
+        // handle — clones share it through the Arc and the host keeps
+        // no second handle — so connection-level limits cannot leak
+        // into host work. Each limit is only ever lowered: a host
+        // that already set a tighter bound keeps it. The installs are
+        // best-effort hardening on an open connection (the
+        // recovery.rs idiom); the tests prove they take effect on a
+        // plain connection.
         if conn
             .limit(Limit::SQLITE_LIMIT_LENGTH)
             .is_ok_and(|current| current > MAX_VALUE_BYTES as i32)
         {
             let _ = conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_VALUE_BYTES as i32);
+        }
+        if conn
+            .limit(Limit::SQLITE_LIMIT_COLUMN)
+            .is_ok_and(|current| current > MAX_STATEMENT_COLUMNS as i32)
+        {
+            let _ = conn.set_limit(Limit::SQLITE_LIMIT_COLUMN, MAX_STATEMENT_COLUMNS as i32);
         }
         let vm_ops = Arc::new(AtomicU64::new(0));
         let charged = Arc::clone(&vm_ops);
@@ -218,12 +244,27 @@ impl PluginDb {
         self.vm_ops.store(0, Ordering::Relaxed);
     }
 
-    /// Map an engine error to the plugin-facing error: the two
-    /// budget refusals (value too wide, statement aborted over its
-    /// VM budget) are permission errors the plugin author can fix,
-    /// everything else stays internal with its context.
+    /// Map an engine error to the plugin-facing error: the budget
+    /// refusals (value too wide, statement too wide, statement
+    /// aborted over its VM budget) are permission errors the plugin
+    /// author can fix, everything else stays internal with its
+    /// context.
     fn statement_error(&self, context: &str, e: rusqlite::Error) -> PluginError {
-        if let rusqlite::Error::SqliteFailure(inner, _) = &e {
+        if let rusqlite::Error::SqliteFailure(inner, message) = &e {
+            // The column budget has no distinct error code — the
+            // engine reports it as a generic failure whose message
+            // names the width ("too many columns in result set",
+            // "too many columns on <table>") — so the message is the
+            // classification, pinned by the column-cap test at both
+            // the query and DDL doors.
+            if message
+                .as_deref()
+                .is_some_and(|m| m.contains("too many columns"))
+            {
+                return PluginError::PermissionDenied(format!(
+                    "statement exceeds {MAX_STATEMENT_COLUMNS} columns — plugin statements are capped at {MAX_STATEMENT_COLUMNS} columns; select or define fewer columns"
+                ));
+            }
             match inner.code {
                 rusqlite::ErrorCode::TooBig => {
                     return PluginError::PermissionDenied(format!(
