@@ -12,6 +12,7 @@ import {
   restoreSectionAt,
   rollbackRenamedSection,
 } from './sectionListOperations';
+import { geometryForNewTable, geometryForTableEdit, tablePositionForIndex } from './tableModalGeometry';
 import { TableEditorModal } from './TableEditorModal';
 import { MoveTableModal } from './MoveTableModal';
 import { MergeTableModal } from './MergeTableModal';
@@ -362,10 +363,12 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           setTableModalError(l10n.getString('tables-action-error'));
           return;
         }
-        const width = (shape === 'rectangle' || shape === 'booth') && existing.shape !== 'rectangle' && existing.shape !== 'booth'
-          ? Math.max(existing.width ?? 8, 18)
-          : existing.width ?? 8;
-        const height = shape === 'booth' && existing.shape !== 'booth' ? Math.max(existing.height ?? 8, 14) : existing.height ?? 8;
+        const { width, height } = geometryForTableEdit(
+          shape,
+          existing.shape,
+          existing.width,
+          existing.height,
+        );
         const updated = await updateTableScoped(sessionToken, {
           ...existing,
           name: trimmedName,
@@ -380,10 +383,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         setSelected((curr) => (curr && curr.id === updated.id ? updated : curr));
       } else {
         const count = tables.length;
-        const pos_x = Math.min(80, 10 + (count % 4) * 22);
-        const pos_y = Math.min(80, 10 + Math.floor(count / 4) * 20);
-        const width = shape === 'rectangle' || shape === 'booth' ? 18 : 12;
-        const height = shape === 'booth' ? 14 : 12;
+        const { pos_x, pos_y } = tablePositionForIndex(count);
+        const { width, height } = geometryForNewTable(shape);
 
         const created = await createTableScoped(sessionToken, {
           id: '',
