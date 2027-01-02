@@ -1642,3 +1642,86 @@ fn kds_health_cleanup_still_runs_when_the_device_steps_fail_in_the_same_store() 
          device steps failed in this store, and keep the pending one"
     );
 }
+
+#[tokio::test]
+async fn memo_phase_one_archive_failure_does_not_block_the_other_sweeps_or_the_snapshot() {
+    // The three local sweeps fail independently: if the middle sweep
+    // (ended -> archived) errors, expiry must still land, the aged
+    // archive must still be retention-deleted, and the snapshot must
+    // still be produced -- carrying the just-expired memo as
+    // `expired`, so the cloud learns of the expiry this tick instead
+    // of a tick late, and omitting the deleted archive so its cloud
+    // copy is deleted by omission. An early return on the middle
+    // failure would strand all three. The trigger aborts only the
+    // archive-stamp update: expiry stamps status/updated_at and the
+    // retention stage deletes, so neither trips it.
+    let rows = [
+        memo_row("memo-gone", "archived", "", PAST),
+        memo_row("memo-expired", "published", PAST, ""),
+        memo_row("memo-live", "published", "", ""),
+    ]
+    .concat();
+    let db = memo_db_with(&rows);
+    {
+        let conn = db.lock().await;
+        kasirmu_core::Settings::set_sync_enabled(&conn, true).expect("enable sync");
+        kasirmu_core::Settings::set_sync_server_url(&conn, "https://sync.example").expect("url");
+        conn.execute_batch(
+            "CREATE TRIGGER memo_archive_stamp_refused \
+             BEFORE UPDATE OF archived_at ON memos \
+             WHEN NEW.archived_at IS NOT NULL \
+             BEGIN SELECT RAISE(ABORT, 'archive stamp refused'); END;",
+        )
+        .expect("install the selective archive failure");
+    }
+
+    let (_config, snapshot) = memo_sweep_phase_one(&db, NOW)
+        .await
+        .expect("a failed archive sweep must not suppress the snapshot");
+    let status_of = |id: &str| {
+        snapshot
+            .iter()
+            .find(|row| row.id == id)
+            .map(|row| row.status.as_str())
+    };
+    assert_eq!(
+        status_of("memo-expired"),
+        Some("expired"),
+        "expiry lands and travels even though archiving failed"
+    );
+    assert_eq!(
+        status_of("memo-live"),
+        Some("published"),
+        "a live memo is pushed untouched"
+    );
+    assert_eq!(
+        status_of("memo-gone"),
+        None,
+        "the aged archive is still retention-deleted and omitted"
+    );
+
+    let conn = db.lock().await;
+    let (status, archived_at): (String, Option<String>) = conn
+        .query_row(
+            "SELECT status, archived_at FROM memos WHERE id = 'memo-expired'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("read the expired memo");
+    assert_eq!(
+        status, "expired",
+        "the failed sweep left it expired, not archived"
+    );
+    assert_eq!(archived_at, None, "no archive stamp was written");
+    let remaining: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM memos WHERE id = 'memo-gone'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(
+        remaining, 0,
+        "retention deletion ran despite the archive failure"
+    );
+}
