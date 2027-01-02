@@ -596,10 +596,9 @@ fn stop_module_propagates_lifecycle_error() {
     }
 }
 
-/// A failed single-module stop still completes teardown: the module is marked
-/// stopped and its event handlers are removed, matching stop_all semantics.
+/// A failed single-module stop removes handlers but leaves cleanup retryable.
 #[test]
-fn stop_module_failure_still_marks_stopped_and_unsubscribes() {
+fn stop_module_failure_remains_started_and_unsubscribes() {
     let mut kernel = Kernel::new();
     kernel
         .register(Box::new(TestModule::new("bad").with_fail_stop()))
@@ -608,7 +607,7 @@ fn stop_module_failure_still_marks_stopped_and_unsubscribes() {
 
     let result = kernel.stop_module("bad");
     assert!(result.is_err());
-    assert_eq!(kernel.module_status("bad"), Some(ModuleStatus::Stopped));
+    assert_eq!(kernel.module_status("bad"), Some(ModuleStatus::Started));
 }
 
 #[test]
@@ -2516,6 +2515,63 @@ fn stop_all_retries_a_module_that_failed_to_stop() {
     assert_eq!(stops.load(Ordering::SeqCst), 2);
     assert_eq!(
         kernel.module_status("retry-module"),
+        Some(ModuleStatus::Stopped)
+    );
+}
+
+#[test]
+fn stop_module_retries_failed_cleanup_without_losing_handlers() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    #[derive(Debug)]
+    struct RetryStopModule {
+        fail_stop: Arc<AtomicBool>,
+        stops: Arc<AtomicUsize>,
+    }
+    impl Module for RetryStopModule {
+        fn id(&self) -> &'static str {
+            "retry-single-stop"
+        }
+        fn on_load(&mut self) -> ModuleResult {
+            Ok(())
+        }
+        fn on_stop(&mut self) -> ModuleResult {
+            self.stops.fetch_add(1, Ordering::SeqCst);
+            if self.fail_stop.load(Ordering::SeqCst) {
+                Err(anyhow::anyhow!("transient stop failure"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let fail_stop = Arc::new(AtomicBool::new(true));
+    let stops = Arc::new(AtomicUsize::new(0));
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(RetryStopModule {
+            fail_stop: Arc::clone(&fail_stop),
+            stops: Arc::clone(&stops),
+        }))
+        .unwrap();
+    kernel.start_all().expect("start succeeds");
+
+    assert!(kernel.stop_module("retry-single-stop").is_err());
+    assert_eq!(
+        kernel.module_status("retry-single-stop"),
+        Some(ModuleStatus::Started),
+        "failed cleanup must remain eligible for retry"
+    );
+    fail_stop.store(false, Ordering::SeqCst);
+    kernel
+        .stop_module("retry-single-stop")
+        .expect("second stop retries cleanup");
+    assert_eq!(stops.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        kernel.module_status("retry-single-stop"),
         Some(ModuleStatus::Stopped)
     );
 }

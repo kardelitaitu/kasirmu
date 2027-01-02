@@ -920,12 +920,14 @@ impl Kernel {
             operation: "stop",
             source: e,
         });
-        // Complete teardown even when on_stop fails, matching stop_all:
-        // handlers must be removed and the status must leave Started so a
-        // failed cleanup cannot leave a module receiving events forever.
+        // Remove handlers even when on_stop fails so the module cannot receive
+        // events during cleanup. Preserve Started on failure so the caller can
+        // retry on_stop; only successful cleanup transitions to Stopped.
         self.event_bus.unsubscribe_module(id);
-        self.statuses.insert(id, ModuleStatus::Stopped);
-        info!(module = id, "single module stopped");
+        if stop_result.is_ok() {
+            self.statuses.insert(id, ModuleStatus::Stopped);
+            info!(module = id, "single module stopped");
+        }
         stop_result
     }
 
