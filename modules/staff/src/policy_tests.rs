@@ -1843,6 +1843,66 @@ fn assignment_spec_normalizes_dimension_id_lists() {
 }
 
 #[test]
+fn assignment_spec_refuses_garbled_scope_identity_spellings() {
+    // The dimension/scope ids are exact-match identity keys:
+    // matches_scope, Assignment::grants and covers_resource all
+    // compare byte-exactly, so a spelling carrying an edge control
+    // (ESC is control, not whitespace, so trim keeps it) or an
+    // invisible format character names a phantom branch, workspace
+    // or location. Stored verbatim it grants nothing while the DTO
+    // renders it as held -- the admin reads access the staff member
+    // does not have -- and an invisible-only id renders as a blank
+    // row instead of reading absent like a blank one. Refuse the
+    // garbled spelling at the wire door; never strip it into the
+    // identity it almost names.
+    let scoped = AssignmentArgs {
+        scope_mode: "scoped".into(),
+        branches_all: false,
+        branch_ids: vec!["b1".into()],
+        workspaces_all: false,
+        workspace_keys: vec!["retail-pos".into()],
+        scope_type: None,
+        scope_id: None,
+    };
+    // Positive control: the exact spellings still parse.
+    assignment_spec(&scoped).expect("exact dimension ids parse");
+
+    for garbled in ["b1\u{1b}", "\u{1b}b1", "b1\u{200b}", "\u{200b}"] {
+        let args = AssignmentArgs {
+            branch_ids: vec![garbled.into()],
+            ..scoped.clone()
+        };
+        let err = assignment_spec(&args).expect_err("garbled branch id refuses");
+        assert!(
+            matches!(&err, StaffPolicyError::Invalid(_)),
+            "branch {garbled:?}: got {err:?}"
+        );
+    }
+    let args = AssignmentArgs {
+        workspace_keys: vec!["retail-pos\u{feff}".into()],
+        ..scoped.clone()
+    };
+    let err = assignment_spec(&args).expect_err("garbled workspace key refuses");
+    assert!(
+        matches!(&err, StaffPolicyError::Invalid(_)),
+        "workspace: got {err:?}"
+    );
+
+    for garbled in ["loc-1\u{1b}", "\u{200b}"] {
+        let args = AssignmentArgs {
+            scope_type: Some("location".into()),
+            scope_id: Some(garbled.into()),
+            ..scoped.clone()
+        };
+        let err = assignment_spec(&args).expect_err("garbled scope_id refuses");
+        assert!(
+            matches!(&err, StaffPolicyError::Invalid(_)),
+            "scope_id {garbled:?}: got {err:?}"
+        );
+    }
+}
+
+#[test]
 fn scoped_preset_assignment_does_not_confer_org_global_reach() {
     // The org-global exemption read the effective role id alone: an
     // Owner/Admin whose assignment row scopes them to one branch (or,

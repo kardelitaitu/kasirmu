@@ -215,6 +215,27 @@ pub fn assignment_spec(args: &AssignmentArgs) -> Result<AssignmentSpec, StaffPol
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    // Trim removes edge whitespace only: a scope_id carrying an
+    // edge control (ESC suffix/prefix) or an invisible format
+    // character survives it and binds the assignment to a phantom
+    // location/entity -- covers_resource compares byte-exactly, so
+    // it covers nothing while the DTO renders the id as held, and
+    // an invisible-only id renders blank instead of reading absent
+    // like a blank one. Refuse the garbled spelling; never strip
+    // it into the identity it almost names (the bearing-core rule).
+    if scope_id.as_deref().is_some_and(|id| {
+        id.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '\u{00ad}' | '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}'
+                )
+        })
+    }) {
+        return Err(StaffPolicyError::Invalid(
+            "scope_id must not contain control or invisible characters".into(),
+        ));
+    }
     match (scope_type, scope_id.as_deref()) {
         (ScopeType::Organization, None) => {}
         (ScopeType::Organization, Some(_)) => {
@@ -248,13 +269,13 @@ pub fn assignment_spec(args: &AssignmentArgs) -> Result<AssignmentSpec, StaffPol
         branches: if branches_all {
             Vec::new()
         } else {
-            normalize_dimension_ids(&args.branch_ids)
+            normalize_dimension_ids(&args.branch_ids, "branch_ids")?
         },
         workspaces_all,
         workspaces: if workspaces_all {
             Vec::new()
         } else {
-            normalize_dimension_ids(&args.workspace_keys)
+            normalize_dimension_ids(&args.workspace_keys, "workspace_keys")?
         },
         scope_type,
         scope_id,
@@ -266,16 +287,38 @@ pub fn assignment_spec(args: &AssignmentArgs) -> Result<AssignmentSpec, StaffPol
 /// same reading `scope_id` gets above. Verbatim lists stored a
 /// padded/blank id as a scope row granting nothing (the DTO still
 /// rendered it as held), and a duplicate id aborted the staff write
-/// on the dimension tables' composite PK as a Db fault.
-fn normalize_dimension_ids(ids: &[String]) -> Vec<String> {
+/// on the dimension tables' composite PK as a Db fault. A garbled
+/// spelling — a control character trim cannot remove, or an
+/// invisible format character — refuses the whole spec instead of
+/// joining that phantom-row class: dropping it silently would
+/// narrow the grant the admin asked for without saying so, and
+/// stripping it would mint the identity it almost names.
+fn normalize_dimension_ids(
+    ids: &[String],
+    field: &'static str,
+) -> Result<Vec<String>, StaffPolicyError> {
     let mut out: Vec<String> = Vec::new();
     for id in ids {
         let id = id.trim();
-        if !id.is_empty() && !out.iter().any(|held| held == id) {
+        if id.is_empty() {
+            continue;
+        }
+        if id.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '\u{00ad}' | '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}'
+                )
+        }) {
+            return Err(StaffPolicyError::Invalid(format!(
+                "{field} must not contain control or invisible characters"
+            )));
+        }
+        if !out.iter().any(|held| held == id) {
             out.push(id.to_string());
         }
     }
-    out
+    Ok(out)
 }
 
 /// Build the authoring DTO from a domain role, adding the two facts the
