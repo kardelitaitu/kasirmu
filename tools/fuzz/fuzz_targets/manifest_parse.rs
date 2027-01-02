@@ -235,23 +235,10 @@ fn reference_str_vec<'a>(table: &'a toml::Table, key: &str) -> Option<Vec<&'a st
     }
 }
 
-/// Independent reference verdict, re-derived from the raw TOML value
-/// alone (see module docs): `true` iff the loader contract —
-/// `toml::from_str::<PluginManifest>` plus `validate()` — must
-/// accept this text. Every rule mirrors a documented schema or
-/// `validate()` rule; nothing here calls the code under test, so a
-/// regression on either side (over- or under-rejection) diverges.
+/// The `[plugin]` table verdict of [`reference_accepts`], extracted
+/// for RS-R1000 complexity.
 #[cfg(feature = "kasirmu-plugin-fuzz")]
-fn reference_accepts(text: &str) -> bool {
-    let Ok(raw) = toml::from_str::<toml::Value>(text) else {
-        return false;
-    };
-    let Some(root) = raw.as_table() else {
-        return false;
-    };
-    if !keys_subset(root, &["plugin", "capabilities", "permissions"]) {
-        return false;
-    }
+fn reference_plugin_accepts(root: &toml::Table) -> bool {
     // [plugin]: required table; name/version required strings;
     // optional metadata absent or a string (a present non-string is
     // a refusal, never a silent drop to `None`).
@@ -286,6 +273,13 @@ fn reference_accepts(text: &str) -> bool {
     if !valid_id || !is_strict_semver(version) {
         return false;
     }
+    true
+}
+
+/// The `[capabilities]` table verdict of [`reference_accepts`],
+/// extracted for RS-R1000 complexity.
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+fn reference_capabilities_accepts(root: &toml::Table) -> bool {
     // [capabilities]: absent, or a table of string arrays within the
     // declaration caps, hook names in shape. A present non-table
     // (string, array, integer) refuses; it must not default away.
@@ -327,6 +321,14 @@ fn reference_accepts(text: &str) -> bool {
     }) {
         return false;
     }
+    true
+}
+
+/// The `[permissions]` table verdict of [`reference_accepts`],
+/// extracted for RS-R1000 complexity.
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+fn reference_permissions_accepts(root: &toml::Table) -> bool {
+    let empty = toml::Table::new();
     // [permissions]: absent, or a table; allow flags absent or the
     // boolean `false` (a string/integer spelling refuses, `true`
     // fails closed); required_permissions a single known spelling or
@@ -368,6 +370,28 @@ fn reference_accepts(text: &str) -> bool {
         && declared
             .iter()
             .all(|spelling| ALL_PERMISSION_NAMES.contains(spelling))
+}
+
+/// Independent reference verdict, re-derived from the raw TOML value
+/// alone (see module docs): `true` iff the loader contract —
+/// `toml::from_str::<PluginManifest>` plus `validate()` — must
+/// accept this text. Every rule mirrors a documented schema or
+/// `validate()` rule; nothing here calls the code under test, so a
+/// regression on either side (over- or under-rejection) diverges.
+#[cfg(feature = "kasirmu-plugin-fuzz")]
+fn reference_accepts(text: &str) -> bool {
+    let Ok(raw) = toml::from_str::<toml::Value>(text) else {
+        return false;
+    };
+    let Some(root) = raw.as_table() else {
+        return false;
+    };
+    if !keys_subset(root, &["plugin", "capabilities", "permissions"]) {
+        return false;
+    }
+    reference_plugin_accepts(root)
+        && reference_capabilities_accepts(root)
+        && reference_permissions_accepts(root)
 }
 
 /// Permission-allowlist completeness (see module docs): every name in

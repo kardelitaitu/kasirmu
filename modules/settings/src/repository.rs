@@ -230,6 +230,167 @@ impl<'a> SettingsRepository<'a> {
         }
     }
 
+    /// The key-family refusals of [`Self::set`], in their original
+    /// order, extracted for RS-R1000 complexity: manager-owned,
+    /// device-identity, token-revocation, audit-owned, sync-clock,
+    /// feature-flag, and peer-named hazard keys. `None` admits the
+    /// key to the canonical-value gate and the write.
+    fn set_key_refusal(key: &str) -> Option<SettingsError> {
+        // Manager-owned keys refuse on write, as on every generic
+        // settings door on both shells: the rule and its wording are
+        // platform-core's (`manager_owned_key_refusal`), asked here
+        // rather than restated. Writing `local_api.enabled` behind
+        // its manager is a fail-open intent, `lan_server.bind`
+        // widens a listener with no PSK change, and the audit-sweep
+        // marker row is what lets the immutable-audit trigger allow
+        // deletes — none may land through this mirror. After
+        // `validate_key`, so a manager-owned credential keeps the
+        // credential refusal; reads are unaffected, matching the
+        // bridge read door.
+        if let Some(refusal) =
+            platform_core::settings::Settings::manager_owned_key_refusal(key, None)
+        {
+            return Some(SettingsError::validation("key", refusal));
+        }
+        // Device-bound identity keys refuse on write too, asking
+        // platform-core's `device_base` identity question rather
+        // than restating the list: `sync_terminal_id` is the
+        // cleartext half of the client-credentials pair,
+        // `machine_id` a KDF factor, `hardware_fingerprint` the
+        // trial/licence identity — writing any of them through this
+        // unpermissioned mirror re-identities the install. The
+        // scoped spelling is the same identity under a tenant
+        // suffix, as with credentials in `validate_key`:
+        // `device_base` is deliberately suffix-blind, and the
+        // portable-package exclusion asks that same predicate, so
+        // an admitted `machine_id:{tenant}` row would export this
+        // install's KDF factor in a package the exact name can
+        // never enter. Ask the same predicate about the base
+        // before the first colon. The CLI settings door refuses
+        // them as never writable; reads are unaffected, matching
+        // the canonical `get_setting` surface where identifiers
+        // are not credentials.
+        let scoped_base = key.split_once(':').map(|(base, _scope)| base);
+        if let Some(canonical) = device_base(key).or_else(|| scoped_base.and_then(device_base)) {
+            return Some(SettingsError::validation(
+                "key",
+                format!(
+                    "{key} is the device identity setting {canonical} — the settings mirror refuses to rewrite it"
+                ),
+            ));
+        }
+        // The token-revocation record refuses on write too: it is
+        // application-owned security state no canonical predicate
+        // names (see `TOKEN_REVOCATIONS_KEY`), and this door has no
+        // permission check, so admitting it would let an
+        // untrusted-equivalent caller clear every revocation with
+        // one empty write. Folded like the audit-sweep marker, so a
+        // case variant names the same record to the refusal even
+        // though storage would keep it distinct; reads are
+        // unaffected, as with device identity — jtis and terminal
+        // ids are not credentials.
+        if normalised_candidate(key) == TOKEN_REVOCATIONS_KEY {
+            return Some(SettingsError::validation(
+                "key",
+                format!(
+                    "{key} is the token-revocation record — the settings mirror refuses to rewrite it"
+                ),
+            ));
+        }
+        // Audit-owned security state refuses on write too, for the
+        // token-revocation reason: no canonical predicate names the
+        // chain anchor/head checkpoint or the rate-limiter
+        // accounting (see `AUDIT_OWNED_KEYS`), and this door has no
+        // permission check, so admitting them would let an
+        // untrusted-equivalent caller re-anchor chain verification
+        // or saturate the limiter. Folded like the revocation
+        // record; reads are unaffected — hashes and counters are
+        // not credentials.
+        if AUDIT_OWNED_KEYS.contains(&normalised_candidate(key).as_str()) {
+            return Some(SettingsError::validation(
+                "key",
+                format!(
+                    "{key} is audit-owned security state — the settings mirror refuses to rewrite it"
+                ),
+            ));
+        }
+        // The persisted sync vector clock refuses on write too, for
+        // the token-revocation reason: no canonical predicate names
+        // it (see `SYNC_CLOCK_COUNTER_KEY`), and this door has no
+        // permission check, so admitting it would let an
+        // untrusted-equivalent caller rewind the counter the daemon
+        // seeds push stamping from — every later push classified
+        // stale, conflict detection silently stopped — or plant
+        // garbage that degrades the terminal to unstamped pushes.
+        // Folded like the revocation record; reads are unaffected,
+        // a counter is not a credential.
+        if normalised_candidate(key) == SYNC_CLOCK_COUNTER_KEY {
+            return Some(SettingsError::validation(
+                "key",
+                format!(
+                    "{key} is the persisted sync clock counter — the settings mirror refuses to rewrite it"
+                ),
+            ));
+        }
+        // Feature-flag rows refuse on write too: `feature.<name>`
+        // rows are the persisted feature registry, loaded verbatim
+        // at startup with no dependency validation, and the
+        // dedicated feature doors are where toggles are gated
+        // (`settings:edit`), safety-checked on disable (orphaned
+        // KDS tickets, unreconciled shifts), dependency-cascaded
+        // on enable, and tied to kernel module lifecycle. No
+        // canonical predicate the mirror asks names the family,
+        // and this door has no permission check, so admitting it
+        // would let an untrusted-equivalent caller disable
+        // tax-engine/card-payment/inventory mid-shift or enable
+        // a feature without its dependencies. The prefix literal
+        // is carried here — the registry spells rows
+        // `format!("feature.{}")` with no exported prefix
+        // constant — folded like the revocation record; reads
+        // are unaffected, flags are not credentials.
+        if normalised_candidate(key).starts_with("feature.") {
+            return Some(SettingsError::validation(
+                "key",
+                format!("{key} is a feature-flag row — the settings mirror refuses to toggle it"),
+            ));
+        }
+        // Peer-named hazard keys refuse on write too, asking
+        // platform-core's `is_peer_named_hazard_key` rather than
+        // restating its lists: `sync_server_url` is where the sync
+        // bearer credential is sent, `pg_sync.*` repoints the
+        // transport, `report_schedule`/`cloud_export_config`
+        // redirect report email and cloud export, and the
+        // `device.`/`crl.`/`machine.`/`hardware.` families carry
+        // revocation and attestation state. With no permission
+        // check and no ingest policy, this mirror's caller is
+        // untrusted-equivalent, so it gets the RemoteSync answer.
+        // The scoped spelling is the same destination under a tenant
+        // suffix, as with credentials and device identity above:
+        // the predicate is deliberately suffix-blind, so its
+        // exact-name singletons (`sync_server_url:{tenant}`,
+        // `report_schedule:{tenant}`) slipped past while the prefix
+        // families already refused -- and the destination-bearing
+        // export predicate matches exact names only, so an admitted
+        // scoped row would export where the exact name cannot. Ask
+        // the same predicate about the base before the first colon.
+        // The typed keys are exempt, exact spelling only: the
+        // `credit.` hazard prefix exists for the peer lane, and the
+        // canonical typed-value gate below already governs
+        // `credit.max_limit` and `credit.reminder_interval` on this
+        // door; a scoped credit name is not that door.
+        let peer_hazard =
+            is_peer_named_hazard_key(key) || scoped_base.is_some_and(is_peer_named_hazard_key);
+        if peer_hazard && !TYPED_KEYS.contains(&key) {
+            return Some(SettingsError::validation(
+                "key",
+                format!(
+                    "{key} names a sync/report destination or security state — the settings mirror refuses to plant it"
+                ),
+            ));
+        }
+        None
+    }
+
     /// Insert or update a setting value by key.
     ///
     /// # Known hazard — this write path is only PARTLY guarded
@@ -337,157 +498,8 @@ impl<'a> SettingsRepository<'a> {
     /// `set_holds_the_write_lock_before_its_capacity_scan`).
     pub fn set(&self, key: &str, value: &str) -> Result<(), SettingsError> {
         Self::validate_key(key)?;
-        // Manager-owned keys refuse on write, as on every generic
-        // settings door on both shells: the rule and its wording are
-        // platform-core's (`manager_owned_key_refusal`), asked here
-        // rather than restated. Writing `local_api.enabled` behind
-        // its manager is a fail-open intent, `lan_server.bind`
-        // widens a listener with no PSK change, and the audit-sweep
-        // marker row is what lets the immutable-audit trigger allow
-        // deletes — none may land through this mirror. After
-        // `validate_key`, so a manager-owned credential keeps the
-        // credential refusal; reads are unaffected, matching the
-        // bridge read door.
-        if let Some(refusal) =
-            platform_core::settings::Settings::manager_owned_key_refusal(key, None)
-        {
-            return Err(SettingsError::validation("key", refusal));
-        }
-        // Device-bound identity keys refuse on write too, asking
-        // platform-core's `device_base` identity question rather
-        // than restating the list: `sync_terminal_id` is the
-        // cleartext half of the client-credentials pair,
-        // `machine_id` a KDF factor, `hardware_fingerprint` the
-        // trial/licence identity — writing any of them through this
-        // unpermissioned mirror re-identities the install. The
-        // scoped spelling is the same identity under a tenant
-        // suffix, as with credentials in `validate_key`:
-        // `device_base` is deliberately suffix-blind, and the
-        // portable-package exclusion asks that same predicate, so
-        // an admitted `machine_id:{tenant}` row would export this
-        // install's KDF factor in a package the exact name can
-        // never enter. Ask the same predicate about the base
-        // before the first colon. The CLI settings door refuses
-        // them as never writable; reads are unaffected, matching
-        // the canonical `get_setting` surface where identifiers
-        // are not credentials.
-        let scoped_base = key.split_once(':').map(|(base, _scope)| base);
-        if let Some(canonical) = device_base(key).or_else(|| scoped_base.and_then(device_base)) {
-            return Err(SettingsError::validation(
-                "key",
-                format!(
-                    "{key} is the device identity setting {canonical} — the settings mirror refuses to rewrite it"
-                ),
-            ));
-        }
-        // The token-revocation record refuses on write too: it is
-        // application-owned security state no canonical predicate
-        // names (see `TOKEN_REVOCATIONS_KEY`), and this door has no
-        // permission check, so admitting it would let an
-        // untrusted-equivalent caller clear every revocation with
-        // one empty write. Folded like the audit-sweep marker, so a
-        // case variant names the same record to the refusal even
-        // though storage would keep it distinct; reads are
-        // unaffected, as with device identity — jtis and terminal
-        // ids are not credentials.
-        if normalised_candidate(key) == TOKEN_REVOCATIONS_KEY {
-            return Err(SettingsError::validation(
-                "key",
-                format!(
-                    "{key} is the token-revocation record — the settings mirror refuses to rewrite it"
-                ),
-            ));
-        }
-        // Audit-owned security state refuses on write too, for the
-        // token-revocation reason: no canonical predicate names the
-        // chain anchor/head checkpoint or the rate-limiter
-        // accounting (see `AUDIT_OWNED_KEYS`), and this door has no
-        // permission check, so admitting them would let an
-        // untrusted-equivalent caller re-anchor chain verification
-        // or saturate the limiter. Folded like the revocation
-        // record; reads are unaffected — hashes and counters are
-        // not credentials.
-        if AUDIT_OWNED_KEYS.contains(&normalised_candidate(key).as_str()) {
-            return Err(SettingsError::validation(
-                "key",
-                format!(
-                    "{key} is audit-owned security state — the settings mirror refuses to rewrite it"
-                ),
-            ));
-        }
-        // The persisted sync vector clock refuses on write too, for
-        // the token-revocation reason: no canonical predicate names
-        // it (see `SYNC_CLOCK_COUNTER_KEY`), and this door has no
-        // permission check, so admitting it would let an
-        // untrusted-equivalent caller rewind the counter the daemon
-        // seeds push stamping from — every later push classified
-        // stale, conflict detection silently stopped — or plant
-        // garbage that degrades the terminal to unstamped pushes.
-        // Folded like the revocation record; reads are unaffected,
-        // a counter is not a credential.
-        if normalised_candidate(key) == SYNC_CLOCK_COUNTER_KEY {
-            return Err(SettingsError::validation(
-                "key",
-                format!(
-                    "{key} is the persisted sync clock counter — the settings mirror refuses to rewrite it"
-                ),
-            ));
-        }
-        // Feature-flag rows refuse on write too: `feature.<name>`
-        // rows are the persisted feature registry, loaded verbatim
-        // at startup with no dependency validation, and the
-        // dedicated feature doors are where toggles are gated
-        // (`settings:edit`), safety-checked on disable (orphaned
-        // KDS tickets, unreconciled shifts), dependency-cascaded
-        // on enable, and tied to kernel module lifecycle. No
-        // canonical predicate the mirror asks names the family,
-        // and this door has no permission check, so admitting it
-        // would let an untrusted-equivalent caller disable
-        // tax-engine/card-payment/inventory mid-shift or enable
-        // a feature without its dependencies. The prefix literal
-        // is carried here — the registry spells rows
-        // `format!("feature.{}")` with no exported prefix
-        // constant — folded like the revocation record; reads
-        // are unaffected, flags are not credentials.
-        if normalised_candidate(key).starts_with("feature.") {
-            return Err(SettingsError::validation(
-                "key",
-                format!("{key} is a feature-flag row — the settings mirror refuses to toggle it"),
-            ));
-        }
-        // Peer-named hazard keys refuse on write too, asking
-        // platform-core's `is_peer_named_hazard_key` rather than
-        // restating its lists: `sync_server_url` is where the sync
-        // bearer credential is sent, `pg_sync.*` repoints the
-        // transport, `report_schedule`/`cloud_export_config`
-        // redirect report email and cloud export, and the
-        // `device.`/`crl.`/`machine.`/`hardware.` families carry
-        // revocation and attestation state. With no permission
-        // check and no ingest policy, this mirror's caller is
-        // untrusted-equivalent, so it gets the RemoteSync answer.
-        // The scoped spelling is the same destination under a tenant
-        // suffix, as with credentials and device identity above:
-        // the predicate is deliberately suffix-blind, so its
-        // exact-name singletons (`sync_server_url:{tenant}`,
-        // `report_schedule:{tenant}`) slipped past while the prefix
-        // families already refused -- and the destination-bearing
-        // export predicate matches exact names only, so an admitted
-        // scoped row would export where the exact name cannot. Ask
-        // the same predicate about the base before the first colon.
-        // The typed keys are exempt, exact spelling only: the
-        // `credit.` hazard prefix exists for the peer lane, and the
-        // canonical typed-value gate below already governs
-        // `credit.max_limit` and `credit.reminder_interval` on this
-        // door; a scoped credit name is not that door.
-        let peer_hazard =
-            is_peer_named_hazard_key(key) || scoped_base.is_some_and(is_peer_named_hazard_key);
-        if peer_hazard && !TYPED_KEYS.contains(&key) {
-            return Err(SettingsError::validation(
-                "key",
-                format!(
-                    "{key} names a sync/report destination or security state — the settings mirror refuses to plant it"
-                ),
-            ));
+        if let Some(refusal) = Self::set_key_refusal(key) {
+            return Err(refusal);
         }
         let value = Self::canonical_value(key, value)?;
         // The write handle is rebuilt over the transaction because `Namespace`

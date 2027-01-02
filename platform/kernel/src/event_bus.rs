@@ -101,6 +101,7 @@ struct SubscriberEntry {
 /// bus.publish(&SaleCompleted { sale_id: "sale-1".into() })?;
 /// # Ok(())
 /// # }
+#[derive(Default)]
 pub struct EventBus {
     /// Map of topic name → subscriber entries (handler + ownership).
     subscribers: RwLock<HashMap<&'static str, Vec<SubscriberEntry>>>,
@@ -109,9 +110,7 @@ pub struct EventBus {
 impl EventBus {
     /// Create a new empty event bus.
     pub fn new() -> Self {
-        Self {
-            subscribers: RwLock::new(HashMap::new()),
-        }
+        Self::default()
     }
 
     /// Register a handler for events published under the given topic.
@@ -344,12 +343,6 @@ impl EventBus {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(topic)
             .is_some_and(|v| !v.is_empty())
-    }
-}
-
-impl Default for EventBus {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

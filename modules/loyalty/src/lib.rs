@@ -70,19 +70,13 @@ use tracing::info;
 /// lifecycle. Currently acts as a registration and configuration
 /// layer; the actual loyalty logic lives in the existing codebase
 /// and will be migrated into this module in upcoming phases.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct LoyaltyModule;
 
 impl LoyaltyModule {
     /// Create a new LoyaltyModule instance.
     pub fn new() -> Self {
         Self
-    }
-}
-
-impl Default for LoyaltyModule {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

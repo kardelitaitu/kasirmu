@@ -324,6 +324,7 @@ impl TerminalProfile {
 
         // An existing final path must be a regular file. Refuse directories and
         // other non-regular entries before creating the temp file or backup.
+        // skipcq: RS-A1000 -- symlink_metadata (not metadata) is the point: a planted symlink must refuse, not resolve to its target
         if let Ok(metadata) = fs::symlink_metadata(path)
             && (metadata.file_type().is_symlink() || !metadata.file_type().is_file())
         {
@@ -335,6 +336,7 @@ impl TerminalProfile {
 
         // Phase 1: Write to temp file. Refuse a planted symlink or non-file
         // at the temporary path before fs::write follows it.
+        // skipcq: RS-A1000 -- symlink_metadata (not metadata) is the point: a planted symlink must refuse, not resolve to its target
         if let Ok(metadata) = fs::symlink_metadata(&tmp_path)
             && (metadata.file_type().is_symlink() || !metadata.file_type().is_file())
         {
@@ -377,6 +379,7 @@ impl TerminalProfile {
     /// for the given terminal. Returns `true` if a new profile was created.
     pub fn ensure_default(base_dir: &Path, terminal_id: &str) -> Result<bool, PlatformError> {
         let path = Self::profile_path(base_dir, terminal_id);
+        // skipcq: RS-A1000 -- symlink_metadata (not metadata) is the point: a planted symlink must refuse, not resolve to its target
         match fs::symlink_metadata(&path) {
             Ok(metadata)
                 if metadata.file_type().is_symlink() || !metadata.file_type().is_file() =>
