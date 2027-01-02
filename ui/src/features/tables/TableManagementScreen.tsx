@@ -3,6 +3,7 @@ import { requiredLocalized } from '@/components';
 import { Button } from '@/components/Button';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { SectionTabs } from './SectionTabs';
+import { TableStatusLegend } from './TableStatusLegend';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useOptionalSettings } from '@/contexts/SettingsContext';
@@ -2238,28 +2239,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       />
 
       {showLegend && (
-        <div className="tables-legend" aria-hidden="true" data-testid="tables-legend-bar">
-          <div className="tables-legend-item">
-            <span className="tables-legend-dot tables-legend-dot--available" />
-            <span className="tables-legend-text">{statusLabel('available')}</span>
-          </div>
-          <div className="tables-legend-item">
-            <span className="tables-legend-dot tables-legend-dot--occupied" />
-            <span className="tables-legend-text">{statusLabel('occupied')}</span>
-          </div>
-          <div className="tables-legend-item">
-            <span className="tables-legend-dot tables-legend-dot--has-bill" />
-            <span className="tables-legend-text"><Localized id="tables-active-tab-short">Open Tab</Localized></span>
-          </div>
-          <div className="tables-legend-item">
-            <span className="tables-legend-dot tables-legend-dot--reserved" />
-            <span className="tables-legend-text">{statusLabel('reserved')}</span>
-          </div>
-          <div className="tables-legend-item">
-            <span className="tables-legend-dot tables-legend-dot--cleaning" />
-            <span className="tables-legend-text">{statusLabel('cleaning')}</span>
-          </div>
-        </div>
+        <TableStatusLegend statusLabel={statusLabel} />
       )}
 
       {error && (
