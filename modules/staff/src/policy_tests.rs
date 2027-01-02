@@ -3705,3 +3705,91 @@ fn corrupt_assignment_does_not_resurrect_owner_on_assignment_door() {
         "target arm: got {err:?}"
     );
 }
+
+#[test]
+fn duplicate_caller_rows_hold_no_grants_or_reach() {
+    // Caller-side twin of the duplicate target/role verdicts: the
+    // target id is judged by every spelling it carries and a target
+    // role by the widest row, but the CALLER was still judged by the
+    // first row `get_user` / `get_live_role` happened to surface.
+    // In a rebuilt/restored table without the primary key, an Owner
+    // first row hid a Lite second row under the caller's id (and a
+    // `*` first row hid an empty second row under the caller's role
+    // id): the authoring ceiling read the caller as exempt / full
+    // access, the assignment door let it mint an Owner, and staff
+    // reach read it as org-global. An ambiguous caller identity
+    // proves no grants and no reach, exactly as the repository
+    // doors refuse the same rows.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-dupe-caller', 'Dupe Caller A', 'Full access first row', '[\"*\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-dupe-caller', 'dupecaller', 'hash', 'Dupe Caller Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-role-dupe', 'roledupe', 'hash', 'Role Dupe', 'role-dupe-caller', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id)
+         VALUES ('user-role-dupe', 'role-dupe-caller', 'global', 'all', 'all', 'organization', NULL);
+         PRAGMA foreign_keys = OFF;
+         CREATE TABLE users_rebuilt (
+             id TEXT, username TEXT NOT NULL,
+             pin_hash TEXT NOT NULL, display_name TEXT NOT NULL,
+             role_id TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1,
+             created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
+             deleted_at TEXT
+         );
+         INSERT INTO users_rebuilt (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at, deleted_at)
+             SELECT id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at, deleted_at FROM users;
+         DROP TABLE users;
+         ALTER TABLE users_rebuilt RENAME TO users;
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-dupe-caller', 'dupecaller-lite', 'hash', 'Dupe Caller Lite', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         CREATE TABLE roles_rebuilt (
+             id TEXT, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+             permissions TEXT NOT NULL DEFAULT '[]',
+             created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
+             deleted_at TEXT, purged_at TEXT
+         );
+         INSERT INTO roles_rebuilt (id, name, description, permissions, created_at, updated_at, deleted_at, purged_at)
+             SELECT id, name, description, permissions, created_at, updated_at, deleted_at, purged_at FROM roles;
+         DROP TABLE roles;
+         ALTER TABLE roles_rebuilt RENAME TO roles;
+         INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-dupe-caller', 'Dupe Caller B', 'Empty second row', '[]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    // Controls: the unambiguous Owner and cashier keep their verdicts.
+    enforce_role_authoring_grants(&store, "user-owner", &["sales:void".to_string()])
+        .expect("unambiguous Owner stays exempt");
+    enforce_role_authoring_grants(&store, "user-cashier", &["sales:view".to_string()])
+        .expect("unambiguous cashier authors its held key");
+    assert_eq!(caller_staff_reach(&store, "user-owner").unwrap(), None);
+
+    // Subset arm: the first live row of the duplicated caller role
+    // carries `*`, but it proves no subset verdict for its holder.
+    let dupe_role = store.get_live_role("role-dupe-caller").unwrap().unwrap();
+    assert!(
+        !role_grants_subset_of_caller(&store, Some(&dupe_role), "role-lite").unwrap(),
+        "ambiguous caller role must not prove a subset verdict"
+    );
+
+    for caller in ["user-dupe-caller", "user-role-dupe"] {
+        let err = enforce_role_authoring_grants(&store, caller, &["sales:void".to_string()])
+            .expect_err("ambiguous caller must not author beyond proof");
+        assert!(
+            matches!(err, StaffPolicyError::PermissionDenied(_)),
+            "{caller}: authoring got {err:?}"
+        );
+        let denied = enforce_role_assignment_policy(&store, caller, None, "role-owner", true);
+        assert!(
+            matches!(denied, Err(StaffPolicyError::PermissionDenied(_))),
+            "{caller}: ambiguous caller must not mint an Owner, got {denied:?}"
+        );
+        let denied = caller_staff_reach(&store, caller);
+        assert!(
+            matches!(&denied, Err(StaffPolicyError::PermissionDenied(msg)) if msg == STAFF_SCOPE_REFUSAL),
+            "{caller}: ambiguous caller must hold no reach, got {denied:?}"
+        );
+    }
+}

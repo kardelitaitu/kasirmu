@@ -415,6 +415,47 @@ fn assignment_unreadable(store: &Store<'_>, user_id: &str) -> Result<bool, Staff
     }
 }
 
+/// Whether the CALLER's user id is carried by more than one row, or
+/// by rows spelling different roles: the caller-side twin of the
+/// duplicate target verdict (`user_role_spellings`) and the
+/// repository doors' ambiguous-identity refusal. `get_user` returns
+/// the first row a scan surfaces and `user_is_live` is an EXISTS
+/// over every row, so an Owner first row (or a trashed Owner row
+/// beside a live Lite one) hid the Lite spelling under the same id
+/// in a rebuilt/restored users table without the primary key — the
+/// ceiling read the caller as exempt, the assignment door let it
+/// mint an Owner, and staff reach read it as org-global. An
+/// ambiguous caller proves no grants and no reach.
+fn caller_user_ambiguous(store: &Store<'_>, user_id: &str) -> Result<bool, StaffPolicyError> {
+    if store
+        .list_users()?
+        .iter()
+        .filter(|user| user.id == user_id)
+        .count()
+        > 1
+    {
+        return Ok(true);
+    }
+    Ok(user_role_spellings(store, user_id)?.len() > 1)
+}
+
+/// Whether the caller's effective role id is carried by more than
+/// one live row: the caller-side twin of the duplicate target-role
+/// verdict (`judged_role_grants_for_id`), inverted — a target role
+/// is judged by its widest row, a caller by no row at all when the
+/// rows disagree about who the caller is. `get_live_role` returns
+/// the first live row a scan surfaces, so a `*` first row hid an
+/// empty second row under the caller's role id and every
+/// grant-deciding door read the caller as full access.
+fn caller_role_ambiguous(store: &Store<'_>, role_id: &str) -> Result<bool, StaffPolicyError> {
+    Ok(store
+        .list_roles()?
+        .iter()
+        .filter(|role| role.id == role_id)
+        .count()
+        > 1)
+}
+
 /// A role's stored grants, or `None` when they cannot be read.
 ///
 /// [`Role::permission_keys`] collapses malformed JSON to the empty
@@ -550,6 +591,13 @@ pub fn role_grants_subset_of_caller(
     let Some(grants) = grants else {
         return Ok(false);
     };
+    // An ambiguous caller role (duplicate live rows under its id)
+    // holds nothing here either: the passed row is whichever one a
+    // scan surfaced first, not a proven grant set.
+    let caller_role = match caller_role {
+        Some(caller) if caller_role_ambiguous(store, &caller.id)? => None,
+        other => other,
+    };
     Ok(match caller_role {
         Some(caller) => grants.iter().all(|grant| caller.has_permission(grant)),
         None => grants.is_empty(),
@@ -598,6 +646,9 @@ fn effective_caller_role(
         return Ok(None);
     }
     let role_id = effective_role_id(store, &user)?;
+    if caller_user_ambiguous(store, caller_user_id)? || caller_role_ambiguous(store, &role_id)? {
+        return Ok(None);
+    }
     Ok(store.get_live_role(&role_id)?)
 }
 
@@ -704,6 +755,18 @@ pub fn enforce_role_assignment_policy(
         // `staff:manage_roles` arm, whose gate denies the holder.
         Some(caller) if store.user_is_live(caller_user_id)? => {
             let role_id = effective_role_id(store, &caller)?;
+            // An ambiguous caller identity refuses outright rather
+            // than merely holding nothing: holding nothing still
+            // takes the `staff:manage_roles` arm, whose core gate
+            // reads the same first row and would wave the write
+            // through on the hidden spelling's grants.
+            if caller_user_ambiguous(store, caller_user_id)?
+                || caller_role_ambiguous(store, &role_id)?
+            {
+                return Err(StaffPolicyError::PermissionDenied(
+                    "caller identity is ambiguous; refusing staff change".into(),
+                ));
+            }
             store.get_live_role(&role_id)?
         }
         _ => None,
@@ -1021,6 +1084,9 @@ fn is_org_global_caller(store: &Store<'_>, user_id: &str) -> Result<bool, StaffP
     {
         return Ok(false);
     }
+    if caller_user_ambiguous(store, user_id)? || caller_role_ambiguous(store, &role_id)? {
+        return Ok(false);
+    }
     // A trashed role grants nothing at the authorize root, so it
     // confers no org-global reach either: the id alone is not the
     // grant, the live role is. The live role must also still
@@ -1084,6 +1150,14 @@ pub fn caller_staff_reach(
     if store.get_user(caller_user_id)?.is_some() && !store.user_is_live(caller_user_id)? {
         return Err(staff_scope_refusal());
     }
+    // An ambiguous caller identity holds no reach either — not the
+    // org-global reach its first row spells, and not the restricted
+    // reach its assignment row carries. A ghost caller is not
+    // ambiguous and keeps the verdict path below, whose fault arm a
+    // missing assignment table must still reach.
+    if store.get_user(caller_user_id)?.is_some() && caller_user_ambiguous(store, caller_user_id)? {
+        return Err(staff_scope_refusal());
+    }
     if is_org_global_caller(store, caller_user_id)? {
         return Ok(None);
     }
@@ -1107,9 +1181,10 @@ pub fn caller_staff_reach(
             // no user proves no holder either. Checked after the
             // verdict so a faulted assignment table still surfaces
             // as Core for an unknown caller, never as out-of-scope.
-            let role_provable = store
-                .get_live_role(&reach.role_id)?
-                .is_some_and(|role| stored_role_grants(&role).is_some());
+            let role_provable = !caller_role_ambiguous(store, &reach.role_id)?
+                && store
+                    .get_live_role(&reach.role_id)?
+                    .is_some_and(|role| stored_role_grants(&role).is_some());
             if store.get_user(caller_user_id)?.is_none() || !role_provable {
                 return Err(staff_scope_refusal());
             }
