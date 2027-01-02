@@ -178,7 +178,10 @@ fn kds_status_event(
 /// twice, a negative position, a non-positive display number, an
 /// unbelievable line stamp, a whitespace-only/padded/ASCII-
 /// lowercase `ticket_prefix` (stamped trimmed/ASCII-uppercased,
-/// blank as the empty sentinel), or a blank `table_number`
+/// blank as the empty sentinel), a line not in `pending`, a
+/// blank/padded/legacy-spelled (`drinks`) line `course`, a
+/// blank/padded/over-255-character line `display_name`, or a
+/// blank `table_number`
 /// (copied from the bound tables row, or `None` for takeaway;
 /// padded names publish verbatim, as table doors store them
 /// untrimmed) -- because publishing such a frame
@@ -214,6 +217,13 @@ fn kds_placed_event(
         item.kds_order_id = carried_identity(&item.kds_order_id)?;
         item.sku = carried_identity(&item.sku)?;
         if item.kds_order_id != kds_order_id
+            || item.item_status != "pending"
+            || item.course.as_deref().is_some_and(|course| {
+                course.trim().is_empty() || course.trim() != course || course == "drinks"
+            })
+            || item.display_name.trim().is_empty()
+            || item.display_name.trim() != item.display_name
+            || item.display_name.chars().count() > 255
             || item.qty < 1
             || item.line_position < 0
             || !line_ids.insert(item.id.clone())

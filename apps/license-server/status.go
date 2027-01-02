@@ -60,10 +60,10 @@ func revokeStatusMachineIfRequested(app core.App, machine *core.Record, tenantID
 func verifyStatusHardwareFingerprint(machine *core.Record, statusReq statusRequest, deviceRevoked bool) (bool, bool) {
 	hardwareVerified := true
 	if statusReq.HardwareFingerprint != "" {
-		// Trim the stored side too, so a seat bound
-		// padded before this canonicalization heals
-		// instead of mismatching forever.
-		storedFP := strings.TrimSpace(machine.GetString("hardware_fingerprint"))
+		// Canonicalize the stored side too, so a seat bound
+		// padded or uppercase before this canonicalization
+		// heals instead of mismatching forever.
+		storedFP := strings.ToLower(strings.TrimSpace(machine.GetString("hardware_fingerprint")))
 		if storedFP == "" {
 			// Bind hardware fingerprint on initial report
 			machine.Set("hardware_fingerprint", statusReq.HardwareFingerprint)
@@ -347,21 +347,25 @@ func handleStatus(app core.App) func(e *core.RequestEvent) error {
 			}
 			statusBodyParsed = true
 			// Canonicalize the machine identity the same way activate
-			// and pairing/start do: the seat is stored under the
-			// trimmed id, so a padded machine_id must name that seat.
-			// Untrimmed it missed the lookup below, answering
-			// device_revoked=false for a revoked device and silently
-			// performing no revocation for revoke:true.
-			statusReq.MachineID = strings.TrimSpace(statusReq.MachineID)
-			// Same canonicalization for the hardware fingerprint,
-			// which binds on first report and is compared verbatim
-			// afterwards: a padded first report would bind the
-			// padded spelling, so the next correctly spelled report
+			// does (canonicalMachineID: trim + lowercase): the seat is
+			// stored under that spelling, so a padded or uppercase
+			// machine_id must name that seat. Uncanonicalized it missed
+			// the lookup below, answering device_revoked=false for a
+			// revoked device and silently performing no revocation for
+			// revoke:true. Case/trim folding only -- a garbled id still
+			// misses the lookup and answers hardware_verified=false,
+			// never the empty-id verified default.
+			statusReq.MachineID = strings.ToLower(strings.TrimSpace(statusReq.MachineID))
+			// Same canonicalization for the hardware fingerprint
+			// (normalizeHardwareFingerprint: trim + lowercase), which
+			// binds on first report and is compared verbatim
+			// afterwards: a padded or uppercase first report would
+			// bind that spelling, so the next correctly spelled report
 			// reads as a cloned-machine mismatch and answers
 			// device_revoked=true for the legitimate device. A
 			// whitespace-only report is no identity and must not
 			// bind at all, or it poisons the seat identically.
-			statusReq.HardwareFingerprint = strings.TrimSpace(statusReq.HardwareFingerprint)
+			statusReq.HardwareFingerprint = strings.ToLower(strings.TrimSpace(statusReq.HardwareFingerprint))
 		}
 		state, machineErr := processStatusMachine(app, tenantID, statusReq, statusBodyParsed)
 		if machineErr != nil {

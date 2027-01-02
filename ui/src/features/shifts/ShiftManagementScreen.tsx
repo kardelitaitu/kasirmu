@@ -1513,6 +1513,36 @@ const [shiftsUnknown, setShiftsUnknown] = useState(false);
     [],
   );
 
+  // Dialog state belongs to the session that opened it, same as the reads
+  // and writes above. `writeSuperseded` refuses to ADOPT a write that was
+  // already in flight across a hot-swap, but a dialog merely OPEN across
+  // the swap kept its typed figures while `activeShift` underneath became
+  // the new session's shift -- so submitting it started a NEW write under
+  // the new token, removing the previous session's payout amount (or
+  // closing with its counted cash) against a drawer it was never typed
+  // for. The closed-shift summary and detail dialog carried over the same
+  // way, the summary also gating the new session's active/no-active
+  // banners behind the previous session's reconciliation. A session
+  // change therefore closes every dialog and clears its form. `saving`
+  // is deliberately left alone: an in-flight handler's `finally` clears
+  // it, and the pending refs keep guarding re-entry until it does.
+  const dialogSessionRef = useRef(sessionToken);
+  useEffect(() => {
+    if (dialogSessionRef.current === sessionToken) return;
+    dialogSessionRef.current = sessionToken;
+    setShowOpenModal(false);
+    setShowPayoutModal(false);
+    setShowCloseModal(false);
+    setShowDetailModal(null);
+    setClosedShiftSummary(null);
+    setOpeningBalance('');
+    setClosingBalance('');
+    setShiftNotes('');
+    setPayoutAmount('');
+    setPayoutReason('');
+    setError(null);
+  }, [sessionToken]);
+
   const load = useCallback(async () => {
     const seq = ++loadSeq.current;
     const stale = () => loadSeq.current !== seq;

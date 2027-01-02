@@ -3,21 +3,23 @@ import { requiredLocalized } from '@/components';
 import { Button } from '@/components/Button';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Localized, useLocalization } from '@fluent/react';
-import { getReservationDetails, mergeReservationDetailsFromCartData } from './tableReservationDetails';
+import { getReservationDetails } from './tableReservationDetails';
 import { parseHeldCartRecord } from './parseHeldCartRecord';
 import { getTableStatusLabel } from './resolveTableStatusLabel';
 import { getJoinedTableLabel } from './tableJoinedLabel';
 import { useSectionListState } from './useSectionListState';
+import { useSelectedReservationDetails } from './useSelectedReservationDetails';
+import { useTableRealtimeSync } from './useTableRealtimeSync';
+import { useTableDataLoader } from './useTableDataLoader';
+import type { TableModalState, TableReservationModalState } from './tableModalState';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useOptionalSettings } from '@/contexts/SettingsContext';
 import { useOptionalToast, type ToastContextValue } from '@/components/Toast';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useStoreTimezone } from '@/hooks/useStoreTimezone';
 import { l10nErrorMessage } from '@/utils/app-error';
-import { asArray } from '@/utils/ipc-payload';
 import { formatMoney, type CartLine, type Money } from '@/types/domain';
 import {
-  listOpenBillsScoped,
   getHeldCartScoped,
   holdCartScoped,
   deleteHeldCartScoped,
@@ -27,7 +29,6 @@ import {
 } from '@/api/sales';
 import { getSettingScoped } from '@/api/settings';
 import {
-  listTablesScoped,
   updateTableStatusScoped,
   releaseTableScoped,
   createTableScoped,
@@ -35,7 +36,6 @@ import {
   deleteTableScoped,
   type Table,
 } from '@/api/tables';
-import { listen } from '@/api/tauri';
 import { useTabLeases, type TabLease } from '@/features/sales/hooks/useTabLeases';
 import { matchesTableBill, bareTableNumber, heldCartLabel } from '@/features/sales/utils/tableLabel';
 import { buildPreCheckoutBillReceipt } from '@/features/sales/payment/completedSale';
@@ -43,22 +43,7 @@ import { mergePriceConflict, MERGE_PRICE_CONFLICT_IDS, readHeldCartPriceSettings
 import { cartChargeAmounts, discountedTotal } from '@/features/sales/cartTotals';
 import './TableManagementScreen.css';
 
-export interface TableModalState {
-  id?: string;
-  name: string;
-  capacity: number;
-  section: string;
-  shape: string;
-}
-
-export interface TableReservationModalState {
-  table: Table;
-  guestName: string;
-  phone: string;
-  partySize: number;
-  time: string;
-  notes: string;
-}
+export type { TableModalState, TableReservationModalState } from './tableModalState';
 
 export type { ReservationDetails } from './tableReservationDetails';
 import type { ReservationDetails } from './tableReservationDetails';
@@ -2514,9 +2499,6 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const [tableModal, setTableModal] = useState<TableModalState | null>(null);
   const [tableModalSaving, setTableModalSaving] = useState(false);
   const [tableModalError, setTableModalError] = useState<string | null>(null);
-  // Request-generation guard (TBL-02): a stale response from an earlier
-  // section/token/refresh can never overwrite a fresher result.
-  const loadSeqRef = useRef(0);
   // TBL-06: dialog panel + the trigger that opened it (for focus restoration).
   const detailRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
@@ -2538,36 +2520,12 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     [getTableBill],
   );
 
-  const [selectedReservation, setSelectedReservation] = useState<ReservationDetails | null>(null);
-
-  useEffect(() => {
-    if (!selected || selected.status !== 'reserved' || !sessionToken) {
-      setSelectedReservation(null);
-      return;
-    }
-    const bill = getTableBill(selected.name);
-    if (!bill) {
-      setSelectedReservation(null);
-      return;
-    }
-    const initial = getTableReservation(selected.name);
-    setSelectedReservation(initial);
-    let cancelled = false;
-    const resPromise = getHeldCartScoped(sessionToken, bill.id);
-    if (resPromise && typeof resPromise.then === 'function') {
-      resPromise
-        .then((full) => {
-          if (cancelled || !full || !full.cart_data) return;
-          setSelectedReservation(mergeReservationDetailsFromCartData(full.cart_data, initial));
-        })
-        .catch(() => {
-          // keep initial
-        });
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [selected, sessionToken, getTableBill, getTableReservation]);
+  const selectedReservation = useSelectedReservationDetails(
+    selected,
+    sessionToken,
+    getTableBill,
+    getTableReservation,
+  );
 
   // Match table with active joined table(s) if merged
   const getTableJoined = useCallback(
@@ -2595,110 +2553,25 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     return () => { cancelled = true; };
   }, [sessionToken]);
 
-  // TBL-02: durable loading/error/retry with a seq guard. Known-good tables
-  // are preserved during a refresh (the floor plan stays visible); failures
-  // surface a localized error and a retry path.
-  const loadTables = useCallback(async () => {
-    const seq = ++loadSeqRef.current;
-    setLoading(true);
-    setError(null);
-    try {
-      // The bills read reports its own failure rather than resolving to `[]`:
-      // an empty list is a CLAIM (every table is free), and a failed read is
-      // not entitled to make it. `null` keeps the load itself succeeding so the
-      // floor plan still renders — see `billsUnknown` above.
-      let billsFailed = false;
-      const [tableData, billData] = await Promise.all([
-        listTablesScoped(sessionToken, section ?? undefined),
-        listOpenBillsScoped(sessionToken).catch(() => {
-          billsFailed = true;
-          return [] as HeldCartRow[];
-        }),
-      ]);
-      if (seq !== loadSeqRef.current) return;
-      setBillsUnknown(billsFailed);
-      // asArray: see utils/ipc-payload — the render maps/finds these.
-      const loadedTables = asArray<typeof tableData[number]>(tableData);
-      setTables(loadedTables);
-      if (section === null) {
-        setTablePool(loadedTables);
-      }
-      setOpenBills(asArray<typeof billData[number]>(billData));
-    } catch (err) {
-      if (seq !== loadSeqRef.current) return;
-      setError(l10nErrorMessage(err, l10n, 'app-error-generic'));
-    } finally {
-      if (seq === loadSeqRef.current) setLoading(false);
-    }
-  }, [sessionToken, section, l10n]);
+  const loadTables = useTableDataLoader({
+    sessionToken,
+    section,
+    l10n,
+    setTables,
+    setTablePool,
+    setOpenBills,
+    setBillsUnknown,
+    setLoading,
+    setError,
+  });
 
   useEffect(() => {
     if (!sessionToken) return;
     void loadTables();
   }, [loadTables, sessionToken, refreshKey]);
 
-  // Real-time floor plan synchronization via Tauri events (emitted locally or received via LAN forwarder)
-  useEffect(() => {
-    let unlistenStatus: (() => void) | undefined;
-    let unlistenDeleted: (() => void) | undefined;
-    let unlistenTabs: (() => void) | undefined;
-    let cancelled = false;
-
-    listen('tabs:changed', () => {
-      void loadTables();
-    })
-      .then((fn) => {
-        if (cancelled) fn();
-        else unlistenTabs = fn;
-      })
-      .catch(() => {});
-
-    listen<Table>('tables:status-changed', (event) => {
-      const updated = event.payload;
-      if (updated && updated.id) {
-        setTables((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-        setTablePool((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-        setSelected((curr) => (curr && curr.id === updated.id ? updated : curr));
-      }
-    })
-      .then((fn) => {
-        if (cancelled) fn();
-        else unlistenStatus = fn;
-      })
-      .catch(() => {});
-
-    listen<{ id: string }>('tables:deleted', (event) => {
-      const { id } = event.payload;
-      if (id) {
-        setTables((prev) => prev.filter((t) => t.id !== id));
-        setTablePool((prev) => prev.filter((t) => t.id !== id));
-        setSelected((curr) => (curr && curr.id === id ? null : curr));
-      }
-    })
-      .then((fn) => {
-        if (cancelled) fn();
-        else unlistenDeleted = fn;
-      })
-      .catch(() => {});
-
-    return () => {
-      cancelled = true;
-      unlistenStatus?.();
-      unlistenDeleted?.();
-      unlistenTabs?.();
-    };
-    // ⚠️ MUST depend on loadTables. This array was `[]`, so the tabs:changed
-    // handler below kept the mount-time `loadTables` — and with it that render's
-    // `sessionToken` and `section`. A cashier who switched store and then had any
-    // other terminal save a tab got the PREVIOUS store's floor plan written over
-    // the one on screen, silently, on the screen they seat people from. The sibling
-    // section effect below already lists its loader for exactly this reason; this
-    // one was the outlier. Same for `section`: the reload used the section it
-    // mounted with.
-    //
-    // Re-subscribing is the point, not a cost: the listeners are cheap, and the
-    // cleanup above unregisters the previous generation before the next registers.
-  }, [loadTables]);
+  // Re-subscribing keeps tabs:changed bound to the current store and section.
+  useTableRealtimeSync(loadTables, setTables, setTablePool, setSelected);
 
   const retry = useCallback(() => setRefreshKey((k) => k + 1), []);
 
@@ -2905,7 +2778,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   // Two further consequences the raw list hid: `showEmpty` keyed on `tables.length`, so the
   // "no tables in this section" branch was unreachable while any table existed, and a section
   // whose every table was deleted would have shown the wrong empty message.
-  const visibleTables = visibleTablesOf(tables, section);
+  const visibleTables = useMemo(() => visibleTablesOf(tables, section), [tables, section]);
   const showEmpty = !loading && !error && visibleTables.length === 0;
   const activeTableList = tablePool.length > 0 ? tablePool : tables;
   const { allTotal, allOccupied, sectionCounts } = useMemo(() => {

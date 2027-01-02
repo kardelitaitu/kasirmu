@@ -553,7 +553,7 @@ impl UplinkProbe {
             kds_cache: &self.cache,
             table_leases: &self.leases,
             broadcast: &|msg: String| self.broadcasts.lock().unwrap().push(msg),
-            emit: &|name: &str, payload: serde_json::Value| {
+            emit: &|name: &'static str, payload: serde_json::Value| {
                 self.emits.lock().unwrap().push((name.to_string(), payload));
             },
             emit_kds_changed: &|| {

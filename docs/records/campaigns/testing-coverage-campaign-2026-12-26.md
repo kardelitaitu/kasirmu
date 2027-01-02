@@ -21405,3 +21405,11 @@ Added `sign_binding_surfaces_keyring_read_failure` and `sign_binding_surfaces_ke
 Focused tests: 2/2 passed. Clean same-filter pair (`commands::terminals::tests`) passed 54 tests before and 56 after; `terminals.rs` moved from 419/477 (87.84%) to 421/477 (88.26%), identical denominator, +2 covered lines. Reports: `/Volumes/External/kasirmu-tmp/term132-before.json` and `/Volumes/External/kasirmu-tmp/term132-after.json`.
 
 Open objectives: continue improving test coverage.
+
+## Round 133 — terminal binding wrapper propagates keyring failures (2027-01-02, mobile)
+
+Added `run_set_device_binding_propagates_keyring_failure` and `run_set_device_binding_propagates_keyring_write_failure` to `apps/mobile-tauri/src/commands/terminals_tests.rs`. These drive the binding orchestration through terminal mirroring and assert both keyring failure mappings surface unchanged.
+
+Focused tests: 2/2 passed. Clean same-filter pair (`commands::terminals::tests`) passed 56 tests before and 58 after; `terminals.rs` moved from 421/477 (88.26%) to 422/477 (88.47%), identical denominator, +1 covered line. Reports: `/Volumes/External/kasirmu-tmp/term132b-before.json` and `/Volumes/External/kasirmu-tmp/term132b-after.json`.
+
+Open objectives: continue improving test coverage.

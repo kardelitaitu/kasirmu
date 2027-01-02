@@ -1407,7 +1407,7 @@ fn carried_line() -> kasirmu_core::KdsLineItem {
         course: Some("main".into()),
         modifiers: vec![],
         line_position: 0,
-        item_status: "preparing".into(),
+        item_status: "pending".into(),
         started_at: None,
         ready_at: None,
         served_at: None,
@@ -1845,6 +1845,67 @@ fn non_frame_status_publishes_no_status_frame() {
         match kds_status_event(&carried_order(status), Some(vec![]), None, at.clone()) {
             Some(KdsSyncEvent::Recalled(e)) => assert_eq!(e.recall_to, status),
             other => panic!("{status} still publishes a recall: {other:?}"),
+        }
+    }
+}
+
+/// Peer ingest refuses a placed ticket whole for a line not in
+/// `pending` (the producer publishes at creation), a blank, padded,
+/// or legacy-spelled (`drinks`) `course` (normalized at assignment:
+/// trimmed, blank cleared to `None`, `drinks` rewritten to
+/// `beverage`), or a blank, padded, or over-255-character
+/// `display_name` (minted from the product row, stored trimmed,
+/// non-empty, at most 255 characters), so the publisher must not
+/// emit such a frame and report success while the ticket never
+/// lands. Producer-mintable shapes still publish verbatim: an
+/// absent or trimmed custom course, a 255-character name, and a
+/// name carrying a control character (product doors do not refuse
+/// those, so peer ingest does not judge them).
+#[test]
+fn unbelievable_placed_line_shape_publishes_no_frame() {
+    let at = "2027-01-01T01:16:00Z".to_string();
+    let order = carried_order("pending");
+    let placed_line = |mutate: &dyn Fn(&mut kasirmu_core::KdsLineItem)| {
+        let mut line = carried_line();
+        line.item_status = "pending".into();
+        mutate(&mut line);
+        kds_placed_event(&order, Some(vec![]), vec![line], at.clone())
+    };
+    for status in ["preparing", "ready", "served", "bogus", "", " pending"] {
+        assert!(
+            placed_line(&|line| line.item_status = status.into()).is_none(),
+            "line item_status {status:?} must publish no placed frame"
+        );
+    }
+    for course in ["", "   ", " main", "main ", "drinks"] {
+        assert!(
+            placed_line(&|line| line.course = Some(course.into())).is_none(),
+            "line course {course:?} must publish no placed frame"
+        );
+    }
+    for name in ["", "   ", " Nasi Goreng", "Nasi Goreng "] {
+        assert!(
+            placed_line(&|line| line.display_name = name.into()).is_none(),
+            "line display_name {name:?} must publish no placed frame"
+        );
+    }
+    assert!(
+        placed_line(&|line| line.display_name = "x".repeat(256)).is_none(),
+        "a 256-character display_name must publish no placed frame"
+    );
+    for course in [None, Some("appetizer"), Some("chef-special")] {
+        match placed_line(&|line| line.course = course.map(str::to_string)) {
+            Some(KdsSyncEvent::OrderPlaced(e)) => {
+                assert_eq!(e.items[0].course.as_deref(), course);
+                assert_eq!(e.items[0].item_status, "pending");
+            }
+            other => panic!("producer-mintable course {course:?} still publishes: {other:?}"),
+        }
+    }
+    for name in ["x".repeat(255), "Nasi\u{7}Goreng".to_string()] {
+        match placed_line(&|line| line.display_name = name.clone()) {
+            Some(KdsSyncEvent::OrderPlaced(e)) => assert_eq!(e.items[0].display_name, name),
+            other => panic!("producer-mintable display_name still publishes: {other:?}"),
         }
     }
 }

@@ -542,6 +542,68 @@ fn sign_binding_differs_for_wrong_payload() {
 }
 
 #[test]
+fn run_set_device_binding_propagates_keyring_failure() {
+    let conn = fresh_conn();
+    conn.execute(
+        "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+         VALUES ('store-keyring', 'Store', '', '', 'USD', 'UTC', 0, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let source = Terminal::new("Counter", "host-keyring");
+    let args = SetDeviceBindingArgs {
+        terminal_id: source.id.clone(),
+        bound_store_id: "store-keyring".into(),
+        bound_instance_id: "ws-keyring".into(),
+    };
+
+    let err = run_set_device_binding(
+        &conn,
+        &FailingBindingKeyring {
+            fail_on_write: false,
+        },
+        &source,
+        &args,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, AppError::Internal(ref message) if message == "keyring read failed: key unavailable: injected read failure"),
+        "the binding wrapper must preserve the keyring read failure: {err:?}"
+    );
+}
+
+#[test]
+fn run_set_device_binding_propagates_keyring_write_failure() {
+    let conn = fresh_conn();
+    conn.execute(
+        "INSERT INTO locations (id, name, address, tax_id, currency, timezone, is_primary, created_at, updated_at)
+         VALUES ('store-keyring-write', 'Store', '', '', 'USD', 'UTC', 0, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let source = Terminal::new("Counter", "host-keyring-write");
+    let args = SetDeviceBindingArgs {
+        terminal_id: source.id.clone(),
+        bound_store_id: "store-keyring-write".into(),
+        bound_instance_id: "ws-keyring-write".into(),
+    };
+
+    let err = run_set_device_binding(
+        &conn,
+        &FailingBindingKeyring {
+            fail_on_write: true,
+        },
+        &source,
+        &args,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, AppError::Internal(ref message) if message == "keyring write failed: key unavailable: injected write failure"),
+        "the binding wrapper must preserve the keyring write failure: {err:?}"
+    );
+}
+
+#[test]
 fn run_set_device_binding_writes_verifiable_binding() {
     let conn = fresh_conn();
     let store = Store::new(&conn);
