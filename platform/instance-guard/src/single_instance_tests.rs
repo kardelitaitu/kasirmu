@@ -33,7 +33,7 @@ fn test_mutex_acquisition_and_release() {
     // Release guard1 by dropping it.
     drop(guard1);
 
-    // After dropping guard1, acquiring again should succeed.
+    // Dropping the owning guard must release mutex ownership, not merely its handle.
     let guard3 = acquire_windows(&mutex_name, std::time::Duration::from_millis(100));
     assert!(matches!(guard3, Acquisition::Acquired(_)));
 }
