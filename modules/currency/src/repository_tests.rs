@@ -2712,8 +2712,8 @@ fn currency_format_setters_refuse_out_of_vocabulary_values_and_keep_previous() {
 fn currency_format_getters_canonicalize_legacy_stored_values() {
     // The setters refuse out-of-vocabulary values and canonicalise a
     // padded or upper-case spelling, but rows written before that
-    // refusal -- or by the platform/core settings setters, which
-    // still store verbatim -- can hold "COMMA" or " Dot ". The
+    // refusal -- or hand-edited since, seeded raw below -- can
+    // still hold "COMMA" or " Dot ". The
     // getters promise a closed vocabulary and downstream readers
     // match it exactly, so handing back the stored spelling reads
     // as a different setting: a stored "COMMA" decimal separator
@@ -2728,17 +2728,18 @@ fn currency_format_getters_canonicalize_legacy_stored_values() {
     // instead of surfacing it at the next save, where the setter
     // now refuses it naming the field.
     let conn = fresh();
-    platform_core::settings::Settings::set_currency_format(&conn, " CODE ").unwrap();
-    platform_core::settings::Settings::set_currency_symbol_position(&conn, "Suffix").unwrap();
-    platform_core::settings::Settings::set_currency_decimal_separator(&conn, "COMMA").unwrap();
-    platform_core::settings::Settings::set_currency_thousands_separator(&conn, " Dot ").unwrap();
+    use platform_core::settings::{Settings as RawSettings, keys};
+    RawSettings::set(&conn, keys::CURRENCY_FORMAT, " CODE ").unwrap();
+    RawSettings::set(&conn, keys::CURRENCY_SYMBOL_POSITION, "Suffix").unwrap();
+    RawSettings::set(&conn, keys::CURRENCY_DECIMAL_SEPARATOR, "COMMA").unwrap();
+    RawSettings::set(&conn, keys::CURRENCY_THOUSANDS_SEPARATOR, " Dot ").unwrap();
     let repo = CurrencyRepository::new(&conn);
     assert_eq!(repo.get_currency_format().unwrap(), "code");
     assert_eq!(repo.get_currency_symbol_position().unwrap(), "suffix");
     assert_eq!(repo.get_currency_decimal_separator().unwrap(), "comma");
     assert_eq!(repo.get_currency_thousands_separator().unwrap(), "dot");
 
-    platform_core::settings::Settings::set_currency_decimal_separator(&conn, "banana").unwrap();
+    RawSettings::set(&conn, keys::CURRENCY_DECIMAL_SEPARATOR, "banana").unwrap();
     assert_eq!(
         repo.get_currency_decimal_separator().unwrap(),
         "banana",
@@ -2748,6 +2749,6 @@ fn currency_format_getters_canonicalize_legacy_stored_values() {
     // per-setting vocabularies must not be shared on the read side
     // either, or a stored decimal " NONE " would canonicalise into
     // a value no decimal reader recognises.
-    platform_core::settings::Settings::set_currency_decimal_separator(&conn, " NONE ").unwrap();
+    RawSettings::set(&conn, keys::CURRENCY_DECIMAL_SEPARATOR, " NONE ").unwrap();
     assert_eq!(repo.get_currency_decimal_separator().unwrap(), " NONE ");
 }
