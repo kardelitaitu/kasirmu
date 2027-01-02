@@ -253,6 +253,53 @@ fn configure_with_managed_state_starts_the_lan_daemons() {
     configure(&mut app).expect("configured LAN daemons");
 }
 
+/// Both LAN background tasks are loops, not one-shots: the image
+/// downloader cycles forever on its jittered cadence and the LAN
+/// client reconnects forever, so each must register as a daemon --
+/// a normal return is then reported as a death instead of passing
+/// as a healthy completion, and neither may sit in the dead set
+/// after configure. The setup_daemons roster test pins that
+/// file's spawns the same way; these two were unpinned, so
+/// flipping either to `spawn_once` (or dropping/renaming a spawn)
+/// would have silenced its death. The registry is process-global;
+/// nextest process isolation keeps this test the only `configure`
+/// caller in its process.
+#[test]
+fn configure_registers_both_lan_loops_as_daemons() {
+    let state = AppState::for_test();
+    let mut app = tauri::test::mock_builder()
+        .manage(state)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .expect("build a mock runtime app");
+    configure(&mut app).expect("configured LAN daemons");
+
+    let registry = platform_startup::daemon_registry();
+    let snapshot = registry.snapshot();
+    for name in ["tablet image download", "tablet lan client"] {
+        let entry = snapshot
+            .iter()
+            .find(|entry| entry.name == name)
+            .unwrap_or_else(|| panic!("{name} must be registered after configure"));
+        // `DaemonKind` is not re-exported by platform-startup, so
+        // the kind is judged by its Debug name: Daemon, never the
+        // OneShot a `spawn_once` registration would record.
+        assert_eq!(
+            format!("{:?}", entry.kind),
+            "Daemon",
+            "{name} loops forever and must register as a daemon, not a one-shot"
+        );
+        assert_eq!(
+            entry.state,
+            platform_startup::DaemonState::Running,
+            "{name} must be running after configure"
+        );
+        assert!(
+            !registry.dead().iter().any(|dead| dead == name),
+            "{name} must not sit in the dead set after configure"
+        );
+    }
+}
+
 #[test]
 fn configure_with_a_migrated_state_starts_the_lan_daemons() {
     let conn = kasirmu_core::migrations::fresh_db();
