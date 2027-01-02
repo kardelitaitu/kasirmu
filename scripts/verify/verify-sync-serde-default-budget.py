@@ -18,7 +18,10 @@ WHAT IT COUNTS
 --------------
 Occurrences of a `serde` attribute containing the `default` token --
 `#[serde(default)]`, `#[serde(default = "fn")]`, and combined forms
-like `#[serde(default, rename = "x")]` each count once -- in non-test
+like `#[serde(default, rename = "x")]` each count once, including
+attributes whose other arguments nest parentheses
+(`#[serde(bound(deserialize = "..."), default)]`) and defaults applied
+conditionally through `#[cfg_attr(..., serde(default))]` -- in non-test
 Rust under `platform/sync/src/`, per file. Comments and string literals
 are stripped before counting, so prose explaining why a field has NO
 default does not inflate the budget. Excluded as test code:
@@ -79,7 +82,8 @@ DEFAULT_BASELINE = (
 TEST_FILE_SUFFIXES = ("_tests.rs", "_proptests.rs")
 TEST_FILE_NAMES = {"test_helpers.rs"}
 
-SERDE_ATTR_RE = re.compile(r"#\s*\[\s*serde\s*\((?P<args>[^)]*)\)\s*\]", re.DOTALL)
+SERDE_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])serde\s*\(")
+ATTRIBUTE_START_RE = re.compile(r"#!?\s*\[")
 DEFAULT_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])default(?![A-Za-z0-9_])")
 CFG_TEST_RE = re.compile(
     r"#\s*\[\s*cfg\s*\(\s*(?:all\s*\(\s*)?test(?![A-Za-z0-9_])"
@@ -225,14 +229,48 @@ def remove_cfg_test_items(source: str) -> str:
     return "".join(chars)
 
 
+def _balanced(source: str, start: int, opener: str, closer: str) -> tuple[str, int]:
+    """Return (body, end) for the bracket pair opening at ``start``.
+
+    ``start`` indexes the opener; ``end`` is just past the matching
+    closer, or the end of the source when the pair never closes (the
+    body is still graded -- an unbalanced attribute is not a pass).
+    Strings and comments are already stripped by the caller, so a
+    bracket inside a literal cannot unbalance the scan.
+    """
+    depth = 0
+    for i in range(start, len(source)):
+        if source[i] == opener:
+            depth += 1
+        elif source[i] == closer:
+            depth -= 1
+            if depth == 0:
+                return source[start + 1 : i], i + 1
+    return source[start + 1 :], len(source)
+
+
 def count_defaults(source: str) -> int:
-    """Count serde attributes containing the `default` token in one file."""
+    """Count serde attributes containing the `default` token in one file.
+
+    Attributes are scanned with balanced brackets and each ``serde(...)``
+    argument list with balanced parentheses, so a nested argument such
+    as ``bound(deserialize = "...")`` cannot truncate the scan before
+    a ``default`` beside it, and a default nested inside ``cfg_attr``
+    is counted like a direct one. Only attribute bodies are graded: a
+    plain ``serde(...)`` call in code is not a payload default.
+    """
     cleaned = remove_cfg_test_items(strip_comments_and_strings(source))
-    return sum(
-        1
-        for match in SERDE_ATTR_RE.finditer(cleaned)
-        if DEFAULT_TOKEN_RE.search(match.group("args"))
-    )
+    count = 0
+    pos = 0
+    while True:
+        start = ATTRIBUTE_START_RE.search(cleaned, pos)
+        if start is None:
+            return count
+        body, pos = _balanced(cleaned, start.end() - 1, "[", "]")
+        for match in SERDE_TOKEN_RE.finditer(body):
+            args, _ = _balanced(body, match.end() - 1, "(", ")")
+            if DEFAULT_TOKEN_RE.search(args):
+                count += 1
 
 
 def is_test_file(rel: Path) -> bool:
@@ -377,6 +415,29 @@ def self_test() -> int:
         assert count_defaults('#[serde(default_value = "x")] struct E;') == 0
         assert count_defaults("#[serde(default)] struct E;") == 1
 
+        # A nested parenthesised argument must not hide the default:
+        # the old regex stopped its args at the first ")", so an attribute
+        # carrying bound(...) alongside default -- in either order --
+        # matched nothing at all and escaped the budget entirely. The
+        # same held for a default applied conditionally through
+        # cfg_attr, which is still a default whenever the feature is on.
+        assert count_defaults(
+            '#[serde(bound(deserialize = "T: Clone"), default)] '
+            "struct E;") == 1
+        assert count_defaults(
+            '#[serde(default, bound(deserialize = "T: Clone"))] '
+            "struct E;") == 1
+        assert count_defaults(
+            '#[serde(bound(deserialize = "T: Clone"))] struct E;') == 0
+        assert count_defaults(
+            '#[cfg_attr(feature = "x", serde(default))] struct E;') == 1
+        assert count_defaults(
+            '#[cfg_attr(feature = "x", serde(rename = "y"))] '
+            "struct E;") == 0
+        # Attribute context only: a plain serde(...) call is not a
+        # payload default and must not inflate the budget.
+        assert count_defaults("fn f() { serde(default); }") == 0
+
         # Malformed baseline counts must refuse (exit 2), never coerce.
         # load_baseline used to int()-coerce every count: true, 1.0, 1.9
         # and "1" all read as a ceiling of 1, "999" silently widened a
@@ -420,7 +481,8 @@ def self_test() -> int:
     print(
         "SELF-TEST OK (counting, comment/string stripping, cfg(test) "
         "exclusion, test-file exclusion, clean/decrease pass, "
-        "increase/new-file fail, 10 refused malformed baselines, "
+        "increase/new-file fail, nested-bound/cfg_attr defaults counted, "
+        "10 refused malformed baselines, "
         "zero ceiling loads, string-count main() refusal)"
     )
     return 0
