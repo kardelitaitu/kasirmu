@@ -13,6 +13,7 @@ import {
   rollbackRenamedSection,
 } from './sectionListOperations';
 import { geometryForNewTable, geometryForTableEdit, tablePositionForIndex } from './tableModalGeometry';
+import { normalizeTableModalState } from './tableModalState';
 import { tableStatusMutation } from './tableStatusMutation';
 import { findTableById } from './tableLookup';
 import { findTableBill, mergedTableCustomerName, reservationBillLabel, tableBillLabel, tableCustomerName } from './tableBillLookup';
@@ -328,10 +329,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     setTableModalSaving(true);
     setTableModalError(null);
     try {
-      const trimmedName = tableModal.name.trim();
-      const trimmedSection = tableModal.section.trim() || 'Main';
-      const capacity = Number(tableModal.capacity) || 4;
-      const shape = tableModal.shape || 'circle';
+      const { name: trimmedName, section: trimmedSection, capacity, shape } = normalizeTableModalState(tableModal);
 
       if (tableModal.id) {
         const existing = findTableById(tables, tableModal.id);
