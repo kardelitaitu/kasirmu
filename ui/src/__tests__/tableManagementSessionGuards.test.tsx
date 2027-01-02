@@ -264,7 +264,8 @@ describe('TableManagementScreen — session guards and section writers', () => {
     });
     await lapseSession();
     fireEvent.click(screen.getByTestId('tables-add-section-btn'));
-    await waitFor(() => expect(mockSetSetting).not.toHaveBeenCalled());
+    await waitFor(() => expect(toastText()).toMatch(/sign in|pos-toast-auth-required/i));
+    expect(mockSetSetting).not.toHaveBeenCalled();
   });
 
   it('refuses to rename a section once the session has lapsed', async () => {
@@ -277,7 +278,8 @@ describe('TableManagementScreen — session guards and section writers', () => {
     fireEvent.change(within(row).getByRole('textbox'), { target: { value: 'Teras Bar' } });
     await lapseSession();
     fireEvent.click(within(row).getByRole('button', { name: 'Save' }));
-    await waitFor(() => expect(mockSetSetting).not.toHaveBeenCalled());
+    await waitFor(() => expect(toastText()).toMatch(/sign in|pos-toast-auth-required/i));
+    expect(mockSetSetting).not.toHaveBeenCalled();
   });
 
   it('refuses to delete a section once the session has lapsed', async () => {
@@ -288,8 +290,8 @@ describe('TableManagementScreen — session guards and section writers', () => {
     await userEvent.click(await screen.findByTestId('tables-delete-section-Teras'));
     await lapseSession();
     fireEvent.click(await screen.findByTestId('confirm-dialog-confirm'));
-    // confirmDeleteSection's guard is SILENT: it returns without a toast.
-    await waitFor(() => expect(mockSetSetting).not.toHaveBeenCalled());
+    await waitFor(() => expect(toastText()).toMatch(/sign in|pos-toast-auth-required/i));
+    expect(mockSetSetting).not.toHaveBeenCalled();
   });
 
   it('refuses a table move once the session has lapsed', async () => {

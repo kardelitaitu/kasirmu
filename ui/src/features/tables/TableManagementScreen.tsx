@@ -2364,10 +2364,12 @@ function visibleTablesOf(tables: Table[], section: string | null): Table[] {
 /**
  * Why a section rename is refused before any write, or `null` to proceed.
  *
- * `close-edit`: nothing to rename to, the same name, or no session -- the
- * edit closes, as it always has. `keep-edit`: another section already
- * carries the name -- the edit stays open so the operator can pick a
- * different name (see the duplicate-name reasoning at the call site).
+ * `close-edit`: nothing to rename to, or the same name -- the edit
+ * closes, as it always has. `keep-edit`: another section already carries
+ * the name -- the edit stays open so the operator can pick a different
+ * name (see the duplicate-name reasoning at the call site). `no-session`:
+ * a real rename with a lapsed session -- the caller reports it and the
+ * edit stays open for retry, instead of closing mute.
  */
 // skipcq: JS-0067 -- ES module scope, not the global scope
 function renameSectionRefusal(
@@ -2375,8 +2377,9 @@ function renameSectionRefusal(
   oldName: string,
   sessionToken: string,
   sections: string[],
-): 'close-edit' | 'keep-edit' | null {
-  if (!trimmed || trimmed === oldName || !sessionToken) return 'close-edit';
+): 'close-edit' | 'keep-edit' | 'no-session' | null {
+  if (!trimmed || trimmed === oldName) return 'close-edit';
+  if (!sessionToken) return 'no-session';
   if (sections.includes(trimmed)) return 'keep-edit';
   return null;
 }
@@ -3529,7 +3532,13 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     async (e: React.FormEvent) => {
       e.preventDefault();
       const trimmed = newSectionInput.trim();
-      if (!trimmed || !sessionToken) return;
+      if (!trimmed) return;
+      if (!sessionToken) {
+        // Reported, not dropped: the operator submits and nothing happens.
+        // The input stays intact so the add can be retried after sign-in.
+        addToast({ message: requiredLocalized(l10n, 'pos-toast-auth-required'), type: 'warning' });
+        return;
+      }
       // No duplicate pre-check here: the optimistic list contains a pending
       // add, so only addSection can tell a genuine duplicate from a second
       // tap on an add still in flight (see useSectionListState).
@@ -3572,6 +3581,11 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         return;
       }
       if (refusal === 'keep-edit') return;
+      if (refusal === 'no-session') {
+        // Reported, not dropped, and the edit stays open for retry.
+        addToast({ message: requiredLocalized(l10n, 'pos-toast-auth-required'), type: 'warning' });
+        return;
+      }
       // Re-entry guard, taken AFTER every refusal above so an ordinary tap
       // still reaches it; see renamingSectionRef.
       if (renamingSectionRef.current.has(oldName)) return;
@@ -3702,7 +3716,13 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
   const confirmDeleteSection = useCallback(
     async (secName: string) => {
-      if (!sessionToken || secName === 'Main') return;
+      if (secName === 'Main') return;
+      if (!sessionToken) {
+        // Reported, not dropped: the confirm dialog has already closed, so
+        // silence would leave the section in place with no reason given.
+        addToast({ message: requiredLocalized(l10n, 'pos-toast-auth-required'), type: 'warning' });
+        return;
+      }
       const tablesInSection = tables.filter((t) => (t.section || 'Main') === secName);
       // Rows that DID move before a refusal are tracked and moved back,
       // whichever write was refused — the same rollback
