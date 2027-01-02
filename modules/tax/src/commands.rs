@@ -619,7 +619,15 @@ pub fn run_list_category_tax_rates(db: &Connection) -> Result<Vec<CategoryTaxRat
 /// silently drop the
 /// directive. A well-formed unknown id keeps the core batch
 /// contract and reads as `None`. Also returns [`CoreError`] when
-/// the batch read fails — including the core's loud refusal on an
+/// a requested row's stored `is_active` is neither 0 nor 1 (a
+/// typed `Validation` naming `is_active`, like the list door's
+/// exact projection): the core batch filters `is_active = 1` in
+/// SQL, so a tampered/restored 2, -1, or NULL on a rate carrying
+/// a statutory directive would read as `None` and silently drop
+/// the directive, rounding tax by the preference instead. A
+/// corrupt flag on a row the batch did not request does not
+/// block the read. Also returns [`CoreError`] when the batch
+/// read fails — including the core's loud refusal on an
 /// out-of-alphabet stored value.
 pub fn run_list_tax_rate_rounding_modes(
     conn: &Connection,
@@ -627,6 +635,34 @@ pub fn run_list_tax_rate_rounding_modes(
 ) -> Result<HashMap<String, Option<RoundingMode>>, CoreError> {
     for id in rate_ids {
         refuse_garbled_id("rate_ids", id)?;
+    }
+    // Exact is_active projection for the requested rows only,
+    // mirroring the list door: archived (0) keeps reading `None`,
+    // a non-boolean flag refuses instead of hiding the directive.
+    // Chunked like the core batch read, below SQLite's variable
+    // limit.
+    for chunk in rate_ids.chunks(500) {
+        let placeholders = (1..=chunk.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT id, is_active FROM tax_rates
+             WHERE id IN ({placeholders})
+               AND (is_active IS NULL OR is_active NOT IN (0, 1))
+             ORDER BY id LIMIT 1"
+        );
+        let corrupt: Option<(String, Option<i64>)> = conn
+            .query_row(&sql, rusqlite::params_from_iter(chunk.iter()), |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?;
+        if let Some((id, is_active)) = corrupt {
+            return Err(CoreError::Validation {
+                field: "is_active",
+                message: format!("tax rate {id} stores is_active {is_active:?}, outside 0 or 1"),
+            });
+        }
     }
     let store = Store::new(conn);
     store.list_tax_rate_rounding_modes(rate_ids)

@@ -2636,3 +2636,67 @@ fn list_refuses_stored_garbled_scope_id_naming_the_column() {
         "restored unscoped row lists again"
     );
 }
+
+/// The rounding-mode batch read projects a requested row's stored
+/// `is_active` exactly, like the list door beside it
+/// (`run_list_tax_rates`): only 0 (archived, directive hidden) and
+/// 1 (live) are booleans. The core batch filters `is_active = 1`
+/// in SQL, so a tampered/restored 2 or -1 on a rate carrying
+/// a statutory directive used to read as `None` ("the preference
+/// applies") — silently dropping the directive that outranks the
+/// preference and rounding tax by the wrong rule, the same silent
+/// drop the garbled-id refusal above exists to prevent. A corrupt
+/// flag on a row the batch did not request must not block the read,
+/// and archived/unknown ids keep the documented `None` contract.
+#[test]
+fn rounding_modes_refuse_non_boolean_stored_is_active_on_requested_rate() {
+    let conn = temp_conn();
+    seed_rounding_rows(&conn);
+    conn.execute(
+        "INSERT INTO tax_rates (id, name, rate_bps, rounding_mode, is_active)
+         VALUES ('r-arch', 'Archived', 1000, 'truncate', 0)",
+        [],
+    )
+    .unwrap();
+
+    // The boolean CHECK refuses planting a corrupt flag; bypass it
+    // to prove the door still refuses a tampered one.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    for bad in ["2", "-1"] {
+        conn.execute(
+            &format!("UPDATE tax_rates SET is_active = {bad} WHERE id = 'r-trunc'"),
+            [],
+        )
+        .unwrap();
+        let err = run_list_tax_rate_rounding_modes(&conn, &["r-half", "r-trunc"]).unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field, message }
+                if *field == "is_active" && message.contains("r-trunc")),
+            "stored is_active={bad} must refuse the batch naming the rate, got {err:?}"
+        );
+        // A corrupt flag on an unrequested row does not block reads
+        // of other rates, and archived/unknown still read `None`.
+        let modes =
+            run_list_tax_rate_rounding_modes(&conn, &["r-half", "r-arch", "r-ghost"]).unwrap();
+        assert_eq!(
+            modes.get("r-half"),
+            Some(&Some(kasirmu_core::tax_rate::RoundingMode::HalfUp)),
+        );
+        assert_eq!(modes.get("r-arch"), Some(&None));
+        assert_eq!(modes.get("r-ghost"), Some(&None));
+    }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+    conn.execute(
+        "UPDATE tax_rates SET is_active = 1 WHERE id = 'r-trunc'",
+        [],
+    )
+    .unwrap();
+    let modes = run_list_tax_rate_rounding_modes(&conn, &["r-trunc"]).unwrap();
+    assert_eq!(
+        modes.get("r-trunc"),
+        Some(&Some(kasirmu_core::tax_rate::RoundingMode::Truncate)),
+        "restored boolean reads its directive again"
+    );
+}
