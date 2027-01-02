@@ -20,6 +20,39 @@ const OWNER: ModuleId = ModuleId("inventory");
 /// the same declaration the governance checker reads (Phase 4 P4.1 item 2).
 const MANIFEST: &str = include_str!("../manifest.json");
 
+/// Canonicalise one product stamp to the UTC-millisecond form
+/// every producer door writes, refusing a spelling that is not a
+/// real RFC 3339 instant inside the canonical stamp space.
+/// Blank means absent (the legacy `price_updated_at` default) and
+/// canonicalises to the empty spelling. Shared by the repository
+/// and DTO doors so the twins cannot drift on what a stamp is;
+/// the offending field name is the error, and the raw value is
+/// never echoed -- it is caller-controlled and may carry control
+/// characters into logs and the wire.
+pub(crate) fn canonical_product_stamp(
+    field: &'static str,
+    raw: &str,
+) -> Result<String, &'static str> {
+    if raw.trim().is_empty() {
+        return Ok(String::new());
+    }
+    let parsed = chrono::DateTime::parse_from_rfc3339(raw).map_err(|_| field)?;
+    let instant = parsed.with_timezone(&chrono::Utc);
+    // The canonical form must stay inside the stamp space every
+    // other door writes: an offset can push the UTC instant into
+    // an expanded year (10000, or before 0000) whose spelling
+    // sorts before every digit-year stamp, and a leap second
+    // canonicalises to `:60`, which downstream readers such
+    // as JS `Date` reject. Refuse both by field name.
+    use chrono::Datelike;
+    if !(0..=9999).contains(&instant.year()) || instant.timestamp_subsec_nanos() >= 1_000_000_000 {
+        return Err(field);
+    }
+    let canonical =
+        chrono::DateTime::from_timestamp_millis(instant.timestamp_millis()).unwrap_or(instant);
+    Ok(canonical.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+}
+
 /// Repository for inventory and product database operations.
 ///
 /// Phase 3 P3.2: reaches the database through a [`NamespacedStore`] scoped to the
@@ -61,8 +94,10 @@ impl<'a> InventoryRepository<'a> {
     /// `image_hash` outside the 16-lowercase-hex Hash16 grammar,
     /// or a blank/padded/control-bearing/invisible-only
     /// `category_id` /
-    /// `default_supplier_id` reference, or a control-bearing
-    /// `brand` / `rack_location` / `unit` display field)
+    /// `default_supplier_id` reference, a control-bearing
+    /// `brand` / `rack_location` / `unit` display field, or a
+    /// garbled `created_at` / `updated_at` / `price_updated_at`
+    /// stamp)
     /// likewise refuses rather than reading back as a sellable
     /// product. The id comparison pins `COLLATE BINARY`
     /// explicitly, the twin of the CRM customer lookup: the match
@@ -416,6 +451,28 @@ impl<'a> InventoryRepository<'a> {
             }
         }
 
+        // Stored-stamp guard: the three stamps are unconstrained
+        // TEXT, so a restored/imported row can carry a garbled or
+        // control-bearing spelling no producer door mints.
+        // Forwarding it hands back a sellable product whose
+        // stamps sort lexicographically among real instants and
+        // parse as NaN in date consumers; canonicalise real
+        // instants and refuse the rest by field name.
+        let stamp = |field: &'static str, index: usize| -> Result<String, InventoryError> {
+            let raw: String = row.get(index)?;
+            canonical_product_stamp(field, &raw).map_err(|field| {
+                InventoryError::validation(
+                    field,
+                    format!(
+                        "stored {field} must be an RFC 3339 timestamp; refusing to forward a garbled stamp"
+                    ),
+                )
+            })
+        };
+        let created_at = stamp("created_at", 7)?;
+        let updated_at = stamp("updated_at", 8)?;
+        let price_updated_at = stamp("price_updated_at", 9)?;
+
         Ok(Product {
             id: row.get(0)?,
             sku,
@@ -426,9 +483,9 @@ impl<'a> InventoryRepository<'a> {
             },
             category_id,
             barcode,
-            created_at: row.get(7)?,
-            updated_at: row.get(8)?,
-            price_updated_at: row.get(9)?,
+            created_at,
+            updated_at,
+            price_updated_at,
             // Every remaining column propagates its read with `?`, never
             // `unwrap_or`. `track_serial`/`version`/`cost_minor` are
             // NOT NULL with schema defaults and the text columns are

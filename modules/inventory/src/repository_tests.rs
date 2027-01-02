@@ -1488,3 +1488,68 @@ fn get_product_refuses_control_bearing_stored_brand_rack_location_and_unit() {
     assert_eq!(p.unit.as_deref(), Some("kg"));
     assert_eq!(p.notes.as_deref(), Some("line one\nline two"));
 }
+
+/// Stored product stamps forwarded verbatim: `created_at`,
+/// `updated_at`, and `price_updated_at` are TEXT with no CHECK, so a
+/// restored/imported row can carry a garbled or control-bearing
+/// spelling no producer door mints (every writer stamps UTC
+/// millisecond RFC 3339, and the sync snapshot door bounds and
+/// canonicalises). Forwarding it hands back a sellable product
+/// whose stamps sort lexicographically among real instants, parse
+/// as NaN in date consumers (the stale-price warning reads
+/// `price_updated_at`), and can forge log lines. Refuse by field
+/// name without echoing the stored value; an offset spelling of a
+/// real instant canonicalises to the UTC-millisecond form, and
+/// the legacy blank `price_updated_at` stays absent.
+#[test]
+fn get_product_refuses_garbled_stored_stamps_and_canonicalises_offsets() {
+    let conn = fresh();
+    let repo = InventoryRepository::new(&conn);
+
+    for (field, bad) in [
+        ("created_at", "not-a-timestamp"),
+        ("created_at", "2025-01-01 00:00:00"),
+        ("updated_at", "2025-13-01T00:00:00.000Z"),
+        ("price_updated_at", "garbage\u{1b}p"),
+        ("price_updated_at", "2016-12-31T23:59:60Z"),
+        ("created_at", "9999-12-31T23:00:00-02:00"),
+    ] {
+        let id = format!("p-stamp-{field}-{}", bad.len());
+        seed_product(
+            &conn,
+            &id,
+            &format!("STAMP-{field}-{}", bad.len()),
+            "Widget",
+            1500,
+            "USD",
+        );
+        conn.execute(
+            &format!("UPDATE products SET {field} = ?1 WHERE id = ?2"),
+            rusqlite::params![bad, id],
+        )
+        .unwrap();
+        let err = repo
+            .get_product(&id)
+            .expect_err("a garbled stored stamp must refuse");
+        assert!(
+            matches!(&err, InventoryError::Validation { field: f, message } if *f == field && !message.contains(bad)),
+            "{field}={bad:?}: refusal must name {field} without echoing it, got: {err:?}"
+        );
+    }
+
+    seed_product(&conn, "p-stamp-ok", "STAMP-OK-1", "Widget", 1500, "USD");
+    conn.execute(
+        "UPDATE products SET created_at = '2025-01-01T07:00:00+07:00',
+             updated_at = '2025-01-02T03:04:05Z', price_updated_at = ''
+         WHERE id = 'p-stamp-ok'",
+        [],
+    )
+    .unwrap();
+    let p = repo
+        .get_product("p-stamp-ok")
+        .unwrap()
+        .expect("offset and second-precision stamps are real instants");
+    assert_eq!(p.created_at, "2025-01-01T00:00:00.000Z");
+    assert_eq!(p.updated_at, "2025-01-02T03:04:05.000Z");
+    assert_eq!(p.price_updated_at, "");
+}
