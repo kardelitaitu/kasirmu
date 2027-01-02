@@ -319,11 +319,23 @@ impl<'a> SettingsRepository<'a> {
         // revocation and attestation state. With no permission
         // check and no ingest policy, this mirror's caller is
         // untrusted-equivalent, so it gets the RemoteSync answer.
-        // The typed keys are exempt: the `credit.` hazard prefix
-        // exists for the peer lane, and the canonical typed-value
-        // gate below already governs `credit.max_limit` and
-        // `credit.reminder_interval` on this door.
-        if is_peer_named_hazard_key(key) && !TYPED_KEYS.contains(&key) {
+        // The scoped spelling is the same destination under a tenant
+        // suffix, as with credentials and device identity above:
+        // the predicate is deliberately suffix-blind, so its
+        // exact-name singletons (`sync_server_url:{tenant}`,
+        // `report_schedule:{tenant}`) slipped past while the prefix
+        // families already refused -- and the destination-bearing
+        // export predicate matches exact names only, so an admitted
+        // scoped row would export where the exact name cannot. Ask
+        // the same predicate about the base before the first colon.
+        // The typed keys are exempt, exact spelling only: the
+        // `credit.` hazard prefix exists for the peer lane, and the
+        // canonical typed-value gate below already governs
+        // `credit.max_limit` and `credit.reminder_interval` on this
+        // door; a scoped credit name is not that door.
+        let peer_hazard =
+            is_peer_named_hazard_key(key) || scoped_base.is_some_and(is_peer_named_hazard_key);
+        if peer_hazard && !TYPED_KEYS.contains(&key) {
             return Err(SettingsError::validation(
                 "key",
                 format!(

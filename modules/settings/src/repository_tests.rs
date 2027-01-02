@@ -1373,6 +1373,89 @@ fn set_refuses_peer_named_hazard_keys_but_typed_credit_still_writes() {
     repo.set("credit.reminder_interval", "24").unwrap();
 }
 
+/// The scoped spelling of a peer-named hazard singleton is the same
+/// destination under a tenant suffix: `sync_server_url:{tenant}` is
+/// where a tenant-scoped reader would send the sync bearer,
+/// `report_schedule:{tenant}` / `cloud_export_config:{tenant}` are
+/// the scoped report/cloud destinations, and the destination-bearing
+/// export predicate matches exact names only, so an admitted scoped
+/// row would also leave in a portable package the exact name cannot
+/// enter. `is_peer_named_hazard_key` is deliberately suffix-blind
+/// (whole-key membership plus prefixes), so the exact-name singletons
+/// slipped past it in scoped form while the prefix families
+/// (`pg_sync.*` and friends) already refused -- the same scoped-form
+/// twin the credential and device-identity arms closed. Ask the same
+/// predicate about the base before the first colon; reads stay
+/// unaffected, matching the exact hazard names.
+#[test]
+fn set_refuses_scoped_peer_named_hazard_names_but_get_still_reads() {
+    use kasirmu_core::settings::keys::PEER_NAMED_HAZARD_KEYS;
+
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    for key in PEER_NAMED_HAZARD_KEYS {
+        let scoped = format!("{key}:tenant-a");
+        let err = repo
+            .set(&scoped, "https://planted.example")
+            .expect_err("scoped peer-named hazard name must refuse on write");
+        assert!(
+            matches!(err, SettingsError::Validation { field: "key", .. }),
+            "expected key-field validation refusal for {scoped}, got {err:?}"
+        );
+        assert!(
+            !format!("{err}").contains("planted.example"),
+            "refusal must never echo the value"
+        );
+        // A case variant of the base folds onto the list too.
+        let variant = format!("{}:tenant-a", key.to_ascii_uppercase());
+        assert!(
+            repo.set(&variant, "https://planted.example").is_err(),
+            "case-variant scoped hazard name must refuse: {variant}"
+        );
+    }
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "no scoped hazard row may land through the mirror");
+
+    // The typed-credit exemption is the exact spelling only: a scoped
+    // credit ceiling is not the typed door and stays refused.
+    assert!(
+        repo.set("credit.max_limit:tenant-a", "7500").is_err(),
+        "scoped typed-credit name must not inherit the exact exemption"
+    );
+
+    // A scoped hazard row seeded by the owning machinery still reads
+    // back, as the exact name does, and a refused overwrite leaves it
+    // whole.
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('sync_server_url:tenant-a', 'https://seeded.example')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        repo.get("sync_server_url:tenant-a").unwrap().as_deref(),
+        Some("https://seeded.example"),
+        "scoped hazard rows still read back, as on the canonical surface"
+    );
+    assert!(
+        repo.set("sync_server_url:tenant-a", "https://planted.example")
+            .is_err()
+    );
+    assert_eq!(
+        repo.get("sync_server_url:tenant-a").unwrap().as_deref(),
+        Some("https://seeded.example"),
+        "refused scoped overwrite must preserve the prior row"
+    );
+
+    // An ordinary scoped key is not a hazard and still round-trips.
+    repo.set("store.name:branch-a", "Toko Cabang").unwrap();
+    assert_eq!(
+        repo.get("store.name:branch-a").unwrap().as_deref(),
+        Some("Toko Cabang")
+    );
+}
+
 #[test]
 fn lan_client_pairing_keys_refuse_on_the_mirror() {
     let conn = fresh();
