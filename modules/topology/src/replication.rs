@@ -27,7 +27,8 @@ use serde_json::Value;
 
 use kasirmu_core::error::CoreError;
 use kasirmu_core::topology::{
-    TOPOLOGY_CONTRACT_SCHEMA_VERSION, semantic_branch_profile_id, validate_semantic_json,
+    TOPOLOGY_CONTRACT_SCHEMA_VERSION, has_semantic_fields, semantic_branch_profile_id,
+    validate_semantic_json,
 };
 
 use crate::error::TopologyError;
@@ -736,6 +737,27 @@ pub fn verify_remote_topology_revision<'a>(
                 "envelope revision {inner_revision:?} does not match outer revision {}",
                 item.revision
             ),
+        });
+    }
+
+    // Semantic-contract gate (I3), the replication twin of the
+    // local Apply door's `semantic-contract-required` refusal in
+    // `validate_apply_gate`: `validate_semantic_json` deliberately
+    // returns Ok for a legacy geometric graph (readable during
+    // migration), and the branch-profile check below skips when no
+    // profile resolves, so a validly signed empty or legacy
+    // envelope would apply whole here -- overwriting the live
+    // diagram and its runtime plan with a graph that routes
+    // nothing, bound to no branch profile, and advancing the
+    // watermark past the corrected revision at the same number.
+    // No legitimate producer mints a non-semantic revision: local
+    // Apply refuses one and web authoring is semantic by
+    // construction. Refuse whole, watermark unmoved.
+    if !has_semantic_fields(&nodes, &wires) {
+        return Err(TopologyReplicationError::InvalidTopology {
+            revision: item.revision,
+            reason: "semantic-contract-required: replicated topology requires                      canonical semantic node and wire fields"
+                .to_string(),
         });
     }
 

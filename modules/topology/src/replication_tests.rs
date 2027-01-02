@@ -2823,3 +2823,107 @@ fn id_less_diagram_element_refuses_instead_of_bricking_the_live_diagram() {
         assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 1 });
     }
 }
+
+/// The local Apply door is the strict semantic boundary
+/// (`validate_apply_gate` refuses `semantic-contract-required`):
+/// a legacy geometric payload stays readable by the low-level
+/// load helpers but must not publish. The replication door ran
+/// only `validate_semantic_json`, which deliberately returns Ok
+/// for a graph with no semantic fields, and its branch-profile
+/// check skipped when no profile resolved -- so a validly signed
+/// empty or legacy geometric envelope applied whole, overwrote
+/// the live diagram and its runtime plan (routing by nothing),
+/// and advanced the watermark past the corrected revision at the
+/// same number. No legitimate producer mints such a revision:
+/// Apply cannot, and web authoring is semantic by construction.
+/// Refuse whole at verify, leaving the watermark unmoved.
+#[test]
+fn non_semantic_diagram_refuses_instead_of_wiping_the_live_topology() {
+    let config = test_config("branch-main", "tenant-1");
+    let legitimate = create_signed_remote_revision(
+        "branch-main",
+        "tenant-1",
+        "org-hq",
+        1,
+        None,
+        TEST_KEY_ID,
+        TEST_KEY,
+    );
+
+    let variants: Vec<(&str, Value)> = vec![
+        (
+            "empty diagram",
+            json!({
+                "schema_version": 1,
+                "revision": 1,
+                "nodes": [],
+                "wires": []
+            }),
+        ),
+        (
+            "legacy geometric diagram",
+            json!({
+                "schema_version": 1,
+                "revision": 1,
+                "nodes": [
+                    {"id": "store-1", "type": "store", "name": "Main", "x": 0, "y": 0},
+                    {"id": "pos-1", "type": "workspace", "name": "Register 1", "x": 10, "y": 0}
+                ],
+                "wires": [
+                    {
+                        "id": "wire-1",
+                        "from_node_id": "store-1",
+                        "to_node_id": "pos-1",
+                        "direction": "one-way",
+                        "from_port": "right",
+                        "to_port": "left"
+                    }
+                ]
+            }),
+        ),
+    ];
+
+    for (label, envelope) in variants {
+        let mut poisoned = legitimate.clone();
+        let diagram = serde_json::to_string(&envelope).unwrap();
+        poisoned.signature = Some(sign_topology_revision_payload(
+            TEST_KEY,
+            &canonical_topology_revision_payload(
+                "tenant-1",
+                "org-hq",
+                "branch-main",
+                1,
+                None,
+                &diagram,
+            ),
+        ));
+        poisoned.diagram = Some(diagram);
+
+        let mut conn = fresh_conn();
+        let err = apply_single_replicated_revision(&mut conn, &poisoned, &config)
+            .expect_err(&format!("{label}: non-semantic diagram must refuse whole"));
+        assert!(
+            matches!(
+                err,
+                TopologyReplicationError::InvalidTopology { revision: 1, .. }
+            ),
+            "{label}: expected InvalidTopology refusal, got {err:?}"
+        );
+        assert_eq!(
+            get_local_topology_watermark(&conn, "branch-main").unwrap(),
+            0,
+            "{label}: refusal must not advance the watermark"
+        );
+        let setting_key = topology_setting_key(Some("branch-main")).unwrap();
+        assert!(
+            kasirmu_core::Settings::get(&conn, &setting_key)
+                .unwrap()
+                .is_none(),
+            "{label}: refusal must not write the live diagram"
+        );
+
+        let outcome = apply_single_replicated_revision(&mut conn, &legitimate, &config)
+            .unwrap_or_else(|e| panic!("{label}: legitimate revision must still apply: {e:?}"));
+        assert_eq!(outcome, RevisionApplyOutcome::Applied { revision: 1 });
+    }
+}
