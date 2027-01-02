@@ -264,6 +264,23 @@ fn a_malformed_server_addr_sits_the_pass_out() {
         "192.168.01.1:9180",
         "1.2.3.4.5:9180",
         "192.168.1.50.:9180",
+        // Canonical quads / bracketed IPv6 that name no single host:
+        // unspecified and the 0.0.0.0/8 source-only range (a connect
+        // to either lands on this tablet, not the desktop), the
+        // limited broadcast, and multicast -- none can ever be the
+        // LAN peer, yet each counted as configured and was dialled
+        // forever. The IPv4-mapped spellings name the same
+        // non-hosts through the bracketed door.
+        "0.0.0.0:9180",
+        "0.1.2.3:9180",
+        "255.255.255.255:9180",
+        "224.0.0.1:9180",
+        "239.255.255.250:9180",
+        "[::]:9180",
+        "[ff02::1]:9180",
+        "[::ffff:0.0.0.0]:9180",
+        "[::ffff:255.255.255.255]:9180",
+        "[::ffff:224.0.0.1]:9180",
     ] {
         let read: Result<Option<String>, String> = Ok(Some(malformed.to_string()));
         assert_eq!(
@@ -285,6 +302,15 @@ fn a_dialable_server_addr_is_kept_verbatim() {
         "desktop.local.:9180",
         "[::1]:9180",
         "[fd00::5]:9180",
+        // Boundaries of the never-a-peer refusal stay dialable:
+        // loopback (a same-device server), the unicast address
+        // just below multicast, an IPv4-mapped unicast quad, and
+        // a .255 host -- directed broadcast cannot be told from a
+        // host without the subnet, so it is not refused.
+        "127.0.0.1:9180",
+        "223.255.255.255:9180",
+        "[::ffff:192.168.1.50]:9180",
+        "192.168.1.255:9180",
     ] {
         let read: Result<Option<String>, String> = Ok(Some(dialable.to_string()));
         assert_eq!(
