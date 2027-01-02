@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { requiredLocalized } from '@/components';
-import { SectionDeleteConfirmation } from './SectionDeleteConfirmation';
 import { SectionTabs } from './SectionTabs';
 import { TableStatusLegend } from './TableStatusLegend';
 import { FloorplanState } from './FloorplanState';
@@ -22,14 +21,11 @@ import {
   restoreTableGeometryInCollections,
   restoreTablePositionIfUnchanged,
 } from './tableStateOperations';
-import { TableEditorModal } from './TableEditorModal';
-import { MoveTableModal } from './MoveTableModal';
-import { MergeTableModal } from './MergeTableModal';
-import { ReservationModal } from './ReservationModal';
 import { SelectedTableArrangeInspector } from './SelectedTableArrangeInspector';
 import { TableLoadError } from './TableLoadError';
 import { FloorplanTableCard } from './FloorplanTableCard';
 import { TableDetailOverlay } from './TableDetailOverlay';
+import { TableManagementModals } from './TableManagementModals';
 import { combinedGuestCount, heldCartLines, parseHeldCartRecord, reservationSeatMetadata, seatedCartRecord, walkInCartRecord } from './parseHeldCartRecord';
 import { reservationCartData } from './tableReservationDetails';
 import { useTableSections } from './useTableSections';
@@ -1462,23 +1458,38 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         />
       )}
 
-      {tableModal && (
-        <TableEditorModal tableModal={tableModal} sections={sections} tableModalSaving={tableModalSaving} tableModalError={tableModalError} l10n={l10n} onClose={() => setTableModal(null)} onSubmit={handleSaveTableModal} onChange={setTableModal} />
-      )}
-
-      {moveTableModal && <MoveTableModal source={moveTableModal} tables={activeTableList} selectedId={selectedDestTableId} moving={movingTable} l10n={l10n} onSelect={setSelectedDestTableId} onConfirm={() => void handleConfirmMoveTable()} onClose={() => setMoveTableModal(null)} />}
-
-
-      {mergeTableModal && <MergeTableModal source={mergeTableModal} tables={activeTableList} getBill={getTableBill} selectedId={selectedMergeDestTableId} merging={mergingTable} l10n={l10n} onSelect={setSelectedMergeDestTableId} onConfirm={() => void handleConfirmMergeTable()} onClose={() => setMergeTableModal(null)} />}
-
-      {reserveModal && <ReservationModal reservation={reserveModal} reserving={reservingTable} l10n={l10n} onChange={updateReservation} onSubmit={handleConfirmReservation} onClose={closeReservation} />}
-
-      <SectionDeleteConfirmation
-        sectionName={pendingSectionDelete}
-        deleting={deletingSection}
+      <TableManagementModals
+        tableModal={tableModal}
+        sections={sections}
+        tableModalSaving={tableModalSaving}
+        tableModalError={tableModalError}
+        reserveModal={reserveModal}
+        reservingTable={reservingTable}
+        moveTableModal={moveTableModal}
+        mergeTableModal={mergeTableModal}
+        activeTableList={activeTableList}
+        selectedDestTableId={selectedDestTableId}
+        selectedMergeDestTableId={selectedMergeDestTableId}
+        movingTable={movingTable}
+        mergingTable={mergingTable}
+        pendingSectionDelete={pendingSectionDelete}
+        deletingSection={deletingSection}
+        getTableBill={getTableBill}
         l10n={l10n}
-        onCancel={cancelDeleteSection}
-        onConfirm={() => void confirmDeleteSection()}
+        onTableModalClose={() => setTableModal(null)}
+        onTableModalSubmit={handleSaveTableModal}
+        onTableModalChange={setTableModal}
+        onMoveSelect={setSelectedDestTableId}
+        onMoveConfirm={() => void handleConfirmMoveTable()}
+        onMoveClose={() => setMoveTableModal(null)}
+        onMergeSelect={setSelectedMergeDestTableId}
+        onMergeConfirm={() => void handleConfirmMergeTable()}
+        onMergeClose={() => setMergeTableModal(null)}
+        onReservationChange={updateReservation}
+        onReservationSubmit={handleConfirmReservation}
+        onReservationClose={closeReservation}
+        onSectionDeleteCancel={cancelDeleteSection}
+        onSectionDeleteConfirm={() => void confirmDeleteSection()}
       />
     </div>
   );
