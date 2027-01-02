@@ -843,7 +843,19 @@ impl Settings {
     }
 
     /// Set the Redis cache TTL in seconds.
+    ///
+    /// The one-day upper bound matches [`Self::get_redis_cache_ttl`], so a
+    /// successful write always produces a value its typed reader accepts.
     pub fn set_redis_cache_ttl(conn: &Connection, ttl: u64) -> Result<(), PlatformError> {
+        if ttl > 86_400 {
+            return Err(PlatformError::Validation {
+                field: keys::REDIS_CACHE_TTL,
+                message: format!(
+                    "{} must not exceed one day (86400 seconds); got {ttl}",
+                    keys::REDIS_CACHE_TTL
+                ),
+            });
+        }
         Self::set(conn, keys::REDIS_CACHE_TTL, &ttl.to_string())
     }
 

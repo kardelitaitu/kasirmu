@@ -475,15 +475,21 @@ fn pc2_typed_redis_ttl_unparseable_values_error_with_the_value() {
 
 #[test]
 fn pc2_typed_redis_ttl_absurd_values_refuse_instead_of_caching_forever() {
-    // Admitted-numerics residual of the typed-settings gate: this key
-    // is not in `validated_value`, so a package/generic write plants
-    // any u64 and the getter honoured it verbatim. The TTL is the
-    // only bound on stale product-price/inventory cache entries
-    // (sync-applied changes never invalidate Redis), so an absurd
-    // value caches money/stock effectively forever. One day stays
-    // honoured (pinned above); beyond it the getter refuses like an
-    // unparseable value, and the desktop caller falls back to 300s.
+    // The TTL bounds stale product-price/inventory cache entries, so
+    // values beyond a day are invalid both when read from legacy rows
+    // and at the typed setter.
     let conn = fresh();
+    Settings::set_redis_cache_ttl(&conn, 300).unwrap();
+    for absurd in [86401, u64::MAX] {
+        let err = Settings::set_redis_cache_ttl(&conn, absurd)
+            .expect_err("absurd TTL must be refused before storage");
+        assert!(
+            matches!(err, PlatformError::Validation { field, .. } if field == keys::REDIS_CACHE_TTL),
+            "refusal names the setting key, got {err:?}"
+        );
+        assert_eq!(raw(&conn, keys::REDIS_CACHE_TTL).as_deref(), Some("300"));
+        assert_eq!(Settings::get_redis_cache_ttl(&conn).unwrap(), 300);
+    }
     for absurd in ["86401", "18446744073709551615"] {
         seed(&conn, keys::REDIS_CACHE_TTL, absurd);
         let err = Settings::get_redis_cache_ttl(&conn)
