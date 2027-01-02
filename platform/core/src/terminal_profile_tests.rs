@@ -364,6 +364,30 @@ fn pc4_load_directory_is_err_and_ensure_default_leaves_it() {
 }
 
 #[test]
+fn save_refuses_a_directory_at_the_profile_path() {
+    let dir = temp_dir();
+    let path = TerminalProfile::profile_path(dir.path(), "directory-profile");
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join("sentinel"), b"keep").unwrap();
+
+    let result = TerminalProfile::default().save(&path);
+
+    assert!(
+        result.is_err(),
+        "save must refuse a non-file final profile path"
+    );
+    assert!(path.is_dir(), "the existing directory must remain in place");
+    assert!(
+        path.join("sentinel").exists(),
+        "refused save must not move the directory"
+    );
+    assert!(
+        !path.with_extension("bak").exists(),
+        "refused save must not leave a backup"
+    );
+}
+
+#[test]
 fn pc4_save_under_a_file_parent_is_err() {
     // The parent chain runs through a regular file, so the profile
     // directory cannot be created: save must report Err (never a
