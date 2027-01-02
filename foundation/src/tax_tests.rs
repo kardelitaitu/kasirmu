@@ -605,6 +605,36 @@ fn snapshot_tax_window_applicability() {
 }
 
 #[test]
+fn snapshot_tax_window_refuses_misseparated_or_signed_bounds() {
+    // Each separator and each digit run is load-bearing on its own.
+    // The malformed-window pin above uses "2026/01/01", which stays
+    // refused if either single separator check is dropped, because
+    // the other slash still fails. And the component parses accept a
+    // leading sign ("+202" parses as year 202, "+1" as month/day 1),
+    // so without the digit checks a signed bound would be honoured as
+    // a real date in year 202 instead of refusing. Either regression
+    // imports a corrupt snapshot window over a good local rate; the
+    // resolver then reads the window as not covering and silently
+    // disables the rate. Both bounds share the strict shape.
+    for bad in [
+        "2026/01-01",
+        "2026-01/01",
+        "+202-01-01",
+        "2026-+1-01",
+        "2026-01-+1",
+    ] {
+        assert!(
+            !snapshot_tax_window_is_applicable(Some(bad), None),
+            "misseparated/signed effective_from must refuse: {bad}"
+        );
+        assert!(
+            !snapshot_tax_window_is_applicable(None, Some(bad)),
+            "misseparated/signed effective_to must refuse: {bad}"
+        );
+    }
+}
+
+#[test]
 fn divide_by_one_is_identity_at_range_ends() {
     // Divisor 1 is inside the strictly-positive contract: every
     // numerator divides exactly, including the range ends a tax base
