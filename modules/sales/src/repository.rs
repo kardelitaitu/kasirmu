@@ -61,14 +61,28 @@ impl<'a> SalesRepository<'a> {
     }
 
     /// Retrieve a sale by ID including its line items.
+    ///
+    /// The identity match is exact (`COLLATE BINARY`, never the
+    /// column collation a rebuilt/restored table happens to declare,
+    /// under which a case-variant spelling would resolve a sale it
+    /// does not name) and unique: duplicate rows under one id (a
+    /// rebuild that lost the primary key) refuse instead of
+    /// presenting whichever twin -- total, status and all -- the
+    /// scan hit first.
     pub fn get_sale(&self, id: &str) -> Result<Option<Sale>, SalesError> {
-        let rows = self.ns.own().query_try(
+        let mut rows = self.ns.own().query_try(
             "SELECT id, status, total_minor, line_count, currency, payment_method, tendered_minor, user_id, created_at, updated_at, discount_percent, discount_label, subtotal_minor, tax_total_minor, customer_id, version, base_currency, base_total_minor, tender_rate_millionths, tip_minor, service_charge_minor
-             FROM sales WHERE id = ?1",
+             FROM sales WHERE id = ?1 COLLATE BINARY LIMIT 2",
             rusqlite::params![id],
             Self::map_sale_row,
         )?;
-        let Some(mut sale) = rows.into_iter().next() else {
+        if rows.len() > 1 {
+            return Err(SalesError::validation(
+                "id",
+                format!("duplicate sale rows carry id {id:?}: identity is ambiguous"),
+            ));
+        }
+        let Some(mut sale) = rows.pop() else {
             return Ok(None);
         };
         sale.lines = self.load_lines(id, sale.currency)?;
@@ -158,7 +172,7 @@ impl<'a> SalesRepository<'a> {
     fn load_lines(&self, id: &str, currency: Currency) -> Result<Vec<SaleLine>, SalesError> {
         self.ns.own().query_try(
             "SELECT id, sale_id, sku, qty, unit_minor, line_minor, line_position, tax_minor, tax_rate_id, tax_breakdown_json, serial_number, course, modifiers_json, currency
-             FROM sale_lines WHERE sale_id = ?1 ORDER BY line_position ASC",
+             FROM sale_lines WHERE sale_id = ?1 COLLATE BINARY ORDER BY line_position ASC",
             rusqlite::params![id],
             |r| {
                 let unit_minor: i64 = r.get(4)?;
@@ -731,8 +745,16 @@ impl<'a> SalesRepository<'a> {
     /// Completed sale with no refund or stock reversal, or resurrect a
     /// Voided one, through the one write every status change passes.
     ///
+    /// The identity match is exact and unique, as at
+    /// [`get_sale`](Self::get_sale): a case-variant spelling under a
+    /// non-binary column collation names no sale here, and duplicate
+    /// rows under one id refuse before any write instead of the DAG
+    /// being judged on the first twin while the `UPDATE` voids every
+    /// same-status twin (or one twin of a mixed pair) under one `Ok`.
+    ///
     /// # Errors
     /// Returns [`SalesError::NotFound`] when no row carries `id`,
+    /// [`SalesError::Validation`] on `id` when duplicate rows do,
     /// [`SalesError::Validation`] when the stored status cannot be parsed or
     /// the requested transition is outside the state-machine DAG (the
     /// write path applying MSL-1's fail-closed standard, which a blind `UPDATE`
@@ -744,17 +766,21 @@ impl<'a> SalesRepository<'a> {
         // a status the reader cannot parse is refused rather than silently
         // overwritten.
         let observed = {
-            let rows: Vec<String> = self.ns.own().query(
-                "SELECT status FROM sales WHERE id = ?1",
+            let mut rows: Vec<String> = self.ns.own().query(
+                "SELECT status FROM sales WHERE id = ?1 COLLATE BINARY LIMIT 2",
                 params![id],
                 |row| row.get::<_, String>(0),
             )?;
-            rows.into_iter()
-                .next()
-                .ok_or_else(|| SalesError::NotFound {
-                    entity: "sale",
-                    id: id.to_string(),
-                })?
+            if rows.len() > 1 {
+                return Err(SalesError::validation(
+                    "id",
+                    format!("duplicate sale rows carry id {id:?}: identity is ambiguous"),
+                ));
+            }
+            rows.pop().ok_or_else(|| SalesError::NotFound {
+                entity: "sale",
+                id: id.to_string(),
+            })?
         };
         let current = SaleStatus::from_stored_str(&observed).ok_or_else(|| {
             SalesError::validation(
@@ -789,10 +815,10 @@ impl<'a> SalesRepository<'a> {
         );
         let rows = ns.own().execute(
             "UPDATE sales SET status = ?1, updated_at = ?2, version = version + 1
-             WHERE id = ?3 AND status = ?4",
+             WHERE id = ?3 COLLATE BINARY AND status = ?4",
             params![status_str, now, id, observed],
         )?;
-        if rows == 0 {
+        if rows != 1 {
             tx.rollback()?;
             return Err(SalesError::Conflict {
                 entity: "sale",

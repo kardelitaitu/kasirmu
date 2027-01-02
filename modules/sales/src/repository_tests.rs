@@ -2429,3 +2429,119 @@ fn update_sale_status_refuses_transitions_outside_the_dag() {
         assert_eq!(fetched.version, sale.version + 1);
     }
 }
+
+/// Sale identity is exact and unique at both repository doors. A
+/// rebuilt/restored `sales` table can lose the primary key or carry
+/// a non-binary collation (the shape other module doors already
+/// refuse): duplicate rows under one id then made `get_sale`
+/// present whichever twin the scan hit first -- total, status and
+/// all -- while `update_sale_status` judged the DAG on that same
+/// first row and its `UPDATE` voided every same-status twin (or
+/// one twin of a mixed pair) under a single `Ok`. A case-variant
+/// spelling under `COLLATE NOCASE` likewise resolved (and could
+/// void) a sale it does not name. Both doors must refuse the
+/// ambiguous identity with no write, resolve no variant spelling,
+/// and keep resolving the exact unique id.
+#[test]
+fn duplicate_or_variant_sale_identity_refuses_at_read_and_status_doors() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE sales;
+         CREATE TABLE sales (
+             id TEXT COLLATE NOCASE, status TEXT NOT NULL,
+             total_minor INTEGER NOT NULL, line_count INTEGER NOT NULL,
+             currency TEXT NOT NULL, payment_method TEXT,
+             tendered_minor INTEGER, user_id TEXT,
+             created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+             discount_percent INTEGER NOT NULL DEFAULT 0,
+             discount_label TEXT,
+             subtotal_minor INTEGER NOT NULL DEFAULT 0,
+             tax_total_minor INTEGER NOT NULL DEFAULT 0,
+             customer_id TEXT, version INTEGER NOT NULL DEFAULT 1,
+             base_currency TEXT, base_total_minor INTEGER,
+             tender_rate_millionths INTEGER,
+             tip_minor INTEGER NOT NULL DEFAULT 0,
+             service_charge_minor INTEGER NOT NULL DEFAULT 0
+         );
+         INSERT INTO sales
+             (id, status, total_minor, line_count, currency, created_at, updated_at, subtotal_minor)
+         VALUES
+             ('sale-dup', 'active', 700, 1, 'USD',
+              '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 700),
+             ('sale-dup', 'completed', 9900, 1, 'USD',
+              '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 9900),
+             ('sale-pair', 'active', 100, 1, 'USD',
+              '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 100),
+             ('sale-pair', 'active', 200, 1, 'USD',
+              '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 200),
+             ('sale-solo', 'active', 500, 1, 'USD',
+              '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', 500);",
+    )
+    .unwrap();
+    let repo = SalesRepository::new(&conn);
+
+    // The exact unique id still resolves; a case variant names no sale.
+    let solo = repo
+        .get_sale("sale-solo")
+        .unwrap()
+        .expect("exact id resolves");
+    assert_eq!(solo.total.minor_units, 500);
+    assert!(
+        repo.get_sale("SALE-SOLO").unwrap().is_none(),
+        "case-variant id must resolve nothing even under COLLATE NOCASE"
+    );
+
+    // Duplicate identity refuses at the read door instead of
+    // presenting the first twin's money.
+    let err = repo
+        .get_sale("sale-dup")
+        .expect_err("duplicate sale identity must refuse");
+    assert!(
+        matches!(err, SalesError::Validation { field: "id", .. }),
+        "expected Validation on `id`, got {err:?}"
+    );
+
+    // The status door refuses both duplicate shapes and the variant
+    // spelling, writing nothing.
+    for (id, to) in [
+        ("sale-dup", SaleStatus::Voided),
+        ("sale-pair", SaleStatus::Voided),
+    ] {
+        let err = repo
+            .update_sale_status(id, to)
+            .expect_err("duplicate sale identity must refuse the status write");
+        assert!(
+            matches!(err, SalesError::Validation { field: "id", .. }),
+            "{id}: expected Validation on `id`, got {err:?}"
+        );
+    }
+    let err = repo
+        .update_sale_status("SALE-SOLO", SaleStatus::Voided)
+        .expect_err("case-variant id must not void the sale it does not name");
+    assert!(
+        matches!(err, SalesError::NotFound { entity: "sale", .. }),
+        "expected NotFound, got {err:?}"
+    );
+
+    let rows: Vec<(String, String, i64)> = {
+        let mut stmt = conn
+            .prepare("SELECT id, status, version FROM sales ORDER BY rowid")
+            .unwrap();
+        stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        rows,
+        vec![
+            ("sale-dup".to_string(), "active".to_string(), 1),
+            ("sale-dup".to_string(), "completed".to_string(), 1),
+            ("sale-pair".to_string(), "active".to_string(), 1),
+            ("sale-pair".to_string(), "active".to_string(), 1),
+            ("sale-solo".to_string(), "active".to_string(), 1),
+        ],
+        "no refused identity may write status or version"
+    );
+}
