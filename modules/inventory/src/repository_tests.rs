@@ -1362,3 +1362,46 @@ fn get_product_refuses_invisible_only_id_sku_and_barcode() {
         .expect("an id with a visible character must still resolve");
     assert_eq!(p.sku.as_str(), "VIS\u{200b}-1");
 }
+
+/// Invisible-only stored-name guard, twin of the DTO mapper:
+/// format characters are neither whitespace nor controls in
+/// Rust, so the trim-empty and control name checks pass a stored
+/// name built only from them. Forwarding it hands back a sellable
+/// product whose tile/receipt line renders blank -- the wrong
+/// item, price, and stock can be rung up under it. A visible
+/// character alongside format characters stays legitimate.
+#[test]
+fn get_product_refuses_invisible_only_stored_name() {
+    let conn = fresh();
+    let repo = InventoryRepository::new(&conn);
+
+    seed_product(
+        &conn,
+        "p-inv-name",
+        "INV-NAME-1",
+        "\u{200b}\u{feff}",
+        1500,
+        "USD",
+    );
+    let err = repo
+        .get_product("p-inv-name")
+        .expect_err("a stored invisible-only name must refuse");
+    assert!(
+        matches!(&err, InventoryError::Validation { field, .. } if *field == "name"),
+        "refusal must name name, got: {err:?}"
+    );
+
+    seed_product(
+        &conn,
+        "p-vis-name",
+        "VIS-NAME-1",
+        "Wid\u{200b}get",
+        1500,
+        "USD",
+    );
+    let p = repo
+        .get_product("p-vis-name")
+        .unwrap()
+        .expect("a name with a visible character must still resolve");
+    assert_eq!(p.name, "Wid\u{200b}get");
+}

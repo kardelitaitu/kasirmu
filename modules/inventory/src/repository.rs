@@ -56,7 +56,7 @@ impl<'a> InventoryRepository<'a> {
     /// plain space stays allowed so a stored legacy id carrying one
     /// can still exact-match. A stored row whose fields fall outside
     /// every producer door's grammar (negative/over-ceiling price or
-    /// cost, blank/overlong/control-bearing name, overlong or
+    /// cost, blank/overlong/control-bearing/invisible-only name, overlong or
     /// invisible-only SKU, control-bearing or invisible-only barcode, non-positive or ceiling version, non-boolean flags, an
     /// `image_hash` outside the 16-lowercase-hex Hash16 grammar,
     /// or a blank/padded/control-bearing `category_id` /
@@ -228,6 +228,21 @@ impl<'a> InventoryRepository<'a> {
             return Err(InventoryError::validation(
                 "name",
                 "stored product name must not contain control characters; refusing to forward a name receipts print verbatim",
+            ));
+        }
+        // Invisible-only stored-name guard, twin of the DTO
+        // door: format characters are neither whitespace nor
+        // controls, so the blank and control checks pass a name
+        // built only from them, handing back a sellable product
+        // whose tile/receipt line renders blank -- visually
+        // identical to every other invisible-only spelling, so
+        // the wrong item, price, and stock can be rung up under
+        // it. A visible character alongside format characters
+        // stays legitimate.
+        if foundation::identity::is_blank_identity(&name) {
+            return Err(InventoryError::validation(
+                "name",
+                "stored product name must not contain only invisible characters; refusing to forward a blank-rendering catalog name",
             ));
         }
 

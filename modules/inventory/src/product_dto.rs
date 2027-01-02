@@ -162,7 +162,7 @@ pub fn map_pwd_to_dto(
 /// invisible characters, naming `sku` when it is over 50 chars
 /// or only invisible characters, naming `barcode` when it is
 /// only invisible characters, naming `name` when it is blank, over
-/// 255 chars, or control-bearing, naming `price` when it is
+/// 255 chars, control-bearing, or only invisible characters, naming `price` when it is
 /// negative or over the money ceiling, naming `cost_minor`
 /// when it is negative or over the money ceiling, naming
 /// `popularity_score` when it is non-finite or negative, naming
@@ -174,7 +174,9 @@ pub fn map_pwd_to_dto(
 /// blank/padded/control-bearing id, naming `category_id` /
 /// `default_supplier_id` when either reference is blank,
 /// padded, or control-bearing, naming `category` when the
-/// category id and joined category name disagree, and naming
+/// category id and joined category name disagree or the joined
+/// name is blank, control-bearing, or only invisible
+/// characters, and naming
 /// `currency`
 /// when the price currency bytes are not a valid currency code.
 /// The
@@ -278,6 +280,30 @@ fn product_dto(
             message: "product category id and category name must agree; refusing to forward a catalog entry whose displayed category and charged category tax can diverge".to_string(),
         });
     }
+    // Category-name content guard, companion to the agreement
+    // guard above: presence agreement alone forwards a joined
+    // name that is blank, built only from invisible format
+    // characters (zero-width space, BOM, soft hyphen, word
+    // joiner -- neither whitespace nor controls, so no trim or
+    // control check sees them), or control-bearing. The wire
+    // category is what the grid renders while checkout charges
+    // tax by `category_id`, so a blank-rendering name displays
+    // uncategorised under a charged category, and an ESC or
+    // newline in it reaches display/receipt surfaces verbatim.
+    // A restored/imported categories row (or a caller-constructed
+    // input) can carry any of these; refuse by field name
+    // without echoing the value. A visible character alongside
+    // format characters stays legitimate.
+    if let Some(category_name) = &pwd.category_name {
+        if foundation::identity::is_blank_identity(category_name)
+            || category_name.chars().any(char::is_control)
+        {
+            return Err(CoreError::Validation {
+                field: "category",
+                message: "product category name must not be blank, control-bearing, or only invisible characters; refusing to forward a catalog entry whose displayed category renders blank or forged".to_string(),
+            });
+        }
+    }
     // Stored-SKU guard, twin of the stored-name guard below:
     // every producer door caps the SKU at 50 chars (core create,
     // PG create, snapshot sync-apply in both engines), but
@@ -367,6 +393,20 @@ fn product_dto(
         return Err(CoreError::Validation {
             field: "name",
             message: "product name must not contain control characters; refusing to forward a name receipts print verbatim".to_string(),
+        });
+    }
+    // Invisible-only name guard, twin of the SKU/barcode guard
+    // above: format characters are neither whitespace nor
+    // controls, so the blank and control checks pass a name
+    // built only from them, forwarding a sellable tile/receipt
+    // line that renders blank -- visually identical to every
+    // other invisible-only spelling, so the wrong item, price,
+    // and stock can be rung up under it. A visible character
+    // alongside format characters stays legitimate.
+    if foundation::identity::is_blank_identity(&pwd.product.name) {
+        return Err(CoreError::Validation {
+            field: "name",
+            message: "product name must not contain only invisible characters; refusing to forward a blank-rendering catalog name".to_string(),
         });
     }
     // Money-sign guard, same fail-closed shape as the currency

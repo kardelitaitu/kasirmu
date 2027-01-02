@@ -1491,3 +1491,72 @@ fn map_dto_refuses_invisible_only_id_sku_and_barcode() {
     assert_eq!(dto.sku, "LA\u{200b}TTE");
     assert_eq!(dto.barcode.as_deref(), Some("4901\u{200b}234"));
 }
+
+/// Invisible-only name / category-name guard: format characters
+/// (zero-width space, BOM, soft hyphen, word joiner) are neither
+/// whitespace nor controls in Rust, so the trim-empty and control
+/// name checks pass a name built only from them, and the joined
+/// `category_name` had no content check at all beyond presence
+/// agreement with `category_id`. Forwarding either puts a sellable
+/// tile/receipt line (or its displayed category, while checkout
+/// charges tax by the category id) rendering blank -- the wrong
+/// item, price, and stock can be rung up under it -- and a
+/// control-bearing category name (ESC, newline) reaches the wire
+/// verbatim. Refuse by field name on both mapping paths; a
+/// visible character alongside format characters stays legitimate.
+#[test]
+fn map_dto_refuses_invisible_only_name_and_blank_or_control_category_name() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+
+    for bad in ["\u{200b}", "\u{feff}", "\u{00ad}\u{2060}"] {
+        let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+        pwd.product.name = bad.to_string();
+        let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+            .expect_err("an invisible-only product name must refuse, not reach the wire");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "name"),
+            "name={bad:?}: refusal must name name, got: {err:?}"
+        );
+        let err = map_products_to_dtos(&store, vec![pwd])
+            .expect_err("the batch mapper must refuse an invisible-only name too");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "name"),
+            "batch name={bad:?}: refusal must name name, got: {err:?}"
+        );
+    }
+
+    for bad in [
+        "\u{200b}",
+        "\u{feff}",
+        "   ",
+        "Drinks\u{1b}p",
+        "Drinks\nForged",
+    ] {
+        let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+        pwd.category_name = Some(bad.to_string());
+        let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+            .expect_err("a blank/invisible/control category name must refuse");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "category"),
+            "category={bad:?}: refusal must name category, got: {err:?}"
+        );
+        let err = map_products_to_dtos(&store, vec![pwd])
+            .expect_err("the batch mapper must refuse a bad category name too");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "category"),
+            "batch category={bad:?}: refusal must name category, got: {err:?}"
+        );
+    }
+
+    // Visible characters alongside format characters map verbatim.
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.name = "Lat\u{200b}te".to_string();
+    pwd.category_name = Some("Dri\u{200b}nks".to_string());
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("names with a visible character must still map");
+    assert_eq!(dto.name, "Lat\u{200b}te");
+    assert_eq!(dto.category.as_deref(), Some("Dri\u{200b}nks"));
+}
