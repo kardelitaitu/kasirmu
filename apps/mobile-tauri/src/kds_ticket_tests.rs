@@ -1428,3 +1428,51 @@ fn tickets_without_a_believable_table_number_refuse_the_whole_ticket() {
         Some("T5")
     );
 }
+
+#[test]
+fn discovered_ticket_with_a_blank_items_summary_is_refused() {
+    // Both core doors that mint a header summary refuse a blank one:
+    // ticket creation and the summary-only item update each reject a
+    // trim-empty `items_summary`, and the fanout derives it from the
+    // lines. A blank summary is therefore a shape no producer emits:
+    // ingest upserts it verbatim, so a snapshot carrying one put a
+    // counted ticket with no dishes named on the board, and a
+    // refresh carrying one blanked a resident ticket's stored
+    // summary. Refuse the ticket whole, like the other header gates.
+    for summary in ["", "   "] {
+        let mut order = discovered(1);
+        order.items_summary = summary.into();
+        assert!(
+            !discovered_ticket_plausible(&order, &[line("l-1", 1)]),
+            "discovered items_summary {summary:?} must refuse the ticket whole"
+        );
+    }
+    // Padding is not judged: the core doors refuse only a trim-empty
+    // summary and store a padded one verbatim, so it is
+    // producer-mintable and still lands.
+    let mut order = discovered(1);
+    order.items_summary = " Soup ".into();
+    assert!(discovered_ticket_plausible(&order, &[line("l-1", 1)]));
+    // And a refused refresh leaves the resident ticket's summary
+    // untouched, landing nothing to announce.
+    let db = kasirmu_core::migrations::fresh_db();
+    seed_pending_ticket(&db, "kds-1", "l-1");
+    let landed = apply_discovered_queue(
+        &db,
+        &[queue_ticket(
+            "kds-1",
+            "sale-1",
+            "   ",
+            1,
+            "l-1",
+            1,
+            "kitchen-1",
+        )],
+    );
+    assert_eq!(landed, 0, "the blank-summary refresh landed nothing");
+    let store = kasirmu_core::db::Store::new(&db);
+    assert_eq!(
+        store.get_kds_order("kds-1").unwrap().unwrap().items_summary,
+        "Soup"
+    );
+}
