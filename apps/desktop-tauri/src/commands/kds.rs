@@ -268,7 +268,11 @@ fn kds_placed_event(
 /// the `KdsStatus` vocabulary and every peer receive door refuses
 /// anything else, so an unknown, blank, padded, or garbled
 /// `item_status` publishes nothing rather than a frame every peer
-/// refuses while the local bump answers Ok.
+/// refuses while the local bump answers Ok. `bumped_by` is judged
+/// here too, not only at the producer: peers bind the claimed
+/// bumper exactly, so padding publishes trimmed and a blank or
+/// garbled claim publishes absent (the bump still goes out
+/// unattributed) rather than verbatim into a refused frame.
 fn kds_line_bumped_event(
     item: &kasirmu_core::KdsLineItem,
     sale_id: &str,
@@ -285,7 +289,7 @@ fn kds_line_bumped_event(
         line_item_id: carried_identity(&item.id)?,
         stations: carried_stations(stations)?,
         to_status: item.item_status.clone(),
-        bumped_by,
+        bumped_by: trimmed_identity_strict_control(bumped_by),
         occurred_at,
     }))
 }

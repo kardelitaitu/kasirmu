@@ -1938,3 +1938,39 @@ fn line_bump_with_unknown_to_status_publishes_no_frame() {
         );
     }
 }
+
+/// The builder judges `bumped_by` itself, like every other
+/// identity it carries: peers bind the claimed bumper exactly
+/// (the LAN identity-binding gate refuses a claim naming no
+/// bound terminal whole), so a padded spelling must publish
+/// trimmed and a blank or garbled one absent — an unattributed
+/// bump still publishes — instead of a frame refused whole
+/// while the local bump answers Ok. The producer normalising
+/// the cached terminal id first does not excuse the seam.
+#[test]
+fn line_bump_bumped_by_is_judged_in_the_builder() {
+    let at = "2027-01-02T13:46:00Z".to_string();
+    for (bumped_by, expected) in [
+        (Some("desktop-7".to_string()), Some("desktop-7")),
+        (Some("  desktop-7  ".to_string()), Some("desktop-7")),
+        (Some(String::new()), None),
+        (Some("   ".to_string()), None),
+        (Some("desk\u{7}top".to_string()), None),
+        (None, None),
+    ] {
+        match kds_line_bumped_event(
+            &carried_line(),
+            "sale-1",
+            Some(vec![]),
+            bumped_by.clone(),
+            at.clone(),
+        ) {
+            Some(KdsSyncEvent::LineItemBumped(e)) => assert_eq!(
+                e.bumped_by.as_deref(),
+                expected,
+                "bumped_by {bumped_by:?} must publish as {expected:?}"
+            ),
+            other => panic!("bumped_by {bumped_by:?} still publishes a bump frame: {other:?}"),
+        }
+    }
+}
