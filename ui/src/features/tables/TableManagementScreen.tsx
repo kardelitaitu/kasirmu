@@ -26,7 +26,12 @@ import { useSectionListState } from './useSectionListState';
 import { useSelectedReservationDetails } from './useSelectedReservationDetails';
 import { useTableRealtimeSync } from './useTableRealtimeSync';
 import { useTableDataLoader } from './useTableDataLoader';
-import { moveTableFromPointer, resizeTableFromPointer } from './tableGeometry';
+import {
+  adjustTableSize,
+  moveTableFromPointer,
+  resizeTableFromPointer,
+  sizeForTableShape,
+} from './tableGeometry';
 import { useTableFeatureSettings } from './useTableFeatureSettings';
 import type { TableModalState, TableReservationModalState } from './tableModalState';
 import { useLocalization } from '@fluent/react';
@@ -1351,19 +1356,11 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     if (!sessionToken || !arrangeSelectedTableId) return;
     const currentTable = tablesRef.current.find((item) => item.id === arrangeSelectedTableId);
     if (!currentTable) return;
-    let w = currentTable.width ?? 8;
-    let h = currentTable.height ?? 8;
-    if (newShape === 'rectangle') {
-      w = Math.max(16, w);
-      h = Math.min(12, h);
-    } else if (newShape === 'booth') {
-      w = Math.max(18, w);
-      h = Math.max(14, h);
-    } else if (newShape === 'circle' || newShape === 'square') {
-      const size = Math.max(10, Math.min(18, Math.round((w + h) / 2)));
-      w = size;
-      h = size;
-    }
+    const { width: w, height: h } = sizeForTableShape(
+      newShape,
+      currentTable.width ?? 8,
+      currentTable.height ?? 8,
+    );
     const updated: Table = { ...currentTable, shape: newShape, width: w, height: h };
     setTables((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
     setTablePool((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
@@ -1382,13 +1379,13 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     if (!sessionToken || !arrangeSelectedTableId) return;
     const currentTable = tablesRef.current.find((item) => item.id === arrangeSelectedTableId);
     if (!currentTable) return;
-    let newW = Math.max(6, Math.min(40, (currentTable.width ?? 8) + deltaW));
-    let newH = Math.max(6, Math.min(40, (currentTable.height ?? 8) + deltaH));
-    if (currentTable.shape === 'circle' || currentTable.shape === 'square') {
-      const s = Math.max(6, Math.min(40, (currentTable.width ?? 8) + (deltaW !== 0 ? deltaW : deltaH)));
-      newW = s;
-      newH = s;
-    }
+    const { width: newW, height: newH } = adjustTableSize(
+      currentTable.shape,
+      currentTable.width ?? 8,
+      currentTable.height ?? 8,
+      deltaW,
+      deltaH,
+    );
     const updated: Table = { ...currentTable, width: newW, height: newH };
     setTables((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
     setTablePool((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));

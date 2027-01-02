@@ -32,3 +32,32 @@ export function moveTableFromPointer(
     y: Math.max(0, Math.min(100 - height, Math.round((start.y + deltaPercent.y) / 5) * 5)),
   };
 }
+export interface TableArrangeSize { width: number; height: number }
+
+export function sizeForTableShape(shape: string, width: number, height: number): TableArrangeSize {
+  let nextWidth = width;
+  let nextHeight = height;
+  if (shape === 'rectangle') {
+    nextWidth = Math.max(16, nextWidth);
+    nextHeight = Math.min(12, nextHeight);
+  } else if (shape === 'booth') {
+    nextWidth = Math.max(18, nextWidth);
+    nextHeight = Math.max(14, nextHeight);
+  } else if (shape === 'circle' || shape === 'square') {
+    const size = Math.max(10, Math.min(18, Math.round((nextWidth + nextHeight) / 2)));
+    nextWidth = size;
+    nextHeight = size;
+  }
+  return { width: nextWidth, height: nextHeight };
+}
+
+export function adjustTableSize(shape: string, width: number, height: number, deltaWidth: number, deltaHeight: number): TableArrangeSize {
+  let nextWidth = Math.max(6, Math.min(40, width + deltaWidth));
+  let nextHeight = Math.max(6, Math.min(40, height + deltaHeight));
+  if (shape === 'circle' || shape === 'square') {
+    const size = Math.max(6, Math.min(40, width + (deltaWidth !== 0 ? deltaWidth : deltaHeight)));
+    nextWidth = size;
+    nextHeight = size;
+  }
+  return { width: nextWidth, height: nextHeight };
+}
