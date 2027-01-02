@@ -368,6 +368,35 @@ fn effective_role_id(store: &Store<'_>, user: &User) -> Result<String, StaffPoli
         .map_or_else(|| user.role_id.clone(), |a| a.role_id))
 }
 
+/// Every `users.role_id` spelling carried by rows with `user_id`:
+/// the row `get_user` surfaces (trashed included) plus every live
+/// row `list_users` carries under the id, deduplicated.
+///
+/// `get_user` returns the first row a scan happens to surface, so
+/// judging that spelling alone let a Lite first row hide an Admin
+/// or Owner second row under the same id in a rebuilt/restored
+/// users table without the primary key — the repository doors
+/// refuse such duplicates as an ambiguous identity and the
+/// last-owner count refuses to count them, but the target-side
+/// arms read the id as Lite: a cashier could PIN-reset and demote
+/// it, and an Admin could demote or branch-scope the owner-spelled
+/// recovery id while zero effective Owners remained. Every write
+/// lands by id, on all rows at once, so the id is judged by every
+/// spelling it carries — the duplicate-role widest-row verdict on
+/// the user side.
+fn user_role_spellings(store: &Store<'_>, user_id: &str) -> Result<Vec<String>, StaffPolicyError> {
+    let mut spellings: Vec<String> = Vec::new();
+    if let Some(user) = store.get_user(user_id)? {
+        spellings.push(user.role_id);
+    }
+    for user in store.list_users()? {
+        if user.id == user_id && !spellings.iter().any(|held| held == &user.role_id) {
+            spellings.push(user.role_id);
+        }
+    }
+    Ok(spellings)
+}
+
 /// Whether `user_id` has an assignment row that cannot be read.
 ///
 /// [`Store::assignment_for_user`] collapses a corrupt row to `None`,
@@ -683,17 +712,18 @@ pub fn enforce_role_assignment_policy(
 
     let mut needs_manage_roles = !role_grants_subset_of_caller(store, caller_role, target_role_id)?;
 
-    if let Some(target_id) = target_user_id
-        && let Some(target) = store.get_user(target_id)?
-    {
-        // Both spellings of the target's current role: the assignment
-        // authorization reads, and `users.role_id`. The writes keep
-        // them in sync, so a divergence is a corrupt-ish row — and a
-        // PIN reset on an account either spelling calls Admin is not
-        // a Manager's to make.
-        let mut current_role_ids = vec![target.role_id.clone()];
+    if let Some(target_id) = target_user_id {
+        // Every spelling of the target's current role: the
+        // assignment authorization reads, and each `users.role_id`
+        // row carrying the id (see `user_role_spellings`). The
+        // writes keep them in sync, so a divergence is a corrupt-ish
+        // row — and a PIN reset on an account any spelling calls
+        // Admin is not a Manager's to make.
+        let mut current_role_ids = user_role_spellings(store, target_id)?;
         if let Some(assignment) = store.assignment_for_user(target_id)?
-            && assignment.role_id != target.role_id
+            && !current_role_ids
+                .iter()
+                .any(|held| held == &assignment.role_id)
         {
             current_role_ids.push(assignment.role_id);
         }
@@ -751,13 +781,19 @@ pub fn enforce_role_assignment_policy(
         // manage-roles arm above: an account authorization resolves
         // as Owner through its assignment row is an Owner for this
         // guard even when users.role_id says otherwise.
-        if let Some(target) = store.get_user(target_id)?
-            && (target_role_id != kasirmu_core::builtin_roles::OWNER || !target_is_active)
-        {
+        if target_role_id != kasirmu_core::builtin_roles::OWNER || !target_is_active {
             let assignment_owner = store
                 .assignment_for_user(target_id)?
                 .is_some_and(|a| a.role_id == kasirmu_core::builtin_roles::OWNER);
-            if target.role_id == kasirmu_core::builtin_roles::OWNER || assignment_owner {
+            // Every users-row spelling counts, not just the first
+            // row `get_user` surfaces: a Lite first row hid an
+            // Owner second row from this guard exactly as it hid
+            // an Admin one from the current-role arm above.
+            let owner_spelled = assignment_owner
+                || user_role_spellings(store, target_id)?
+                    .iter()
+                    .any(|role_id| role_id == kasirmu_core::builtin_roles::OWNER);
+            if owner_spelled {
                 let effective_owners = effective_active_owner_ids(store)?;
                 // Block when this write would leave zero effective
                 // Owners: the target is the sole one, or there is
@@ -920,19 +956,20 @@ fn refuse_narrowing_sole_effective_owner(
             "cannot narrow the last active Owner below org-global scope".into(),
         ));
     }
-    if effective_owners.is_empty()
-        && let Some(target) = store.get_user(target_id)?
-    {
-        // Zero-effective arm, the demote guard's twin: both role
-        // spellings count, and only an account currently org-wide
+    if effective_owners.is_empty() {
+        // Zero-effective arm, the demote guard's twin: every role
+        // spelling counts (each users row carrying the id, plus
+        // the assignment), and only an account currently org-wide
         // (org-wide row, or the absent legacy row) has recovery
         // scope to strip — an already-scoped owner-spelled account
         // holds none, so its scope stays editable.
         let assignment = store.assignment_for_user(target_id)?;
-        let owner_spelled = target.role_id == kasirmu_core::builtin_roles::OWNER
-            || assignment
-                .as_ref()
-                .is_some_and(|a| a.role_id == kasirmu_core::builtin_roles::OWNER);
+        let owner_spelled = assignment
+            .as_ref()
+            .is_some_and(|a| a.role_id == kasirmu_core::builtin_roles::OWNER)
+            || user_role_spellings(store, target_id)?
+                .iter()
+                .any(|role_id| role_id == kasirmu_core::builtin_roles::OWNER);
         let currently_org_wide = assignment.as_ref().is_none_or(|a| a.is_org_wide());
         if owner_spelled && currently_org_wide {
             return Err(StaffPolicyError::PermissionDenied(

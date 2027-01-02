@@ -3504,3 +3504,131 @@ fn duplicate_role_rows_are_judged_by_the_widest_row() {
     enforce_role_assignment_policy(&store, "user-cashier", None, "role-pair", true)
         .expect("duplicate rows within the caller's grants stay assignable");
 }
+
+#[test]
+fn duplicate_target_user_rows_are_judged_by_every_spelling() {
+    // Twin of the duplicate-role widest-row verdict and the
+    // duplicate-Owner count refusal: the target-side arms judged a
+    // user id by the FIRST row `get_user` happens to return. In a
+    // rebuilt/restored users table without the primary key, a Lite
+    // first row hid an Admin (or Owner) second row under the same
+    // id — a cashier could PIN-reset and demote that id without
+    // `staff:manage_roles`, and while zero effective Owners remain
+    // an Admin could demote or branch-scope the owner-spelled
+    // recovery id, because the guard read only the Lite spelling.
+    // Every write lands by id, on all rows at once, so the id is
+    // judged by every spelling it carries.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-admin', 'admin', 'hash', 'Admin', 'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-dupe', 'dupe', 'hash', 'Dupe Lite', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-recovery', 'recovery', 'hash', 'Recovery Lite', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-plain', 'plain', 'hash', 'Plain', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         PRAGMA foreign_keys = OFF;
+         CREATE TABLE users_rebuilt (
+             id TEXT, username TEXT NOT NULL,
+             pin_hash TEXT NOT NULL, display_name TEXT NOT NULL,
+             role_id TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1,
+             created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
+             deleted_at TEXT
+         );
+         INSERT INTO users_rebuilt (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at, deleted_at)
+             SELECT id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at, deleted_at FROM users;
+         DROP TABLE users;
+         ALTER TABLE users_rebuilt RENAME TO users;
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-dupe', 'dupe-admin', 'hash', 'Dupe Admin', 'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-recovery', 'recovery-owner', 'hash', 'Recovery Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         UPDATE roles SET permissions = '[]' WHERE id = 'role-owner';",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    // Current-role arm: PIN-resetting the duplicated id is taking
+    // over the Admin spelling, not the Lite first row.
+    let denied = enforce_role_assignment_policy(
+        &store,
+        "user-cashier",
+        Some("user-dupe"),
+        "role-empty",
+        true,
+    );
+    assert!(
+        matches!(denied, Err(StaffPolicyError::PermissionDenied(_))),
+        "holder of a duplicated Admin spelling must not be editable by a cashier, got {denied:?}"
+    );
+
+    // Last-owner arm: with the Owner preset narrowed, zero
+    // effective Owners remain and the duplicated id is an
+    // owner-spelled recovery account on its second row.
+    let err = enforce_role_assignment_policy(
+        &store,
+        "user-admin",
+        Some("user-recovery"),
+        "role-lite",
+        true,
+    )
+    .expect_err("duplicated owner-spelled recovery id must stay protected");
+    assert!(
+        matches!(&err, StaffPolicyError::PermissionDenied(msg)
+            if msg == "cannot deactivate or demote the last active Owner"),
+        "got {err:?}"
+    );
+
+    // Scope arm: narrowing that same recovery id below org-wide
+    // strips the recovery scope the demote guard preserves.
+    let branch_scoped = AssignmentSpec {
+        scope_mode: ScopeMode::Scoped,
+        branches_all: false,
+        branches: vec!["b1".to_string()],
+        workspaces_all: true,
+        workspaces: vec![],
+        scope_type: ScopeType::Organization,
+        scope_id: None,
+    };
+    let err = enforce_staff_scope_policy(
+        &store,
+        "user-admin",
+        Some("user-recovery"),
+        Some(&branch_scoped),
+    )
+    .expect_err("narrowing a duplicated owner-spelled recovery id must refuse");
+    assert!(
+        matches!(&err, StaffPolicyError::PermissionDenied(msg)
+            if msg == "cannot narrow the last active Owner below org-global scope"),
+        "got {err:?}"
+    );
+
+    // Controls: an unambiguous Lite account stays editable and
+    // narrowable, and once a real effective Owner remains the
+    // duplicated id is no longer frozen by the zero-effective arm.
+    enforce_role_assignment_policy(
+        &store,
+        "user-cashier",
+        Some("user-plain"),
+        "role-empty",
+        true,
+    )
+    .expect("unambiguous Lite target stays within a cashier's grants");
+    enforce_staff_scope_policy(
+        &store,
+        "user-admin",
+        Some("user-plain"),
+        Some(&branch_scoped),
+    )
+    .expect("narrowing an unambiguous non-Owner is ordinary scope work");
+    conn.execute(
+        "UPDATE roles SET permissions = '[\"*\"]' WHERE id = 'role-owner'",
+        [],
+    )
+    .unwrap();
+    enforce_role_assignment_policy(
+        &store,
+        "user-admin",
+        Some("user-recovery"),
+        "role-lite",
+        true,
+    )
+    .expect("demoting the ambiguous id is allowed once a real Owner remains");
+}
