@@ -35,6 +35,7 @@ import { useTableDataLoader } from './useTableDataLoader';
 import {
   adjustTableSize,
   moveTableFromPointer,
+  pointerDeltaPercent,
   resizeTableFromPointer,
   tableSizeForShape,
   tableSizeFromRecord,
@@ -1018,8 +1019,11 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     const rect = floorplanRef.current.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
 
-    const deltaXPercent = ((e.clientX - dragStartPos.current.pointerX) / rect.width) * 100;
-    const deltaYPercent = ((e.clientY - dragStartPos.current.pointerY) / rect.height) * 100;
+    const { x: deltaXPercent, y: deltaYPercent } = pointerDeltaPercent(
+      { x: dragStartPos.current.pointerX, y: dragStartPos.current.pointerY },
+      { x: e.clientX, y: e.clientY },
+      rect,
+    );
 
     const { x: snappedX, y: snappedY } = moveTableFromPointer(
       { x: dragStartPos.current.tableX, y: dragStartPos.current.tableY },
@@ -1107,8 +1111,11 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     const rect = floorplanRef.current.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
 
-    const deltaXPercent = ((e.clientX - resizeStartPos.current.pointerX) / rect.width) * 100;
-    const deltaYPercent = ((e.clientY - resizeStartPos.current.pointerY) / rect.height) * 100;
+    const { x: deltaXPercent, y: deltaYPercent } = pointerDeltaPercent(
+      { x: resizeStartPos.current.pointerX, y: resizeStartPos.current.pointerY },
+      { x: e.clientX, y: e.clientY },
+      rect,
+    );
 
     const { width: newW, height: newH } = resizeTableFromPointer(
       { width: resizeStartPos.current.startW, height: resizeStartPos.current.startH },

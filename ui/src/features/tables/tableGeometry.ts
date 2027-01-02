@@ -7,6 +7,17 @@ export function tableSizeFromRecord(record: { width?: number | null; height?: nu
   return { width: record.width ?? 8, height: record.height ?? 8 };
 }
 
+export function pointerDeltaPercent(
+  start: { x: number; y: number },
+  current: { x: number; y: number },
+  bounds: { width: number; height: number },
+): { x: number; y: number } {
+  return {
+    x: ((current.x - start.x) / bounds.width) * 100,
+    y: ((current.y - start.y) / bounds.height) * 100,
+  };
+}
+
 /** Applies the floorplan's even-step and footprint bounds to a resized table. */
 export function resizeTableFromPointer(
   start: TableSize,
