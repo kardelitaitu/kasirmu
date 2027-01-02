@@ -61,6 +61,7 @@ import { useTableFeatureSettings } from './useTableFeatureSettings';
 import { useTableBillLookup } from './useTableBillLookup';
 import { useTableStatusLabel } from './useTableStatusLabel';
 import { useTableSectionCounts } from './useTableSectionCounts';
+import { refreshTablesBestEffort } from './refreshTablesBestEffort';
 import { useTableRefresh } from './useTableRefresh';
 import { useTableDetailPanel } from './useTableDetailPanel';
 import { useTableEditorModal } from './useTableEditorModal';
@@ -815,11 +816,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       // Same partial-failure reasoning as handleConfirmMoveTable above: the combined
       // bill can already exist when this fires, so the plan must be re-read and the
       // dialog closed rather than left showing the pre-merge floor over changed data.
-      try {
-        await loadTables();
-      } catch {
-        // Best-effort; the toast below already reports the failure.
-      }
+      await refreshTablesBestEffort(loadTables);
       setMergeTableModal(null);
       closeDetail();
       addToast({
