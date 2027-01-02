@@ -1094,6 +1094,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       const priceConflict = mergePriceConflict(
         { currency: destFull.currency, cartData: destFull.cart_data },
         { currency: srcFull.currency, cartData: srcFull.cart_data },
+        storeCurrency,
       );
       if (priceConflict) {
         addToast({
@@ -1146,7 +1147,10 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
       const newLabel = heldCartLabel(destTable.name, originalCustomer) ?? `Table ${destTable.name}`;
       const deductionLocationId = destFull.deduction_location_id || srcFull.deduction_location_id;
-      const combinedCurrency = destFull.currency || srcFull.currency || storeCurrency;
+      // Trimmed like mergePriceConflict reads them: a whitespace-only code
+      // is blank (store currency), not a code to stamp on the combined tab.
+      const combinedCurrency =
+        destFull.currency.trim() || srcFull.currency.trim() || storeCurrency;
 
       // CREATE FIRST, DELETE SECOND — same fix as handleMoveTable above.
       //

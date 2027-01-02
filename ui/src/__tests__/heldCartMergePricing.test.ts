@@ -193,6 +193,28 @@ describe('mergePriceConflict', () => {
     ).toBe('currency');
   });
 
+  it('reads a blank tab currency as the store currency, like every other reader', () => {
+    // A legacy/other-writer tab can carry a blank currency. The bill print,
+    // move, seat and combined-currency paths in TableManagementScreen all
+    // read that as the store currency (`full.currency || storeCurrency`),
+    // so the merge decision must too: blank vs the store code priced
+    // identically and refusing it blocks a merge that changes no bill,
+    // while blank vs a foreign code is still a real currency conflict.
+    expect(
+      mergePriceConflict({ currency: '', cartData: cart() }, { currency: 'IDR', cartData: cart() }, 'IDR'),
+    ).toBeNull();
+    expect(
+      mergePriceConflict({ currency: 'USD', cartData: cart() }, { currency: '  ', cartData: cart() }, 'USD'),
+    ).toBeNull();
+    expect(
+      mergePriceConflict({ currency: '', cartData: cart() }, { currency: 'USD', cartData: cart() }, 'IDR'),
+    ).toBe('currency');
+    // Case/whitespace spellings of the same code are the same currency.
+    expect(
+      mergePriceConflict({ currency: ' idr ', cartData: cart() }, { currency: 'IDR', cartData: cart() }, 'IDR'),
+    ).toBeNull();
+  });
+
   it('treats an unparsable record as carrying no charges', () => {
     // `cart_data` is written by more than one screen across releases. A record the
     // resume path cannot read must not throw inside a merge — and two such records

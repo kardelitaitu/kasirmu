@@ -86,8 +86,19 @@ export function readHeldCartPriceSettings(cartData: string): HeldCartPriceSettin
 export function mergePriceConflict(
   dest: HeldCartPriceInput,
   src: HeldCartPriceInput,
+  storeCurrency = '',
 ): MergePriceConflict | null {
-  if (dest.currency !== src.currency) return 'currency';
+  // A blank tab currency is not a currency of its own: every other reader
+  // in TableManagementScreen (bill print, move, seat, the combined record
+  // below the merge) reads it as the store currency
+  // (`full.currency || storeCurrency`), so a legacy/other-writer tab with
+  // no code prices in the store code. Comparing the raw strings refused
+  // blank-vs-store merges that change no bill, and reported the same
+  // refusal for blank-vs-foreign without knowing which side was foreign.
+  // Case/whitespace spellings of one code are likewise one currency.
+  const effective = (code: string): string =>
+    code.trim().toUpperCase() || storeCurrency.trim().toUpperCase();
+  if (effective(dest.currency) !== effective(src.currency)) return 'currency';
   const d = readHeldCartPriceSettings(dest.cartData);
   const s = readHeldCartPriceSettings(src.cartData);
   // Compare the rate actually CHARGED, not the stored value. Resuming a tab
