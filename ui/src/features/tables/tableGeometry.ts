@@ -7,6 +7,10 @@ export function tableSizeFromRecord(record: { width?: number | null; height?: nu
   return { width: record.width ?? 8, height: record.height ?? 8 };
 }
 
+export function tablePositionFromRecord(record: { pos_x?: number | null; pos_y?: number | null }): { x: number; y: number } {
+  return { x: record.pos_x ?? 0, y: record.pos_y ?? 0 };
+}
+
 export function pointerDeltaPercent(
   start: { x: number; y: number },
   current: { x: number; y: number },

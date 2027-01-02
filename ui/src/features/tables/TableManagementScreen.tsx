@@ -38,6 +38,7 @@ import {
   hasPositiveBounds,
   pointerDeltaPercent,
   resizeTableFromPointer,
+  tablePositionFromRecord,
   tableSizeForShape,
   tableSizeFromRecord,
 } from './tableGeometry';
@@ -1005,12 +1006,13 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     }
     setArrangeSelectedTableId(t.id);
     setDraggingTableId(t.id);
-    dragOriginPos.current = { pos_x: t.pos_x ?? 0, pos_y: t.pos_y ?? 0 };
+    const { x: tableX, y: tableY } = tablePositionFromRecord(t);
+    dragOriginPos.current = { pos_x: tableX, pos_y: tableY };
     dragStartPos.current = {
       pointerX: e.clientX,
       pointerY: e.clientY,
-      tableX: t.pos_x ?? 0,
-      tableY: t.pos_y ?? 0,
+      tableX,
+      tableY,
     };
   }, [arrangeMode]);
 
