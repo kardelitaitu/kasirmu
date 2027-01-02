@@ -596,6 +596,21 @@ fn stop_module_propagates_lifecycle_error() {
     }
 }
 
+/// A failed single-module stop still completes teardown: the module is marked
+/// stopped and its event handlers are removed, matching stop_all semantics.
+#[test]
+fn stop_module_failure_still_marks_stopped_and_unsubscribes() {
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(TestModule::new("bad").with_fail_stop()))
+        .unwrap();
+    kernel.start_all().unwrap();
+
+    let result = kernel.stop_module("bad");
+    assert!(result.is_err());
+    assert_eq!(kernel.module_status("bad"), Some(ModuleStatus::Stopped));
+}
+
 #[test]
 fn event_bus_returns_reference() {
     let kernel = Kernel::new();

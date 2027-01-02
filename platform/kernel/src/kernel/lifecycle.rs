@@ -892,17 +892,18 @@ impl Kernel {
         }
 
         debug!(module = id, "stopping single module");
-        module.on_stop().map_err(|e| KernelError::LifecycleError {
+        let stop_result = module.on_stop().map_err(|e| KernelError::LifecycleError {
             module: id,
             operation: "stop",
             source: e,
-        })?;
-        // Remove this module's event-bus handlers so a stopped module
-        // doesn't keep receiving events after shutdown.
+        });
+        // Complete teardown even when on_stop fails, matching stop_all:
+        // handlers must be removed and the status must leave Started so a
+        // failed cleanup cannot leave a module receiving events forever.
         self.event_bus.unsubscribe_module(id);
         self.statuses.insert(id, ModuleStatus::Stopped);
         info!(module = id, "single module stopped");
-        Ok(())
+        stop_result
     }
 
     // ── Event Bus ────────────────────────────────────────────────
