@@ -350,24 +350,78 @@ fn load_replay_is_idempotent_and_never_demotes_started() {
     );
 }
 
-/// Replay: starting an already-started kernel is refused, and the
-/// refusal leaves the module Started (not half-stopped), so a later
-/// clean stop still works.
-#[test]
-fn start_replay_is_refused_and_leaves_module_started() {
-    use platform_kernel::ModuleStatus;
+/// Dependency stand-in that counts its `on_start` calls, so a replay
+/// test can observe whether the kernel re-ran a started module's hook.
+#[derive(Debug)]
+struct CountingDependency {
+    starts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
 
-    let mut kernel = kernel_with_purchasing();
+impl Module for CountingDependency {
+    fn id(&self) -> ModuleId {
+        "inventory"
+    }
+
+    fn on_start(&mut self) -> ModuleResult {
+        self.starts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// Replay: starting an already-started kernel is idempotent. The
+/// kernel start-retry contract (a retry after a partial start must
+/// preserve the modules that already started) means a full replay
+/// skips every Started module instead of re-running its `on_start` --
+/// the safety property this pin exists for, since a promoted
+/// purchasing `on_start` that re-registered receipt handlers could
+/// receive a purchase order twice. The replay must succeed without
+/// re-running hooks, leave the module Started, and a later clean
+/// stop must still work.
+#[test]
+fn start_replay_is_idempotent_and_never_reruns_hooks() {
+    use platform_kernel::ModuleStatus;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let starts = Arc::new(AtomicUsize::new(0));
+    let mut kernel = Kernel::new();
+    // Register purchasing FIRST: hook order must come from the declared
+    // dependency edge, not registration order.
+    kernel
+        .register(Box::new(PurchasingModule::new()))
+        .expect("register purchasing");
+    kernel
+        .register(Box::new(CountingDependency {
+            starts: Arc::clone(&starts),
+        }))
+        .expect("register inventory stand-in");
+
     kernel.start_all().expect("first start_all");
-    assert!(
-        kernel.start_all().is_err(),
-        "a second start_all must be refused, not silently re-run on_start"
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+
+    kernel
+        .start_all()
+        .expect("replayed start_all is idempotent");
+    kernel
+        .start_all()
+        .expect("second replayed start_all is idempotent");
+    assert_eq!(
+        starts.load(Ordering::SeqCst),
+        1,
+        "a start replay must not re-run a started module hook"
     );
+    assert!(kernel.is_started());
     assert_eq!(
         kernel.module_status("purchasing"),
         Some(ModuleStatus::Started)
     );
-    kernel.stop_all().expect("stop after refused start replay");
+    assert_eq!(
+        kernel.module_status("inventory"),
+        Some(ModuleStatus::Started)
+    );
+
+    kernel.stop_all().expect("stop after start replays");
     assert_eq!(
         kernel.module_status("purchasing"),
         Some(ModuleStatus::Stopped)
