@@ -176,7 +176,7 @@ Promoting a stub, in order:
 | `loyalty` | Active | `crm` |
 | `purchasing` | Stub | `inventory` |
 | `promotions` | Stub | `sales` |
-| `giftcards` | Stub | `sales` |
+| `giftcards` | Lifecycle stub (domain models/rules; SQL in core/loyalty) | `sales` |
 | `kitchen` | Active (KDS service layer; hooks log-only) | `sales`, `terminal` |
 | `topology` | Active | `settings` |
 

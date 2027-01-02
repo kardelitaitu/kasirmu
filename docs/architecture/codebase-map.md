@@ -64,7 +64,7 @@ the shape of the workspace rather than its third-party surface.
 |---|---|---|---|---|
 | `modules/crm` | `modules-crm` | kasir.mu CRM Module: customer management, loyalty tracking, purchase history. | `foundation`, `kasirmu-core` | yes |
 | `modules/currency` | `modules-currency` | kasir.mu Currency/Exchange Module: ISO-4217 currencies, exchange rates, multi-currency support. | `foundation`, `platform-core` | yes |
-| `modules/giftcards` | `modules-giftcards` | kasir.mu Gift Cards Module (stub): issuance, balance tracking, redemption, and transaction history. | `foundation` | yes |
+| `modules/giftcards` | `modules-giftcards` | kasir.mu Gift Cards Module (lifecycle stub with domain surface): issuance, balance tracking, redemption, and transaction history. | `foundation` | yes |
 | `modules/inventory` | `modules-inventory` | kasir.mu Inventory Module: product catalog, stock management, variants, categories. | `foundation`, `kasirmu-core` | yes |
 | `modules/kitchen` | `modules-kitchen` | kasir.mu Kitchen Module: KDS runtime-plan routing, chit printing, order/device/routing service layer. | `foundation`, `kasirmu-core`, `kasirmu-hal` | yes |
 | `modules/loyalty` | `modules-loyalty` | kasir.mu Loyalty Module: customer loyalty program, tier-based earning multipliers, point redemption. | `foundation`, `kasirmu-core` | yes |

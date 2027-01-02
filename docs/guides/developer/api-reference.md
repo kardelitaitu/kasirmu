@@ -621,7 +621,7 @@ Regional slice 6 — the payment rails a location accepts, as one read and one w
 ### `commands::loyalty` (8)
 
 - **`earn_loyalty_points_scoped`** [D+T] — Awards loyalty points in the store resolved by the active session.
-- **`get_loyalty_account_scoped`** [D+T] — Retrieves a loyalty account from the store resolved by the active session. Spendable points beside an erased holder refuse `Validation` on `customer_id`, and spendable points with no holder row refuse `NotFound`; a zero balance still projects.
+- **`get_loyalty_account_scoped`** [D+T] — Retrieves a loyalty account from the store resolved by the active session. The module repository door additionally refuses spendable points beside an erased holder, with no holder row, or above lifetime earned; the live core read does not yet carry those refusals.
 - **`get_or_create_loyalty_account_scoped`** [D+T] — Retrieves or creates a loyalty account in the active store. A blank or missing customer answers `NotFound`; an erased customer is refused `Validation` on `customer_id` whether or not an account already exists (see the identity paragraph above).
 - **`get_points_value_scoped`** [D+T] — Converts loyalty points into minor currency units in the active store.
 - **`list_loyalty_accounts_scoped`** [D+T] — Lists loyalty accounts from the store resolved by the active session.
