@@ -66,6 +66,8 @@ Known hazard, pinned not fixed: top-up amounts are capped per amount at the mone
 
 Known hazard, pinned not fixed: the sale-scope door checks the store stamp only for agreement with the resolved store, so a blank (or padded) store stamp agreeing with an equally blank (or padded) resolved store admits settlement onto a sale whose store origin is unknown — agreement is not validity, the store twin of the agreed-garbage denomination the money doors now refuse. The durable fix refuses a blank store stamp or blank resolved store in the sale door. Pinned by `sale_store_scope_admits_agreement_on_blank_store_identity`.
 
+Known hazard, pinned not fixed: the issue door judges the card number by `trim().is_empty()` alone, so an invisible-only (e.g. U+200B) or control-only (ESC) number mints stored value behind an effectively blank bearer credential, a visible number carrying an invisible or control character mints a second visually identical card beside the plain spelling (core stores the trimmed spelling verbatim and the UNIQUE constraint is exact), an interior newline/tab makes the number practically untypeable at the exact, untrimmed lookup, and an ESC-bearing number carries terminal/printer escape material into surfaces that echo it. The barcode twin refuses control characters outright; the durable fix runs the trimmed card number through foundation's identity classifiers (`classify_identity_allowing_whitespace`, `is_blank_identity`) in `validate_issue_input`, refusing `Validation` on `card_number`. Pinned by `issue_door_admits_control_and_invisible_bearing_card_numbers`.
+
 ## Promotion Checklist
 
 - [x] Domain surface in `models.rs` — the six `GiftCard*` types and the pure
