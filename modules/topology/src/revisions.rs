@@ -399,6 +399,27 @@ pub fn set_topology_revision_pinned(
     // it commit or roll back together, so a fault after the UPDATE
     // cannot report failure over a pin that silently took effect.
     let tx = conn.unchecked_transaction()?;
+    // Duplicate-identity refusal, the mutation twin of
+    // `load_topology_revision_row`: two rows for one
+    // (branch_id, revision) — possible only without the UNIQUE
+    // constraint — must refuse before any write, or the UPDATE
+    // below pins (or unpins) BOTH ambiguous rows and the
+    // `restorable` read-back reports whichever row it visits
+    // first, while the rows can disagree on the diagram.
+    {
+        let mut stmt = tx.prepare(
+            "SELECT 1 FROM topology_revisions
+             WHERE branch_id = ?1 COLLATE BINARY AND revision = ?2
+             LIMIT 2",
+        )?;
+        let mut rows = stmt.query_map(params![branch_id, revision], |r| r.get::<_, i64>(0))?;
+        let _first = rows.next().transpose()?;
+        if rows.next().transpose()?.is_some() {
+            return Err(TopologyError::Invalid(format!(
+                "topology revision {revision} for branch {branch_id} matches more than one row; identity is ambiguous"
+            )));
+        }
+    }
     let changed = tx.execute(
         "UPDATE topology_revisions SET pinned = ?1
          WHERE branch_id = ?2 COLLATE BINARY AND revision = ?3",
