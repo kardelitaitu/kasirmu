@@ -117,7 +117,13 @@ impl<'a> LoyaltyRepository<'a> {
     /// twin of the crm/terminal exact-id doors: a rebuilt/restored
     /// table declaring `COLLATE NOCASE`/`RTRIM` cannot loosen it into
     /// resolving a case-variant or unpadded spelling — points
-    /// included — that only the exact spelling may name.
+    /// included — that only the exact spelling may name. The
+    /// `typeof` guard closes the affinity twin of that loosening: a
+    /// rebuilt table declaring `customer_id` with NUMERIC affinity
+    /// stores '001234' as the integer 1234 and applies that affinity
+    /// to the presented text, so numeric-variant spellings compare
+    /// equal to the stored row; a non-TEXT stored identity simply
+    /// does not resolve, as with the BLOB-keyed rows.
     pub fn get_account_by_customer(
         &self,
         customer_id: &str,
@@ -129,7 +135,7 @@ impl<'a> LoyaltyRepository<'a> {
         }
         let rows = self.ns.own().query_try(
             "SELECT id, customer_id, points, lifetime_points, tier_id, updated_at, created_at
-             FROM loyalty_accounts WHERE customer_id = ?1 COLLATE BINARY LIMIT 2",
+             FROM loyalty_accounts WHERE typeof(customer_id) = 'text' AND customer_id = ?1 COLLATE BINARY LIMIT 2",
             rusqlite::params![customer_id],
             |row| -> Result<LoyaltyAccount, LoyaltyError> {
                 Ok(LoyaltyAccount {
@@ -164,7 +170,12 @@ impl<'a> LoyaltyRepository<'a> {
     /// `COLLATE BINARY` like the account door: under a rebuilt table
     /// declaring `COLLATE NOCASE`/`RTRIM`, a case-variant or unpadded
     /// spelling must never resolve a spendable balance for a
-    /// credential variant the issuer never issued.
+    /// credential variant the issuer never issued. The `typeof`
+    /// guard closes the affinity twin: under a rebuilt NUMERIC
+    /// `card_number` column, '001234' is stored as the integer 1234
+    /// and numeric-variant spellings ('1234', '+1234', '1234.0')
+    /// compare equal to it, so a non-TEXT stored number never
+    /// resolves, as with the BLOB-keyed rows.
     pub fn get_gift_card_by_number(
         &self,
         card_number: &str,
@@ -177,7 +188,7 @@ impl<'a> LoyaltyRepository<'a> {
         // namespace: cross-vertical read gift_cards granted (loyalty redeems gift cards but giftcards owns the table; Phase 4 replaces this with a store read API)
         let rows = self.ns.read(GIFTCARDS)?.query_try(
             "SELECT id, card_number, initial_balance_minor, current_balance_minor, currency, status, issued_to, issue_date, expiry_date, created_by, updated_at
-             FROM gift_cards WHERE card_number = ?1 COLLATE BINARY LIMIT 2",
+             FROM gift_cards WHERE typeof(card_number) = 'text' AND card_number = ?1 COLLATE BINARY LIMIT 2",
             rusqlite::params![card_number],
             |row| -> Result<GiftCard, LoyaltyError> {
                 Ok(GiftCard {

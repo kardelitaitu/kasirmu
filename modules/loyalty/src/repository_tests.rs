@@ -2158,3 +2158,99 @@ fn exact_match_ignores_column_collation_at_both_balance_doors() {
         }
     }
 }
+
+// ── Bug: identity match inherited the column affinity ──────────────────
+//
+// The collation pin above closed one rebuilt-schema loosening vector;
+// column affinity is the next. A rebuilt/restored table declaring
+// `customer_id`/`card_number` with NUMERIC (or INTEGER) affinity stores
+// a numeric-looking identity as an integer — '001234' becomes 1234 —
+// and SQLite then applies that affinity to the presented text operand,
+// so spellings the issuer never issued ('1234', '+1234', '1234.0',
+// '1.234e3', even padded ' 1234 ') all compare equal to the stored row
+// at both balance doors. For a gift card the number is the sole bearer
+// credential, so a variant spelling must never reach the stored row:
+// the BLOB-keyed pin already establishes that a non-TEXT stored
+// identity simply does not resolve (and does not poison the text
+// twin); an integer-stored identity must behave the same. Exact TEXT
+// identities on the same rebuilt schema still resolve, so the refusal
+// is the storage class, not the schema.
+#[test]
+fn numeric_affinity_identity_never_resolves_a_balance() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE loyalty_accounts;
+         CREATE TABLE loyalty_accounts (
+             id TEXT, customer_id NUMERIC,
+             points INTEGER NOT NULL DEFAULT 0,
+             lifetime_points INTEGER NOT NULL DEFAULT 0,
+             tier_id TEXT,
+             updated_at TEXT NOT NULL, created_at TEXT NOT NULL
+         );
+         INSERT INTO loyalty_accounts
+             (id, customer_id, points, lifetime_points, updated_at, created_at)
+         VALUES
+             ('acct-num', '001234', 500, 2000, '2025-01-01', '2025-01-01'),
+             ('acct-text', 'cust-text', 700, 2100, '2025-01-01', '2025-01-01');
+         DROP TABLE gift_cards;
+         CREATE TABLE gift_cards (
+             id TEXT, card_number NUMERIC,
+             initial_balance_minor INTEGER NOT NULL DEFAULT 0,
+             current_balance_minor INTEGER NOT NULL DEFAULT 0,
+             currency TEXT NOT NULL DEFAULT 'IDR',
+             status TEXT NOT NULL DEFAULT 'active',
+             issued_to TEXT NOT NULL DEFAULT '',
+             issue_date TEXT NOT NULL, expiry_date TEXT,
+             created_by TEXT, updated_at TEXT NOT NULL
+         );
+         INSERT INTO gift_cards
+             (id, card_number, initial_balance_minor, current_balance_minor,
+              currency, status, issued_to, issue_date, updated_at)
+         VALUES
+             ('gc-num', '001234', 5000, 5000, 'IDR', 'active', '', '2025-01-01', '2025-01-01'),
+             ('gc-text', 'GC-TEXT', 7000, 7000, 'IDR', 'active', '', '2025-01-01', '2025-01-01');",
+    )
+    .unwrap();
+    // The numeric seeds really are stored as integers, or this test
+    // proves nothing.
+    for (table, column, id) in [
+        ("loyalty_accounts", "customer_id", "acct-num"),
+        ("gift_cards", "card_number", "gc-num"),
+    ] {
+        let stored_type: String = conn
+            .query_row(
+                &format!("SELECT typeof({column}) FROM {table} WHERE id = ?1"),
+                rusqlite::params![id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            stored_type, "integer",
+            "{table}.{column} seed must store INTEGER under NUMERIC affinity"
+        );
+    }
+
+    let repo = LoyaltyRepository::new(&conn);
+    // Neither the issued spelling nor any numeric variant of it may
+    // reach the integer-stored row's balance.
+    for probe in ["001234", "1234", "+1234", "1234.0", "1.234e3", " 1234 "] {
+        assert!(
+            repo.get_account_by_customer(probe).unwrap().is_none(),
+            "numeric-variant customer id {probe:?} must resolve no account"
+        );
+        assert!(
+            repo.get_gift_card_by_number(probe).unwrap().is_none(),
+            "numeric-variant card number {probe:?} must resolve no gift card"
+        );
+    }
+
+    // Exact TEXT identities on the same rebuilt schema still resolve
+    // their own balances.
+    let acct = repo.get_account_by_customer("cust-text").unwrap().unwrap();
+    assert_eq!(acct.points, 700);
+    assert_eq!(acct.lifetime_points, 2100);
+    let card = repo.get_gift_card_by_number("GC-TEXT").unwrap().unwrap();
+    assert_eq!(card.current_balance_minor, 7_000);
+    assert_eq!(card.initial_balance_minor, 7_000);
+}
