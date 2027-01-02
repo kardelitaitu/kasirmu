@@ -291,6 +291,21 @@ fn a_malformed_server_addr_sits_the_pass_out() {
         "250.1.2.3:9180",
         "255.255.255.254:9180",
         "[::ffff:240.0.0.1]:9180",
+        // IPv6 link-local fe80::/10 names a peer only together with
+        // a zone/scope id naming the interface -- the same address
+        // can exist on every link. The stored host:port grammar has
+        // no scope slot and the dial path connects the string as-is
+        // (scope 0), so a bare link-local host can never route to
+        // the desktop, yet it counted as configured and was dialled
+        // forever. Unlike APIPA IPv4, which needs no scope and
+        // stays dialable below, there is no spelling of this peer
+        // the tablet could actually reach: zone-bearing forms are
+        // refused too, since nothing in discovery or pairing ever
+        // produces one and the dial path could not honour it.
+        "[fe80::1]:9180",
+        "[febf::1]:9180",
+        "[fe80::1%en0]:9180",
+        "[fe80::1%25en0]:9180",
     ] {
         let read: Result<Option<String>, String> = Ok(Some(malformed.to_string()));
         assert_eq!(
@@ -312,6 +327,9 @@ fn a_dialable_server_addr_is_kept_verbatim() {
         "desktop.local.:9180",
         "[::1]:9180",
         "[fd00::5]:9180",
+        // Global unicast needs no scope either: only link-local
+        // is refused above, not IPv6 as a family.
+        "[2606:4700:4700::1111]:9180",
         // Boundaries of the never-a-peer refusal stay dialable:
         // loopback (a same-device server), the unicast address
         // just below multicast, an IPv4-mapped unicast quad, and

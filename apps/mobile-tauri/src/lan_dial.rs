@@ -201,7 +201,13 @@ pub(crate) fn server_addr_from_read<E>(
 /// LAN), the limited broadcast, multicast, and the reserved
 /// `240.0.0.0/4` block -- IANA-reserved and never assigned to a
 /// host, so no desktop can ever hold one -- including the
-/// IPv4-mapped spellings of each. Loopback still dials (a
+/// IPv4-mapped spellings of each. IPv6 link-local `fe80::/10`
+/// is refused for a different reason: it names a peer only with
+/// a zone/scope id naming the interface, the stored grammar has
+/// no scope slot, and the dial path connects the string as-is,
+/// so no spelling of it can route to the desktop (zone-bearing
+/// forms fail the `Ipv6Addr` parse, and nothing in discovery or
+/// pairing produces one). Loopback still dials (a
 /// same-device server is a real peer), a `.255` host still
 /// dials (directed broadcast cannot be told from a host without
 /// the subnet), and so do link-local `169.254.0.0/16` (a desktop
@@ -232,6 +238,7 @@ fn dialable_server_addr(addr: &str) -> bool {
                 host.parse::<std::net::Ipv6Addr>().is_ok_and(|ip| {
                     !ip.is_unspecified()
                         && !ip.is_multicast()
+                        && !ip.is_unicast_link_local()
                         && ip.to_ipv4_mapped().is_none_or(|v4| !never_a_peer_v4(v4))
                 }) && suffix.strip_prefix(':').is_some_and(dialable_port)
             }
