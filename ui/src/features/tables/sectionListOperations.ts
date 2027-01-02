@@ -2,6 +2,18 @@ export function renameSectionInList(sections: string[], oldName: string, newName
   return sections.map((section) => (section === oldName ? newName : section));
 }
 
+export function parseCustomSections(value: string | null): string[] {
+  if (!value) return [];
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === 'string').map((item) => item.trim()).filter(Boolean)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 export function removeSectionFromList(sections: string[], sectionName: string): string[] {
   return sections.filter((section) => section !== sectionName);
 }

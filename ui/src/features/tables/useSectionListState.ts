@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { getSettingScoped, setSettingScoped } from '@/api/settings';
 import { listSectionsScoped } from '@/api/tables';
 import { asArray } from '@/utils/ipc-payload';
+import { parseCustomSections } from './sectionListOperations';
 
 /** Owns section loading, the live list, and serialized persistence writes. */
 export function useSectionListState(sessionToken: string) {
@@ -19,20 +20,7 @@ export function useSectionListState(sessionToken: string) {
         getSettingScoped(sessionToken, 'restaurant.table_sections').catch(() => null),
       ]);
       const dbSections = asArray<string>(data);
-      let customSections: string[] = [];
-      if (customRaw) {
-        try {
-          const parsed: unknown = JSON.parse(customRaw);
-          if (Array.isArray(parsed)) {
-            customSections = parsed
-              .filter((item): item is string => typeof item === 'string')
-              .map((item) => item.trim())
-              .filter((item) => item.length > 0);
-          }
-        } catch {
-          // Ignore malformed optional custom section settings.
-        }
-      }
+      const customSections = parseCustomSections(customRaw);
       if (seq !== sectionsSeqRef.current) return;
       setSections(Array.from(new Set(['Main', ...customSections, ...dbSections])));
     } catch {
