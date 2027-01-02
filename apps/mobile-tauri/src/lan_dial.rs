@@ -207,7 +207,15 @@ pub(crate) fn server_addr_from_read<E>(
 /// no scope slot, and the dial path connects the string as-is,
 /// so no spelling of it can route to the desktop (zone-bearing
 /// forms fail the `Ipv6Addr` parse, and nothing in discovery or
-/// pairing produces one). Loopback still dials (a
+/// pairing produces one). The special IPv6 ranges are refused
+/// with the non-hosts above: documentation `2001:db8::/32`
+/// (RFC 3849, never assigned or routed), discard-only
+/// `100::/64` (RFC 6666, traffic dropped by design), and
+/// deprecated site-local `fec0::/10` (RFC 3879, withdrawn from
+/// assignment) -- no desktop can hold one, so a stored host
+/// there is a pairing that can never answer. Unique-local
+/// `fc00::/7` and global IPv6 still dial: they are where a real
+/// LAN peer legitimately lives. Loopback still dials (a
 /// same-device server is a real peer), a `.255` host still
 /// dials (directed broadcast cannot be told from a host without
 /// the subnet), and so do link-local `169.254.0.0/16` (a desktop
@@ -224,6 +232,19 @@ fn dialable_server_addr(addr: &str) -> bool {
     fn never_a_peer_v4(ip: std::net::Ipv4Addr) -> bool {
         ip.octets()[0] == 0 || ip.is_broadcast() || ip.is_multicast() || ip.octets()[0] >= 240
     }
+    // The IPv6 spellings of the same rule, plus the special
+    // ranges refused above: documentation 2001:db8::/32,
+    // discard-only 100::/64, deprecated site-local fec0::/10.
+    fn never_a_peer_v6(ip: std::net::Ipv6Addr) -> bool {
+        let segments = ip.segments();
+        ip.is_unspecified()
+            || ip.is_multicast()
+            || ip.is_unicast_link_local()
+            || (segments[0] == 0x2001 && segments[1] == 0x0db8)
+            || segments[..4] == [0x0100, 0, 0, 0]
+            || segments[0] & 0xffc0 == 0xfec0
+            || ip.to_ipv4_mapped().is_some_and(never_a_peer_v4)
+    }
     fn dialable_port(port: &str) -> bool {
         !port.is_empty()
             && port.bytes().all(|b| b.is_ascii_digit())
@@ -235,12 +256,9 @@ fn dialable_server_addr(addr: &str) -> bool {
     if let Some(rest) = addr.strip_prefix('[') {
         return match rest.split_once(']') {
             Some((host, suffix)) => {
-                host.parse::<std::net::Ipv6Addr>().is_ok_and(|ip| {
-                    !ip.is_unspecified()
-                        && !ip.is_multicast()
-                        && !ip.is_unicast_link_local()
-                        && ip.to_ipv4_mapped().is_none_or(|v4| !never_a_peer_v4(v4))
-                }) && suffix.strip_prefix(':').is_some_and(dialable_port)
+                host.parse::<std::net::Ipv6Addr>()
+                    .is_ok_and(|ip| !never_a_peer_v6(ip))
+                    && suffix.strip_prefix(':').is_some_and(dialable_port)
             }
             None => false,
         };

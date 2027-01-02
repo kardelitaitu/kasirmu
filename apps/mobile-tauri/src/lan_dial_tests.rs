@@ -306,6 +306,19 @@ fn a_malformed_server_addr_sits_the_pass_out() {
         "[febf::1]:9180",
         "[fe80::1%en0]:9180",
         "[fe80::1%25en0]:9180",
+        // Special IPv6 ranges that can never name the desktop:
+        // 2001:db8::/32 is reserved for documentation (RFC 3849) and
+        // is never assigned to a host or routed; 100::/64 is the
+        // discard-only prefix (RFC 6666), where traffic is silently
+        // dropped by design; fec0::/10 is deprecated site-local
+        // (RFC 3879), withdrawn from assignment. A stored host in
+        // any of them counted as configured and was dialled forever.
+        "[2001:db8::1]:9180",
+        "[2001:db8:ffff::1]:9180",
+        "[100::1]:9180",
+        "[100::dead:beef]:9180",
+        "[fec0::1]:9180",
+        "[feff::1]:9180",
     ] {
         let read: Result<Option<String>, String> = Ok(Some(malformed.to_string()));
         assert_eq!(
@@ -327,6 +340,15 @@ fn a_dialable_server_addr_is_kept_verbatim() {
         "desktop.local.:9180",
         "[::1]:9180",
         "[fd00::5]:9180",
+        // The rest of ULA fc00::/7 stays dialable too -- it is the
+        // private-LAN range a desktop may legitimately hold -- as
+        // do the global addresses just outside the documentation
+        // and discard-only prefixes refused above: the refusal is
+        // exactly those prefixes, not their neighbourhoods.
+        "[fc00::5]:9180",
+        "[fdff::5]:9180",
+        "[2001:db9::1]:9180",
+        "[100:0:0:1::1]:9180",
         // Global unicast needs no scope either: only link-local
         // is refused above, not IPv6 as a family.
         "[2606:4700:4700::1111]:9180",
