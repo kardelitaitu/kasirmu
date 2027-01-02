@@ -131,7 +131,10 @@ fn carried_optional_identity(value: &Option<String>) -> Option<Option<String>> {
 /// itself still reaches peers, who apply it by ticket identity.
 /// A believable stamp publishes in the canonical spelling peers
 /// store and compare as text, not an offset spelling that sorts
-/// on the wrong side.
+/// on the wrong side. `bumped_by` is judged here too, like the
+/// line-bump builder: padding publishes trimmed and a blank or
+/// garbled claim absent, rather than verbatim into a frame the
+/// identity-binding gate refuses whole.
 fn kds_status_event(
     order: &KdsOrder,
     stations: Option<Vec<String>>,
@@ -152,7 +155,7 @@ fn kds_status_event(
                 .as_deref()
                 .filter(|stamp| !stamp.trim().is_empty())
                 .and_then(|stamp| foundation::timestamp::bounded_stamp(stamp).ok()),
-            bumped_by,
+            bumped_by: trimmed_identity_strict_control(bumped_by),
             occurred_at,
         }),
         "preparing" | "pending" => KdsSyncEvent::Recalled(KdsOrderRecalled {
