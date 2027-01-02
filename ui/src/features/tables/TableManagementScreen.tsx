@@ -54,6 +54,7 @@ import { useTableFeatureSettings } from './useTableFeatureSettings';
 import { useTableBillLookup } from './useTableBillLookup';
 import { useTableStatusLabel } from './useTableStatusLabel';
 import { useTableSectionCounts } from './useTableSectionCounts';
+import { useTableRefresh } from './useTableRefresh';
 import { createReservationModalState, normalizeReservationModalState, type TableModalState, type TableReservationModalState } from './tableModalState';
 import { useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -201,7 +202,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const printingBillRef = useRef(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [refreshKey, setRefreshKey] = useState(0);
+  const { refreshKey, retry } = useTableRefresh();
   // TBL-03: the table currently persisting a mutation; guards duplicate clicks.
   const [pendingId, setPendingId] = useState<string | null>(null);
   // Ref mirror of pendingId so the guard is immune to stale closures: two
@@ -257,8 +258,6 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
   // Re-subscribing keeps tabs:changed bound to the current store and section.
   useTableRealtimeSync(loadTables, setTables, setTablePool, setSelected);
-
-  const retry = useCallback(() => setRefreshKey((k) => k + 1), []);
 
   // TBL-06: opening the dialog remembers the trigger so focus can be restored
   // on close. The shared useFocusTrap provides initial focus, Tab trapping,
