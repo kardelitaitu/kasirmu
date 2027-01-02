@@ -2692,3 +2692,72 @@ fn start_all_retry_skips_services_started_before_a_later_failure() {
         "failed service should be retried"
     );
 }
+
+#[test]
+fn start_all_refuses_when_shutdown_left_a_service_started() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    #[derive(Debug)]
+    struct RetryStopService {
+        fail_stop: Arc<AtomicBool>,
+        starts: Arc<AtomicUsize>,
+        stops: Arc<AtomicUsize>,
+    }
+    impl Service for RetryStopService {
+        fn id(&self) -> &'static str {
+            "retry-stop-service"
+        }
+        fn start(&mut self) -> ModuleResult {
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn stop(&mut self) -> ModuleResult {
+            self.stops.fetch_add(1, Ordering::SeqCst);
+            if self.fail_stop.load(Ordering::SeqCst) {
+                Err(anyhow::anyhow!("transient service stop failure"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+    let fail_stop = Arc::new(AtomicBool::new(true));
+    let starts = Arc::new(AtomicUsize::new(0));
+    let stops = Arc::new(AtomicUsize::new(0));
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(TestModule::new("service-restart-module")))
+        .unwrap();
+    kernel.register_service(Box::new(RetryStopService {
+        fail_stop: Arc::clone(&fail_stop),
+        starts: Arc::clone(&starts),
+        stops: Arc::clone(&stops),
+    }));
+    kernel.start_all().expect("initial start succeeds");
+    assert!(
+        kernel.stop_all().is_err(),
+        "failed service stop must surface"
+    );
+    assert!(!kernel.is_loaded());
+    assert!(!kernel.is_started());
+    assert!(
+        kernel.start_all().is_err(),
+        "restart must refuse while an earlier service is still started"
+    );
+    assert_eq!(
+        starts.load(Ordering::SeqCst),
+        1,
+        "service must not start twice"
+    );
+    assert_eq!(
+        stops.load(Ordering::SeqCst),
+        1,
+        "refused restart must not run cleanup"
+    );
+    fail_stop.store(false, Ordering::SeqCst);
+    kernel.stop_all().expect("cleanup retry succeeds");
+    kernel.start_all().expect("restart succeeds after cleanup");
+    assert_eq!(starts.load(Ordering::SeqCst), 2);
+}

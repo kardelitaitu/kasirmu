@@ -416,6 +416,12 @@ impl Kernel {
                         .to_string(),
                 ));
             }
+            if !self.started_service_indices.is_empty() {
+                return Err(KernelError::Internal(
+                    "cannot restart while a service remains started after incomplete shutdown"
+                        .to_string(),
+                ));
+            }
             self.load_all()?;
         }
 
