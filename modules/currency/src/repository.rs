@@ -299,7 +299,7 @@ impl<'a> CurrencyRepository<'a> {
             "SELECT id, from_currency, to_currency, rate_millionths, source, effective_date, created_at
              FROM exchange_rates
              WHERE {usable}
-             ORDER BY from_currency, to_currency, effective_date DESC, created_at DESC
+             ORDER BY from_currency, to_currency, effective_date DESC, created_at DESC, rowid DESC
              LIMIT ?1",
             usable = usable_stored_rate("")
         ))?;
@@ -385,7 +385,7 @@ impl<'a> CurrencyRepository<'a> {
             "SELECT id, from_currency, to_currency, rate_millionths, source, effective_date, created_at
              FROM exchange_rates
              WHERE from_currency = ?1 AND to_currency = ?2 AND {usable}
-             ORDER BY effective_date DESC, created_at DESC",
+             ORDER BY effective_date DESC, created_at DESC, rowid DESC",
             usable = usable_stored_rate("")
         ))?;
         let rows = stmt.query_map(rusqlite::params![from_currency, to_currency], |row| {
@@ -412,7 +412,11 @@ impl<'a> CurrencyRepository<'a> {
     /// the earliest rate *after* the date as a forward-looking fallback
     /// (a rate with a future effective date is still better than none when
     /// the store just added it). Returns `None` when the pair has no rate
-    /// at all.
+    /// at all. Ties on `(effective_date, created_at)` -- possible
+    /// only in a table rebuilt without the uniqueness rule -- break
+    /// by `rowid DESC` (last writer wins) on every read door, so
+    /// this, the pair/bounded lists, and
+    /// `list_latest_exchange_rates` always name the same winner.
     pub fn get_latest_exchange_rate(
         &self,
         from_currency: &str,
@@ -429,7 +433,7 @@ impl<'a> CurrencyRepository<'a> {
                  FROM exchange_rates
                  WHERE from_currency = ?1 AND to_currency = ?2 AND effective_date <= ?3
                    AND {usable}
-                 ORDER BY effective_date DESC, created_at DESC
+                 ORDER BY effective_date DESC, created_at DESC, rowid DESC
                  LIMIT 1",
                 usable = usable_stored_rate("")
             ),
@@ -459,7 +463,7 @@ impl<'a> CurrencyRepository<'a> {
                  FROM exchange_rates
                  WHERE from_currency = ?1 AND to_currency = ?2 AND effective_date > ?3
                    AND {usable}
-                 ORDER BY effective_date ASC, created_at ASC
+                 ORDER BY effective_date ASC, created_at ASC, rowid DESC
                  LIMIT 1",
                 usable = usable_stored_rate("")
             ),

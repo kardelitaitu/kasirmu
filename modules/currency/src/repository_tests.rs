@@ -2783,3 +2783,67 @@ fn list_latest_exchange_rates_duplicate_id_twins_do_not_leak() {
     assert_eq!(rows[0].rate_millionths, 920_000);
     assert_eq!(rows[0].effective_date, "2026-02-01");
 }
+
+#[test]
+fn exchange_rate_doors_agree_on_tied_latest_row() {
+    // Twin of the duplicate-id fix in list_latest_exchange_rates:
+    // that door breaks an (effective_date, created_at) tie by
+    // rowid DESC (last writer wins, mirroring upsert-replace), but
+    // get_latest_exchange_rate, the pair list, and the bounded
+    // list ordered only by (effective_date, created_at). In a
+    // table rebuilt without UNIQUE(from, to, effective_date)
+    // (legacy/foreign writer) two usable rows can share that
+    // pair of keys with different rates; SQLite then returns
+    // them in scan (rowid) order, so a first-match checkout
+    // consumer converts at the earlier 0.90 while the dashboard
+    // latest list shows 0.92 -- same pair, same instant, two
+    // money answers. Every door must name the same winner.
+    let conn = fresh();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    conn.execute_batch(
+        "CREATE TABLE exchange_rates_rebuilt (
+             id TEXT, from_currency TEXT, to_currency TEXT,
+             source TEXT, effective_date TEXT, created_at TEXT,
+             rate_millionths INTEGER
+         );
+         INSERT INTO exchange_rates_rebuilt
+             (id, from_currency, to_currency, source, effective_date, created_at, rate_millionths)
+         VALUES
+             ('earlier', 'USD', 'EUR', 'manual', '2026-02-01', '2026-02-01T00:00:00Z', 900000),
+             ('later', 'USD', 'EUR', 'manual', '2026-02-01', '2026-02-01T00:00:00Z', 920000);
+         DROP TABLE exchange_rates;
+         ALTER TABLE exchange_rates_rebuilt RENAME TO exchange_rates;",
+    )
+    .unwrap();
+    let repo = CurrencyRepository::new(&conn);
+    let latest = repo.list_latest_exchange_rates().unwrap();
+    assert_eq!(latest.len(), 1);
+    assert_eq!(latest[0].id, "later");
+    let on_or_before = repo
+        .get_latest_exchange_rate("USD", "EUR", "2026-02-02")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        on_or_before.id, "later",
+        "get_latest must agree with list_latest"
+    );
+    assert_eq!(on_or_before.rate_millionths, 920_000);
+    // Forward-looking fallback: earliest effective date, but among
+    // rows tied on that date the last writer is still the winner.
+    let forward = repo
+        .get_latest_exchange_rate("USD", "EUR", "2026-01-01")
+        .unwrap()
+        .unwrap();
+    assert_eq!(forward.id, "later", "forward fallback must agree on ties");
+    let pair = repo.list_exchange_rates_for_pair("USD", "EUR").unwrap();
+    assert_eq!(
+        pair[0].id, "later",
+        "pair list first row must be the winner"
+    );
+    let bounded = repo.list_exchange_rates().unwrap();
+    assert_eq!(
+        bounded[0].id, "later",
+        "bounded list first row must be the winner"
+    );
+}
