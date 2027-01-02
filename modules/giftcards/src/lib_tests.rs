@@ -2813,3 +2813,91 @@ fn issue_door_admits_control_and_invisible_bearing_card_numbers() {
         "created_by is reported after the control-bearing number passes"
     );
 }
+
+#[test]
+fn unfreeze_reactivates_expired_card_the_top_up_door_refuses_to_reactivate() {
+    // Hazard pin, not a contract: a frozen card has two reactivation
+    // doors and they disagree on expiry. Top-up reactivates a frozen
+    // card only after the expiry door passes, so an expired frozen
+    // card refuses there; unfreeze judges the status string alone
+    // (its rule takes no expiry at all, and the core caller adds no
+    // expiry check), so the same card reactivates to `active` by
+    // unfreeze. The reactivated status is a lie the money doors then
+    // contradict: redemption and top-up both refuse the card on
+    // expiry, so the operator is told the card is re-enabled while
+    // its stored value can neither leave nor grow. An unparseable
+    // stored expiry, which every money door reads fail-safe as
+    // expired, reactivates the same way. No value moves -- this is
+    // a wrong-state hazard, not an over-honour -- but `active` is
+    // the status list and balance surfaces present as spendable.
+    // The durable fix gives the unfreeze rule the card (or its
+    // expiry) and refuses `expiry_date` exactly as the top-up door
+    // does; when it lands, the Ok assertions below flip deliberately.
+    for expiry in [Some("2020-01-01T00:00:00Z"), Some("not-a-date")] {
+        let frozen = gift_card(5_000, "frozen", expiry);
+        assert_eq!(
+            refusal_field(models::validate_card_for_top_up(&frozen, Some("IDR"))),
+            "expiry_date",
+            "top-up reactivation refuses expiry {expiry:?}"
+        );
+        assert!(
+            models::validate_unfreeze_status(&frozen.status).is_ok(),
+            "hazard: unfreeze reactivates expiry {expiry:?} on status alone"
+        );
+
+        // After the unfreeze flip to `active`, both money doors
+        // refuse the same card on expiry: the balance is trapped
+        // behind a spendable-looking status.
+        let mut reactivated = frozen.clone();
+        reactivated.status = "active".into();
+        assert_eq!(
+            refusal_field(models::validate_card_for_redemption(
+                &reactivated,
+                100,
+                Some("IDR")
+            )),
+            "expiry_date",
+            "reactivated card still cannot redeem, expiry {expiry:?}"
+        );
+        assert_eq!(
+            refusal_field(models::validate_card_for_top_up(&reactivated, Some("IDR"))),
+            "expiry_date",
+            "reactivated card still cannot take a top-up, expiry {expiry:?}"
+        );
+    }
+
+    // The freeze side of the cycle admits the same card: an expired
+    // active card freezes on status alone, so freeze -> unfreeze
+    // round-trips an expired card back to `active` without any door
+    // ever naming the expiry.
+    let expired_active = gift_card(5_000, "active", Some("2020-01-01T00:00:00Z"));
+    assert!(
+        models::validate_freeze_status(&expired_active.status).is_ok(),
+        "hazard: freeze admits an expired card on status alone"
+    );
+
+    // Controls: the disagreement is specifically expiry. A frozen
+    // card with no expiry, or a future one, reactivates by unfreeze
+    // and then passes both money doors, and a frozen card in a
+    // terminal status spelling still refuses unfreeze on status, so
+    // the unfreeze door is not blanket Ok.
+    for expiry in [None, Some("2999-01-01T00:00:00Z")] {
+        let frozen = gift_card(5_000, "frozen", expiry);
+        assert!(models::validate_unfreeze_status(&frozen.status).is_ok());
+        let mut reactivated = frozen.clone();
+        reactivated.status = "active".into();
+        assert!(
+            models::validate_card_for_redemption(&reactivated, 100, Some("IDR")).is_ok(),
+            "unexpired reactivated card redeems, expiry {expiry:?}"
+        );
+        assert!(
+            models::validate_card_for_top_up(&reactivated, Some("IDR")).is_ok(),
+            "unexpired reactivated card takes a top-up, expiry {expiry:?}"
+        );
+    }
+    assert_eq!(
+        refusal_field(models::validate_unfreeze_status("redeemed")),
+        "status",
+        "terminal status still refuses unfreeze"
+    );
+}
