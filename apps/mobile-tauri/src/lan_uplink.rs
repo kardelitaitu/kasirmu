@@ -153,10 +153,25 @@ pub(crate) fn kds_line_bumped_uplink(
 /// row carrying one -- a legacy or discovery-ingested row whose pair
 /// no door reconciled -- publishes nothing rather than wedging
 /// every peer; publishing it as available/absent would invent a
-/// transition that never committed.
+/// transition that never committed. The carried geometry is judged
+/// for finiteness only, the one whole-row field that can break the
+/// frame itself: JSON has no non-finite number, so `serde_json`
+/// spells a NaN or infinite position/size as `null` and every
+/// peer's `Table` deserialisation refuses the frame whole, while
+/// the local door answered Ok. Core's create/update/discovery
+/// doors refuse non-finite geometry (TBL-08), but the
+/// status/assign/release doors carry a legacy row's geometry
+/// through unjudged. Finite geometry outside the discovery
+/// bounds, a blank name, and a negative capacity still publish
+/// verbatim: the status receivers judge only the stamp and the
+/// pair above and core writes only those fields, so withholding
+/// them would lose a transition every peer would have applied.
 pub(crate) fn table_status_uplink(table: &Table, occurred_at: String) -> Option<String> {
     if kasirmu_core::TableStatus::from_str(&table.status).is_none()
         || (table.status == "occupied") != table.active_sale_id.is_some()
+        || ![table.pos_x, table.pos_y, table.width, table.height]
+            .iter()
+            .all(|value| value.is_finite())
     {
         return None;
     }

@@ -45,7 +45,9 @@ use crate::error::KitchenError;
 /// of this order, when a line's stored product `category_id` is
 /// padded/control-bearing and an active category rule naming its
 /// bearing core would win or tie-break the line if it were
-/// exact, when the product `kitchen_zone` a line falls
+/// exact, when a line's stored SKU is padded/control-bearing
+/// and an active SKU rule names its bearing core, when the
+/// product `kitchen_zone` a line falls
 /// back to is blank-but-present or padded/control-bearing, or when
 /// an active device's stored `station_ids`
 /// carry a padded/control spelling of a station a line resolves
@@ -174,7 +176,17 @@ fn build_sku_to_category(
 ///    to every display instead of the named station. A
 ///    lower-ranked disagreement or inexact station stays
 ///    legitimate because it cannot win the line.
-/// 3. The fact-side twin of (1) for categories: a stored inexact
+/// 3. The fact-side twin of (1) for SKUs: a stored inexact
+///    line SKU whose bearing core an active SKU rule names.
+///    It never matches that rule verbatim (and the catalog
+///    lookups keyed by the inexact spelling miss too), so the
+///    line silently falls back to the zone or to nobody and
+///    the named station never sees the ticket. An inactive,
+///    unrelated or Tag rule does not bear. Unlike the category
+///    gate below there is no rank exemption: a current winner
+///    matched or looked up through the inexact spelling, so
+///    its win cannot be trusted to survive correcting it.
+/// 4. The fact-side twin of (1) for categories: a stored inexact
 ///    product `category_id` whose bearing core an active
 ///    category rule names. It never matches that rule verbatim,
 ///    so the line silently falls back to the zone (or a
@@ -215,6 +227,25 @@ fn validate_line_routing(
     sku_to_category: &SkuFactMap,
 ) -> Result<Option<String>, KitchenError> {
     validate_matcher_spellings(item, rules, sku_to_category)?;
+    // Gate (3): a stored inexact line SKU whose bearing core an
+    // active SKU rule names (see [`collect_needed_stations`]).
+    let sku_core = foundation::identity::identity_bearing_core(&item.sku);
+    if !sku_core.is_empty()
+        && foundation::identity::validate_identity_exact("sku", &item.sku).is_err()
+        && rules.iter().any(|rule| {
+            rule.is_active
+                && matches!(rule.matcher, KdsRuleMatcher::Sku)
+                && rule.matcher_value == sku_core
+        })
+    {
+        return Err(KitchenError::Validation {
+            field: "sku",
+            message: format!(
+                "stored KDS line sku {:?} is padded or control-bearing and matches no SKU rule; correct the line sku to the exact spelling",
+                item.sku
+            ),
+        });
+    }
     let matching = matching_rules(item, rules, sku_to_category);
     validate_padded_category(item, rules, &matching, sku_to_category)?;
     let Some(top) = matching.iter().map(|rule| rule_rank(rule)).min() else {
@@ -302,7 +333,7 @@ fn rule_rank(rule: &KdsRoutingRule) -> (i64, u8) {
     )
 }
 
-/// Gate (3) of [`collect_needed_stations`]: a stored inexact
+/// Gate (4) of [`collect_needed_stations`]: a stored inexact
 /// product `category_id` that an active category rule would win
 /// or tie-break the line with if the category were exact.
 fn validate_padded_category(

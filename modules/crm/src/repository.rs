@@ -10,7 +10,7 @@ use crate::error::CrmError;
 use crate::models::Customer;
 use foundation::{Email, Phone};
 use kasirmu_core::db::Store;
-use kasirmu_core::db::namespaced::{Grants, ModuleId, NamespacedStore};
+use kasirmu_core::db::namespaced::{Grants, ModuleId, NamespaceError, NamespacedStore};
 use rusqlite::{Connection, Transaction};
 
 /// The crm module's own namespace id, as the ownership map names it.
@@ -631,12 +631,12 @@ impl<'a> CrmRepository<'a> {
         // only the first row would plant over the erased identity
         // whenever the live twin scanned first. Any erased row
         // retires the id, in either scan order.
-        let erased = ns.own().query(
+        let existing_rows = ns.own().query(
             "SELECT erased_at FROM customers WHERE id = ?1 COLLATE BINARY",
             rusqlite::params![customer.id],
             |row| row.get::<_, rusqlite::types::Value>(0),
         )?;
-        if erased
+        if existing_rows
             .iter()
             .any(|value| !matches!(value, rusqlite::types::Value::Null))
         {
@@ -647,6 +647,20 @@ impl<'a> CrmRepository<'a> {
                     customer.id
                 ),
             ));
+        }
+        // A live row carrying the id is a duplicate create, which
+        // the primary key normally reports as a storage conflict.
+        // A rebuilt/restored table that lost the key would let the
+        // insert below plant a second balance-bearing row under one
+        // id, after which the read door refuses the identity as
+        // ambiguous — a create reported as succeeded for a customer
+        // no door can resolve. Produce the same storage conflict
+        // the key would have, so the classification a live
+        // duplicate gets does not depend on the rebuilt schema.
+        if !existing_rows.is_empty() {
+            return Err(CrmError::Namespace(NamespaceError::Db(
+                "UNIQUE constraint failed: customers.id".to_owned(),
+            )));
         }
         ns.own().execute(
             "INSERT INTO customers (id, name, email, phone, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at)

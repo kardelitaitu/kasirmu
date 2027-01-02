@@ -249,6 +249,21 @@ fn a_malformed_server_addr_sits_the_pass_out() {
         "desktop..local:9180",
         "desktop.local..:9180",
         "...:9180",
+        // All-numeric hosts that are not a canonical IPv4 quad: an
+        // octet-overflow typo can never dial, and the shorthand /
+        // single-integer / leading-zero forms are parsed by
+        // getaddrinfo inet_aton-style, dialling a different host
+        // than the stored digits name (010.0.0.1 is 10.0.0.1 to one
+        // resolver and 8.0.0.1 to another).
+        "192.168.1.999:9180",
+        "999.1.1.1:9180",
+        "192.168.1:9180",
+        "192.168.257:9180",
+        "3232235777:9180",
+        "010.0.0.1:9180",
+        "192.168.01.1:9180",
+        "1.2.3.4.5:9180",
+        "192.168.1.50.:9180",
     ] {
         let read: Result<Option<String>, String> = Ok(Some(malformed.to_string()));
         assert_eq!(

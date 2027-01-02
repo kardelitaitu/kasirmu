@@ -3,6 +3,15 @@ import { requiredLocalized } from '@/components';
 import { Button } from '@/components/Button';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Localized, useLocalization } from '@fluent/react';
+import {
+  removeSectionFromList,
+  restoreSectionAt,
+  rollbackRenamedSection,
+} from './sectionListOperations';
+import { availableMoveDestinations, mergeDestinations } from './tableTransferCandidates';
+import { tableStatusMutation } from './tableStatusMutation';
+import { aggregateTables } from './tableAggregation';
+import { activeTables } from './tablePoolSelection';
 import { getReservationDetails } from './tableReservationDetails';
 import { parseHeldCartRecord } from './parseHeldCartRecord';
 import { getTableStatusLabel } from './resolveTableStatusLabel';
@@ -11,6 +20,13 @@ import { useSectionListState } from './useSectionListState';
 import { useSelectedReservationDetails } from './useSelectedReservationDetails';
 import { useTableRealtimeSync } from './useTableRealtimeSync';
 import { useTableDataLoader } from './useTableDataLoader';
+import {
+  adjustTableSize,
+  moveTableFromPointer,
+  resizeTableFromPointer,
+  sizeForTableShape,
+} from './tableGeometry';
+import { useTableFeatureSettings } from './useTableFeatureSettings';
 import type { TableModalState, TableReservationModalState } from './tableModalState';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useOptionalSettings } from '@/contexts/SettingsContext';
@@ -27,7 +43,6 @@ import {
   type HeldCartRow,
   type HeldCartFull,
 } from '@/api/sales';
-import { getSettingScoped } from '@/api/settings';
 import {
   updateTableStatusScoped,
   releaseTableScoped,
@@ -2541,17 +2556,11 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
   // Section loading is owned by useSectionListState.
 
-  useEffect(() => {
-    if (!sessionToken) return;
-    let cancelled = false;
-    void getSettingScoped(sessionToken, 'restaurant.print_bill_action')
-      .then((raw) => { if (!cancelled) setPrintBillEnabled(raw === null ? null : raw === 'true'); })
-      .catch(() => { if (!cancelled) setPrintBillEnabled(null); });
-    void getSettingScoped(sessionToken, 'restaurant.table_transfer')
-      .then((raw) => { if (!cancelled) setTableTransferEnabled(raw === null ? null : raw === 'true'); })
-      .catch(() => { if (!cancelled) setTableTransferEnabled(null); });
-    return () => { cancelled = true; };
-  }, [sessionToken]);
+  useTableFeatureSettings({
+    sessionToken,
+    setPrintBillEnabled,
+    setTableTransferEnabled,
+  });
 
   const loadTables = useTableDataLoader({
     sessionToken,
@@ -2733,14 +2742,10 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       setPendingId(table.id);
       setActionError(null);
       try {
-        let updated: Table;
-        if (table.status === 'available') {
-          updated = await updateTableStatusScoped(sessionToken, table.id, 'reserved');
-        } else if (table.status === 'occupied') {
-          updated = await releaseTableScoped(sessionToken, table.id);
-        } else {
-          updated = await updateTableStatusScoped(sessionToken, table.id, 'available');
-        }
+        const mutation = tableStatusMutation(table.status);
+        const updated = mutation.kind === 'release'
+          ? await releaseTableScoped(sessionToken, table.id)
+          : await updateTableStatusScoped(sessionToken, table.id, mutation.status);
         setSelected(updated);
         // Patch the floor plan in place so the new status shows immediately.
         // Deliberately NOT a full reload: a reload would close over this
@@ -2780,22 +2785,11 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   // whose every table was deleted would have shown the wrong empty message.
   const visibleTables = useMemo(() => visibleTablesOf(tables, section), [tables, section]);
   const showEmpty = !loading && !error && visibleTables.length === 0;
-  const activeTableList = tablePool.length > 0 ? tablePool : tables;
-  const { allTotal, allOccupied, sectionCounts } = useMemo(() => {
-    let occupied = 0;
-    const countsBySection = new Map<string, { total: number; occupied: number }>();
-    for (const table of activeTableList) {
-      const key = table.section || 'Main';
-      const counts = countsBySection.get(key) ?? { total: 0, occupied: 0 };
-      counts.total += 1;
-      if (table.status === 'occupied') {
-        occupied += 1;
-        counts.occupied += 1;
-      }
-      countsBySection.set(key, counts);
-    }
-    return { allTotal: activeTableList.length, allOccupied: occupied, sectionCounts: countsBySection };
-  }, [activeTableList]);
+  const activeTableList = activeTables(tablePool, tables);
+  const { allTotal, allOccupied, sectionCounts } = useMemo(
+    () => aggregateTables(activeTableList),
+    [activeTableList],
+  );
   const getSectionCounts = useCallback(
     (secName: string) => sectionCounts.get(secName) ?? { total: 0, occupied: 0 },
     [sectionCounts],
@@ -2831,9 +2825,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   }, [getTableBill, sessionToken, addToast, l10n, storeCurrency, storeTz, numLocale]);
 
   const handleOpenMoveTable = useCallback((t: Table) => {
-    const available = activeTableList.filter(
-      (tbl) => tbl.id !== t.id && tbl.status === 'available',
-    );
+    const available = availableMoveDestinations(activeTableList, t.id);
     setSelectedDestTableId(available[0]?.id ?? '');
     setMoveTableModal(t);
   }, [activeTableList]);
@@ -2929,9 +2921,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   }, [moveTableModal, selectedDestTableId, sessionToken, activeTableList, getTableBill, loadTables, addToast, l10n, closeDetail, storeCurrency]);
 
   const handleOpenMergeTable = useCallback((t: Table) => {
-    const candidates = activeTableList.filter(
-      (tbl) => tbl.id !== t.id && Boolean(getTableBill(tbl.name)),
-    );
+    const candidates = mergeDestinations(activeTableList, t.id, (tableName) => Boolean(getTableBill(tableName)));
     setSelectedMergeDestTableId(candidates[0]?.id ?? '');
     setMergeTableModal(t);
   }, [activeTableList, getTableBill]);
@@ -3280,14 +3270,11 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     const deltaXPercent = ((e.clientX - dragStartPos.current.pointerX) / rect.width) * 100;
     const deltaYPercent = ((e.clientY - dragStartPos.current.pointerY) / rect.height) * 100;
 
-    const rawX = dragStartPos.current.tableX + deltaXPercent;
-    const rawY = dragStartPos.current.tableY + deltaYPercent;
-
-    const w = Math.max(t.width ?? 8, 2);
-    const h = Math.max(t.height ?? 8, 2);
-
-    const snappedX = Math.max(0, Math.min(100 - w, Math.round(rawX / 5) * 5));
-    const snappedY = Math.max(0, Math.min(100 - h, Math.round(rawY / 5) * 5));
+    const { x: snappedX, y: snappedY } = moveTableFromPointer(
+      { x: dragStartPos.current.tableX, y: dragStartPos.current.tableY },
+      { x: deltaXPercent, y: deltaYPercent },
+      { width: t.width ?? 8, height: t.height ?? 8 },
+    );
 
     setTables((prev) =>
       prev.map((item) => (item.id === t.id ? { ...item, pos_x: snappedX, pos_y: snappedY } : item)),
@@ -3378,14 +3365,11 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     const deltaXPercent = ((e.clientX - resizeStartPos.current.pointerX) / rect.width) * 100;
     const deltaYPercent = ((e.clientY - resizeStartPos.current.pointerY) / rect.height) * 100;
 
-    let newW = Math.max(6, Math.min(40, Math.round((resizeStartPos.current.startW + deltaXPercent) / 2) * 2));
-    let newH = Math.max(6, Math.min(40, Math.round((resizeStartPos.current.startH + deltaYPercent) / 2) * 2));
-
-    if (t.shape === 'circle' || t.shape === 'square') {
-      const maxDim = Math.max(newW, newH);
-      newW = maxDim;
-      newH = maxDim;
-    }
+    const { width: newW, height: newH } = resizeTableFromPointer(
+      { width: resizeStartPos.current.startW, height: resizeStartPos.current.startH },
+      { width: deltaXPercent, height: deltaYPercent },
+      t.shape,
+    );
 
     setTables((prev) =>
       prev.map((item) => (item.id === t.id ? { ...item, width: newW, height: newH } : item)),
@@ -3462,19 +3446,11 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     if (!sessionToken || !arrangeSelectedTableId) return;
     const currentTable = tablesRef.current.find((item) => item.id === arrangeSelectedTableId);
     if (!currentTable) return;
-    let w = currentTable.width ?? 8;
-    let h = currentTable.height ?? 8;
-    if (newShape === 'rectangle') {
-      w = Math.max(16, w);
-      h = Math.min(12, h);
-    } else if (newShape === 'booth') {
-      w = Math.max(18, w);
-      h = Math.max(14, h);
-    } else if (newShape === 'circle' || newShape === 'square') {
-      const size = Math.max(10, Math.min(18, Math.round((w + h) / 2)));
-      w = size;
-      h = size;
-    }
+    const { width: w, height: h } = sizeForTableShape(
+      newShape,
+      currentTable.width ?? 8,
+      currentTable.height ?? 8,
+    );
     const updated: Table = { ...currentTable, shape: newShape, width: w, height: h };
     setTables((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
     setTablePool((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
@@ -3493,13 +3469,13 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     if (!sessionToken || !arrangeSelectedTableId) return;
     const currentTable = tablesRef.current.find((item) => item.id === arrangeSelectedTableId);
     if (!currentTable) return;
-    let newW = Math.max(6, Math.min(40, (currentTable.width ?? 8) + deltaW));
-    let newH = Math.max(6, Math.min(40, (currentTable.height ?? 8) + deltaH));
-    if (currentTable.shape === 'circle' || currentTable.shape === 'square') {
-      const s = Math.max(6, Math.min(40, (currentTable.width ?? 8) + (deltaW !== 0 ? deltaW : deltaH)));
-      newW = s;
-      newH = s;
-    }
+    const { width: newW, height: newH } = adjustTableSize(
+      currentTable.shape,
+      currentTable.width ?? 8,
+      currentTable.height ?? 8,
+      deltaW,
+      deltaH,
+    );
     const updated: Table = { ...currentTable, width: newW, height: newH };
     setTables((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
     setTablePool((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
@@ -3744,11 +3720,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           // was re-added meanwhile the refused name is dropped instead of
           // duplicating the old one. The selected-section filter needs no
           // rollback: it only moves to the new name after the write lands.
-          setSections((prev) => {
-            if (!prev.includes(trimmed)) return prev;
-            if (prev.includes(oldName)) return prev.filter((s) => s !== trimmed);
-            return prev.map((s) => (s === trimmed ? oldName : s));
-          });
+          setSections((prev) => rollbackRenamedSection(prev, oldName, trimmed));
           // Same corrective write as handleAddSection/confirmDeleteSection:
           // a later snapshot queued before this refusal still names the
           // refused name, and landing last it would persist the rename the
@@ -3850,7 +3822,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       // a functional updater's result would still be unreadable. MEASURED
       // 2026-12-26: the functional form wrote `[]` and wiped every section.
       const removedIndex = sectionsRef.current.indexOf(secName);
-      const updated = sectionsRef.current.filter((s) => s !== secName);
+      const updated = removeSectionFromList(sectionsRef.current, secName);
       setSections(updated);
       // Only a refused SETTING write earns the rollback below: once it
       // lands the deletion is persisted, and a later `loadTables` failure
@@ -3881,11 +3853,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         // geometry rollback and `handleAddSection` above.
         if (!persisted) {
           await moveRowsBack();
-          setSections((prev) => {
-            if (prev.includes(secName)) return prev;
-            const at = Math.min(Math.max(removedIndex, 0), prev.length);
-            return [...prev.slice(0, at), secName, ...prev.slice(at)];
-          });
+          setSections((prev) => restoreSectionAt(prev, secName, removedIndex));
           // Same corrective write as handleAddSection: a later snapshot
           // queued before this refusal omits the restored section, and
           // landing last it would delete the section from the setting
@@ -3893,13 +3861,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           // the live list; best-effort behind the reported refusal.
           if (sectionListWriteSeqRef.current > writeSeq) {
             const live = sectionsRef.current;
-            const corrected = live.includes(secName)
-              ? live
-              : [
-                  ...live.slice(0, Math.min(Math.max(removedIndex, 0), live.length)),
-                  secName,
-                  ...live.slice(Math.min(Math.max(removedIndex, 0), live.length)),
-                ];
+            const corrected = restoreSectionAt(live, secName, removedIndex);
             await persistSectionList(sessionToken, corrected).catch(() => undefined);
           }
         }

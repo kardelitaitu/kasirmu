@@ -158,9 +158,11 @@ pub fn map_pwd_to_dto(
 /// # Errors
 ///
 /// Refuses with [`CoreError::Validation`] naming `id` when the
-/// product id is blank, padded, or control-bearing, naming `sku` when it
-/// is over 50 chars, naming `name` when it is blank, over
-/// 255 chars, or control-bearing, naming `price` when it is
+/// product id is blank, padded, control-bearing, or only
+/// invisible characters, naming `sku` when it is over 50 chars
+/// or only invisible characters, naming `barcode` when it is
+/// only invisible characters, naming `name` when it is blank, over
+/// 255 chars, control-bearing, or only invisible characters, naming `price` when it is
 /// negative or over the money ceiling, naming `cost_minor`
 /// when it is negative or over the money ceiling, naming
 /// `popularity_score` when it is non-finite or negative, naming
@@ -172,7 +174,9 @@ pub fn map_pwd_to_dto(
 /// blank/padded/control-bearing id, naming `category_id` /
 /// `default_supplier_id` when either reference is blank,
 /// padded, or control-bearing, naming `category` when the
-/// category id and joined category name disagree, and naming
+/// category id and joined category name disagree or the joined
+/// name is blank, control-bearing, or only invisible
+/// characters, and naming
 /// `currency`
 /// when the price currency bytes are not a valid currency code.
 /// The
@@ -199,11 +203,22 @@ fn product_dto(
     // entries for one identity at different prices. The id itself
     // is not echoed: it is caller-controlled and may carry control
     // characters into logs and the wire. A legacy interior-space id
-    // stays legitimate, as at the repository door.
-    if foundation::validate_identity_exact("id", &pwd.product.id).is_err() {
+    // stays legitimate, as at the repository door. The
+    // invisible-only supplement (`is_blank_identity`, twin of the
+    // CRM/terminal/loyalty doors) covers format characters
+    // (zero-width space, BOM, soft hyphen, word joiner), which are
+    // neither whitespace nor controls: an id built only from them
+    // renders blank and visually duplicates every other
+    // invisible-only spelling at a different price, while the
+    // batch duplicate guard compares verbatim and cannot see the
+    // collision. A visible character alongside format characters
+    // stays a real, byte-exact identity.
+    if foundation::validate_identity_exact("id", &pwd.product.id).is_err()
+        || foundation::identity::is_blank_identity(&pwd.product.id)
+    {
         return Err(CoreError::Validation {
             field: "id",
-            message: "product id must not be blank, padded, or contain control characters; refusing to forward a catalog identity no exact-match door can resolve".to_string(),
+            message: "product id must not be blank, padded, control-bearing, or only invisible characters; refusing to forward a catalog identity no exact-match door can resolve".to_string(),
         });
     }
     // Noncanonical-reference guard, twin of the repository
@@ -265,6 +280,30 @@ fn product_dto(
             message: "product category id and category name must agree; refusing to forward a catalog entry whose displayed category and charged category tax can diverge".to_string(),
         });
     }
+    // Category-name content guard, companion to the agreement
+    // guard above: presence agreement alone forwards a joined
+    // name that is blank, built only from invisible format
+    // characters (zero-width space, BOM, soft hyphen, word
+    // joiner -- neither whitespace nor controls, so no trim or
+    // control check sees them), or control-bearing. The wire
+    // category is what the grid renders while checkout charges
+    // tax by `category_id`, so a blank-rendering name displays
+    // uncategorised under a charged category, and an ESC or
+    // newline in it reaches display/receipt surfaces verbatim.
+    // A restored/imported categories row (or a caller-constructed
+    // input) can carry any of these; refuse by field name
+    // without echoing the value. A visible character alongside
+    // format characters stays legitimate.
+    if let Some(category_name) = &pwd.category_name {
+        if foundation::identity::is_blank_identity(category_name)
+            || category_name.chars().any(char::is_control)
+        {
+            return Err(CoreError::Validation {
+                field: "category",
+                message: "product category name must not be blank, control-bearing, or only invisible characters; refusing to forward a catalog entry whose displayed category renders blank or forged".to_string(),
+            });
+        }
+    }
     // Stored-SKU guard, twin of the stored-name guard below:
     // every producer door caps the SKU at 50 chars (core create,
     // PG create, snapshot sync-apply in both engines), but
@@ -287,6 +326,31 @@ fn product_dto(
                 pwd.product.sku.as_str().chars().count()
             ),
         });
+    }
+    // Invisible-only SKU/barcode guard, twin of the id guard
+    // above: the `Sku`/`Barcode` constructors trim whitespace and
+    // refuse controls, but format characters are neither, so a
+    // stored SKU or barcode built only from them (zero-width
+    // space, BOM, soft hyphen, word joiner) forwards as a
+    // blank-rendering stock/tax/scanner identity that visually
+    // duplicates every other invisible-only spelling while
+    // resolving by its exact invisible spelling. Refuse by field
+    // name without echoing the value; a visible character
+    // alongside format characters stays legitimate, and an absent
+    // barcode is not an identity.
+    if foundation::identity::is_blank_identity(pwd.product.sku.as_str()) {
+        return Err(CoreError::Validation {
+            field: "sku",
+            message: "product SKU must not contain only invisible characters; refusing to forward a blank-rendering stock identity".to_string(),
+        });
+    }
+    if let Some(barcode) = &pwd.product.barcode {
+        if foundation::identity::is_blank_identity(barcode.as_str()) {
+            return Err(CoreError::Validation {
+                field: "barcode",
+                message: "product barcode must not contain only invisible characters; refusing to forward a blank-rendering scanner identity".to_string(),
+            });
+        }
     }
     // Stored-name guard, same fail-closed shape as the money
     // guards below: every producer door (create, update,
@@ -329,6 +393,20 @@ fn product_dto(
         return Err(CoreError::Validation {
             field: "name",
             message: "product name must not contain control characters; refusing to forward a name receipts print verbatim".to_string(),
+        });
+    }
+    // Invisible-only name guard, twin of the SKU/barcode guard
+    // above: format characters are neither whitespace nor
+    // controls, so the blank and control checks pass a name
+    // built only from them, forwarding a sellable tile/receipt
+    // line that renders blank -- visually identical to every
+    // other invisible-only spelling, so the wrong item, price,
+    // and stock can be rung up under it. A visible character
+    // alongside format characters stays legitimate.
+    if foundation::identity::is_blank_identity(&pwd.product.name) {
+        return Err(CoreError::Validation {
+            field: "name",
+            message: "product name must not contain only invisible characters; refusing to forward a blank-rendering catalog name".to_string(),
         });
     }
     // Money-sign guard, same fail-closed shape as the currency

@@ -90,7 +90,14 @@ MAX_BODY_C = 700
 TRIM_RE = re.compile(
     r"(?:\.|::)trim(?:_start|_end|_matches|_ascii|_ascii_start|_ascii_end)?"
     r"\s*(?:\(|[,\)])")
-BLANK_RE = re.compile(r'\.is_empty\s*\(\)|==\s*""|!=\s*""')
+# Empty-literal comparisons are matched against the stripped source,
+# so strip_comments_and_strings preserves empty string literals (see
+# there); every non-empty literal is blanked, which is what keeps a
+# `== ""` spelled inside a string or comment from counting.
+BLANK_RE = re.compile(
+    r"\.is_empty\s*\(\)"
+    r"|(?:==|!=)\s*(?:b|r#*)?\"\"#*"
+    r"|(?:b|r#*)?\"\"#*\s*(?:==|!=)")
 CTRL_RE = re.compile(
     r"is_control|is_ascii_control|is_whitespace|is_ascii_whitespace"
     r"|is_ascii_graphic")
@@ -215,11 +222,23 @@ def _literal_end(src: str, i: int) -> int | None:
     return None
 
 
+def _is_empty_literal(src: str, i: int, end: int) -> bool:
+    """True for an empty string/byte/raw literal at src[i:end]."""
+    lit = src[i:end]
+    if lit in ('""', 'b""'):
+        return True
+    m = re.fullmatch(r"r(#*)\"\"#*", lit)
+    return bool(m) and lit.count("#") == 2 * len(m.group(1))
+
+
 def strip_comments_and_strings(src: str) -> str:
     """Blank comments and string/char/raw-string literals, preserving
     offsets and newlines so line numbers stay true. Raw strings matter:
     a JSON fixture holding `fn x() { v.trim() }` must not desync the
-    brace matching for the rest of the file."""
+    brace matching for the rest of the file. Empty literals are the
+    one exception: BLANK_RE grades `== ""` blank checks against this
+    stripped source, and blanking the literal made that alternative
+    dead -- a helper spelling blank as `t == ""` passed unseen."""
     out = list(src)
     i, n = 0, len(src)
     while i < n:
@@ -227,7 +246,8 @@ def strip_comments_and_strings(src: str) -> str:
         if end is None:
             i += 1
             continue
-        _blank_span(out, src, i, end)
+        if not _is_empty_literal(src, i, end):
+            _blank_span(out, src, i, end)
         i = end
     return "".join(out)
 
@@ -532,6 +552,36 @@ def self_test() -> int:
     check("blank-only non-identity fn not graded",
           len(scan("fn first_present(v: Option<String>) -> Option<String> {"
                    " v.filter(|d| !d.is_empty()) }")) == 0)
+    # Blank spelled as an empty-literal comparison is graded like
+    # is_empty() in every tier. Regression: strip blanked the empty
+    # literal with every other string, so BLANK_RE's == "" alternative
+    # could never match and a `t == ""` helper passed unseen.
+    check("empty-literal blank duplicate caught",
+          len(scan("fn trimmed_tenant_id(v: &str) -> Option<&str> {"
+                   " let t = v.trim(); if t == \"\" { None }"
+                   " else { Some(t) } }")) == 1)
+    check("reversed empty-literal blank caught",
+          len(scan("fn check_tenant_id(v: &str) -> bool {"
+                   " \"\" != v.trim() }")) == 1)
+    check("renamed generic empty-literal helper caught",
+          len(scan("fn clean(v: Option<String>) -> Option<String> {"
+                   " v.map(|s| s.trim().to_string())"
+                   ".filter(|s| s != \"\") }")) == 1)
+    check("blank-only empty-literal helper caught",
+          len(scan("fn blank_tenant_id(v: &str) -> bool {"
+                   " v == \"\" }")) == 1)
+    check("byte empty-literal blank caught",
+          len(scan("fn blank_tenant_id(v: &[u8]) -> bool {"
+                   " v == b\"\" }")) == 1)
+    check("raw empty-literal blank caught",
+          len(scan('fn blank_tenant_id(v: &str) -> bool {'
+                   ' v == r#""# }')) == 1)
+    check("empty literal as value not graded",
+          len(scan("fn tenant_id_label(v: &str) -> &str {"
+                   " if v == \"x\" { \"\" } else { v } }")) == 0)
+    check("empty-literal comparison inside string ignored",
+          len(scan("fn describe_tenant_id(v: &str) -> &str {"
+                   " let _s = \"t == \\\"\\\"\"; v }")) == 0)
     # Owner and tests are exempt.
     check("owner module exempt",
           len(scan("fn trimmed_identity(v: &str) -> Option<&str> {"

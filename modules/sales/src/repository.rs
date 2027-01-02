@@ -584,8 +584,14 @@ impl<'a> SalesRepository<'a> {
     /// row per rate and sets `tax_amount` to their sum. Persisting
     /// a breakdown that sums elsewhere (or is malformed, or hides
     /// a negative compensating row) stores per-rate reporting
-    /// that contradicts the header tax. `None` stays the legacy
-    /// no-breakdown shape and is not judged here.
+    /// that contradicts the header tax. Allocation alone is not
+    /// enough: both producer arms (DB rate and Lua override)
+    /// stamp an integer `rate_bps` inside the authoring ceiling
+    /// and a boolean `is_inclusive`, so a row claiming a rate no
+    /// tax computation could have produced is refused too --
+    /// otherwise the stored audit trail reports a rate that was
+    /// never charged. `None` stays the legacy no-breakdown shape
+    /// and is not judged here.
     fn validate_tax_breakdowns(sale: &Sale) -> Result<(), SalesError> {
         for line in &sale.lines {
             Self::validate_line_tax_breakdown(line)?;
@@ -639,6 +645,24 @@ impl<'a> SalesRepository<'a> {
                 return Err(refuse(format!(
                     "has a negative tax_minor row ({tax_minor})"
                 )));
+            }
+            let rate_bps = row
+                .get("rate_bps")
+                .and_then(serde_json::Value::as_i64)
+                .ok_or_else(|| refuse("has a row without an integer rate_bps".into()))?;
+            if !(0..=kasirmu_core::db::tax::MAX_TAX_RATE_BPS).contains(&rate_bps) {
+                return Err(refuse(format!(
+                    "has a rate_bps row ({rate_bps}) outside the authoring \
+                     ceiling 0..={}",
+                    kasirmu_core::db::tax::MAX_TAX_RATE_BPS
+                )));
+            }
+            if row
+                .get("is_inclusive")
+                .and_then(serde_json::Value::as_bool)
+                .is_none()
+            {
+                return Err(refuse("has a row without a boolean is_inclusive".into()));
             }
             allocated += i128::from(tax_minor);
         }

@@ -2577,6 +2577,93 @@ fn load_file_accepts_script_exactly_at_the_size_cap() {
     );
 }
 
+/// The file doors cap a script at 1 MiB, but the string doors
+/// accepted a source of any size: compilation is one
+/// uninterruptible C parse the counting hook never observes, so
+/// an oversized source burned parse time (and parser allocation)
+/// far past the 2 s load deadline before the first instruction
+/// could be budgeted. The plugin loader caps its reads at the
+/// same bound, so no legitimate script is refused; the cap
+/// belongs at this boundary too, before anything executes.
+#[test]
+fn load_str_refuses_oversized_script_before_executing_it() {
+    let lua = runtime();
+    let code = String::from_utf8(padded_hook_script(1024 * 1024 + 1)).unwrap();
+    let err = lua
+        .load_str(&code)
+        .expect_err("an oversized script string must refuse to load");
+    assert!(
+        matches!(err, LuaError::Load(_)),
+        "oversized refusal must be a Load error, got: {err}"
+    );
+    assert!(
+        err.to_string().contains("maximum script size"),
+        "refusal must name the size cap, got: {err}"
+    );
+    assert!(
+        lua.validate_order(&[], 0, "USD").unwrap().is_empty(),
+        "no hook from an oversized script may stay live"
+    );
+}
+
+/// The per-plugin env string door is the production plugin path
+/// (`load_str_in_env` over the loader's buffer), so it carries
+/// the same cap; the refusal leaves neither the env nor the
+/// shared globals with a live hook.
+#[test]
+fn load_str_in_env_refuses_oversized_script_before_executing_it() {
+    let lua = runtime();
+    let env = plugin_env(&lua);
+    let code = String::from_utf8(padded_hook_script(1024 * 1024 + 1)).unwrap();
+    let err = lua
+        .load_str_in_env(&code, &env)
+        .expect_err("an oversized script string must refuse to load into an env");
+    assert!(
+        matches!(err, LuaError::Load(_)),
+        "oversized refusal must be a Load error, got: {err}"
+    );
+    assert!(
+        err.to_string().contains("maximum script size"),
+        "refusal must name the size cap, got: {err}"
+    );
+    assert!(
+        matches!(
+            env.raw_get::<mlua::Value>("validate_order").unwrap(),
+            mlua::Value::Nil
+        ),
+        "no hook may stay live in the env behind the refusal"
+    );
+    assert!(
+        lua.validate_order(&[], 0, "USD").unwrap().is_empty(),
+        "nothing may leak into the shared globals behind the refusal"
+    );
+}
+
+/// Exactly at the 1 MiB cap is legitimate through both string
+/// doors and must still load — guards the boundary against an
+/// off-by-one tightening.
+#[test]
+fn load_str_accepts_script_exactly_at_the_size_cap() {
+    let code = String::from_utf8(padded_hook_script(1024 * 1024)).unwrap();
+
+    let lua = runtime();
+    lua.load_str(&code)
+        .expect("a script exactly at the size cap must load");
+    assert_eq!(
+        lua.validate_order(&[], 0, "USD").unwrap(),
+        vec!["padded".to_string()]
+    );
+
+    let lua = runtime();
+    let env = plugin_env(&lua);
+    lua.load_str_in_env(&code, &env)
+        .expect("a script exactly at the size cap must load into an env");
+    assert_eq!(
+        lua.validate_order_in_env(&env, &[], 0, "USD").unwrap(),
+        vec!["padded".to_string()]
+    );
+}
+
 /// The per-plugin env door shares the same file read, so it shares
 /// the cap; the refusal leaves neither the env nor the shared
 /// globals with a live hook.

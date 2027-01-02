@@ -123,7 +123,15 @@ impl<'a> LoyaltyRepository<'a> {
     /// stores '001234' as the integer 1234 and applies that affinity
     /// to the presented text, so numeric-variant spellings compare
     /// equal to the stored row; a non-TEXT stored identity simply
-    /// does not resolve, as with the BLOB-keyed rows.
+    /// does not resolve, as with the BLOB-keyed rows. The mirror
+    /// multiplicity refuses too: a row whose `id` is shared with
+    /// another holder's row (a rebuilt table that lost its PRIMARY
+    /// KEY) presents a balance keyed by an ambiguous handle, and
+    /// every downstream id-keyed write — earn and refund-reversal
+    /// UPDATE ... WHERE id with no row-count guard — would act on
+    /// both rows. The twin count deliberately uses the column's own
+    /// equality, the same match those id-keyed doors make, and reads
+    /// at most two twin rows.
     pub fn get_account_by_customer(
         &self,
         customer_id: &str,
@@ -157,7 +165,24 @@ impl<'a> LoyaltyRepository<'a> {
                 ),
             ));
         }
-        Ok(rows.into_iter().next())
+        let Some(account) = rows.into_iter().next() else {
+            return Ok(None);
+        };
+        // The handle must name one row: a second row carrying this id
+        // (under the column's own equality, the match id-keyed doors
+        // make) makes every id-keyed write act on both holders.
+        let id_rows = self.ns.own().query_try(
+            "SELECT 1 FROM loyalty_accounts WHERE id = ?1 LIMIT 2",
+            rusqlite::params![account.id],
+            |row| -> Result<i64, LoyaltyError> { Ok(row.get(0)?) },
+        )?;
+        if id_rows.len() > 1 {
+            return Err(LoyaltyError::validation(
+                "id",
+                "account id matches more than one row; handle is ambiguous",
+            ));
+        }
+        Ok(Some(account))
     }
 
     /// Retrieve gift card by card number.
@@ -175,7 +200,13 @@ impl<'a> LoyaltyRepository<'a> {
     /// `card_number` column, '001234' is stored as the integer 1234
     /// and numeric-variant spellings ('1234', '+1234', '1234.0')
     /// compare equal to it, so a non-TEXT stored number never
-    /// resolves, as with the BLOB-keyed rows.
+    /// resolves, as with the BLOB-keyed rows. The mirror
+    /// multiplicity refuses too, as at the account door: a row whose
+    /// `id` is shared with another card presents a balance keyed by
+    /// an ambiguous handle, and the id-keyed status flips and
+    /// transaction history downstream would act on both cards. The
+    /// twin count uses the column's own equality and reads at most
+    /// two twin rows.
     pub fn get_gift_card_by_number(
         &self,
         card_number: &str,
@@ -214,7 +245,25 @@ impl<'a> LoyaltyRepository<'a> {
                 "card number matches more than one row; identity is ambiguous",
             ));
         }
-        Ok(rows.into_iter().next())
+        let Some(card) = rows.into_iter().next() else {
+            return Ok(None);
+        };
+        // The handle must name one row, as at the account door.
+        // namespace: cross-vertical read gift_cards granted (same grant as the lookup above)
+        let id_rows = self.ns.read(GIFTCARDS)?.query_try(
+            "SELECT 1 FROM gift_cards WHERE id = ?1 LIMIT 2",
+            rusqlite::params![card.id],
+            |row| -> Result<i64, LoyaltyError> { Ok(row.get(0)?) },
+        )?;
+        if id_rows.len() > 1 {
+            // Never echo the id: the core spend door accepts it as a
+            // credential in its own right.
+            return Err(LoyaltyError::validation(
+                "id",
+                "card id matches more than one row; handle is ambiguous",
+            ));
+        }
+        Ok(Some(card))
     }
 }
 
