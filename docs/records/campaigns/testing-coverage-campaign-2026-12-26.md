@@ -21363,3 +21363,9 @@ Open objectives: continue improving test coverage.
 ## Round 123 — mobile image LRU duplicate restoration
 
 Added lru_restore_skips_a_hash_tracked_again_while_delete_was_pending to apps/mobile-tauri/src/image_download_tests.rs. The case proves that a failed eviction restored after the same hash was touched does not duplicate the entry or resurrect the stale size: the tracker stays at two entries and 70 bytes, and no eviction is triggered. Focused test passed 1/1. A clean same-filter pair (image_download::tests) held the denominator at 516 lines and moved coverage from 466/516 (90.31%, 55 tests) to 467/516 (90.50%, 56 tests). Reports: /Volumes/External/kasirmu-tmp/pair123-lru/before.json and after.json.
+
+## Mobile promotions application wrappers reach bridge success (round 126)
+
+Added `apply_and_list_promotion_wrappers_reach_the_success_path` to `apps/mobile-tauri/src/commands/promotions_tests.rs`. The test creates a real owner promotion, seeds a pending sale in the session store, applies the promotion through the registered command wrapper, and reads the resulting application through `get_sale_promotions_scoped`. Focused run passed (1/1).
+
+A clean same-filter pair over `commands::promotions::tests` passed 8 tests before and 9 after. `apps/mobile-tauri/src/commands/promotions.rs` moved from 61/89 (68.54%) to 72/89 (80.90%), identical denominator, +11 covered lines. Reports: `/Volumes/External/kasirmu-tmp/promo126-before.json` and `/Volumes/External/kasirmu-tmp/promo126-after.json`.
