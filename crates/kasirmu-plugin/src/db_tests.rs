@@ -2155,3 +2155,72 @@ fn schema_qualified_target_does_not_reach_an_attached_schema() {
         .unwrap();
     assert_eq!(sales, vec![1], "attached core rows must survive");
 }
+
+// ── Byte-order marks: the engine skips them, the scans must too ────
+
+/// SQLite's tokenizer skips a U+FEFF byte-order mark wherever it sits
+/// between tokens, so `\u{feff}ROLLBACK`, `SELECT \u{feff}readfile(..)`,
+/// `\u{feff}REFERENCES sales` and `plugin_4_test_main \u{feff}. sales`
+/// all execute exactly as their BOM-free spellings. The validator's
+/// lexical scans instead read the BOM's UTF-8 bytes as identifier
+/// characters and fused it into the following word: the transaction
+/// verb, blocked function and REFERENCES keyword no longer matched,
+/// and the schema dot was never reached, so each shape validated
+/// clean and reached the engine — host transaction control, a
+/// host-reaching function call, a foreign key onto a core table, and
+/// a core table behind a prefixed schema. A BOM is not a padded
+/// identity variant here; it changes which token the engine sees.
+/// Legitimate BOM placement (a script file saved with a BOM, a BOM
+/// inside a stored value) must keep working.
+#[test]
+fn validate_sql_sees_through_byte_order_marks_like_the_engine() {
+    let prefix = "plugin_4_test_";
+    for sql in [
+        "\u{feff}BEGIN",
+        "\u{feff}COMMIT",
+        "INSERT INTO plugin_4_test_items VALUES (1); \u{feff}ROLLBACK",
+        "SELECT \u{feff}readfile('/etc/passwd')",
+        "SELECT readfile \u{feff}('/etc/passwd') FROM plugin_4_test_items",
+        "SELECT \u{feff}load_extension('/tmp/evil.so')",
+        "CREATE TABLE plugin_4_test_items (sale_id INTEGER \u{feff}REFERENCES sales(id))",
+        "SELECT * FROM plugin_4_test_main \u{feff}. sales",
+        "INSERT INTO plugin_4_test_main \u{feff}. sales VALUES (1)",
+    ] {
+        let err = validate_sql(sql, prefix).unwrap_err();
+        assert!(
+            matches!(err, PluginError::PermissionDenied(_)),
+            "BOM-obfuscated SQL must refuse as permission denied: {sql:?} -> {err:?}"
+        );
+    }
+    for sql in [
+        "\u{feff}CREATE TABLE plugin_4_test_items (id INTEGER, note TEXT)",
+        "INSERT INTO plugin_4_test_items VALUES (1, '\u{feff}note')",
+        "SELECT * \u{feff}FROM plugin_4_test_items",
+    ] {
+        validate_sql(sql, prefix)
+            .unwrap_or_else(|e| panic!("legitimate BOM placement must pass: {sql:?} -> {e:?}"));
+    }
+
+    // End to end: the engine really does skip the BOM (the prefixed
+    // create runs), and the stacked rollback refuses before the
+    // engine so its first statement does not run either.
+    let db = make_db("test");
+    db.execute("\u{feff}CREATE TABLE plugin_4_test_items (id INTEGER)")
+        .unwrap();
+    let err = db
+        .execute("INSERT INTO plugin_4_test_items VALUES (1); \u{feff}ROLLBACK")
+        .unwrap_err();
+    assert!(matches!(err, PluginError::PermissionDenied(_)));
+    assert_eq!(
+        db.query("SELECT COUNT(*) AS n FROM plugin_4_test_items")
+            .unwrap(),
+        "[{\"n\":0}]"
+    );
+    let err = db
+        .query("SELECT \u{feff}readfile('/etc/passwd') AS x")
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::PermissionDenied(_)),
+        "BOM-obfuscated readfile must refuse at the door: {err:?}"
+    );
+}

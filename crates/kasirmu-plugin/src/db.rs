@@ -545,6 +545,16 @@ fn sql_regex(pattern: &'static str) -> Regex {
 /// Returns `Ok(())` if validation passes, or `Err(PluginError::PermissionDenined)`
 /// with a descriptive message.
 pub fn validate_sql(sql: &str, prefix: &str) -> Result<(), PluginError> {
+    // SQLite's tokenizer skips a U+FEFF byte-order mark between
+    // tokens, so `\u{feff}ROLLBACK` and `SELECT \u{feff}readfile(..)`
+    // execute as their BOM-free spellings. The lexical scans below
+    // read the BOM's UTF-8 bytes as identifier characters and would
+    // fuse it into the following word, hiding the verb, function or
+    // keyword from every scan. Read it as the whitespace the engine
+    // treats it as, in the validation copy only — execution still
+    // receives the original statement, and a BOM inside a string
+    // literal is blanked as data below either way.
+    let sql = &sql.replace('\u{feff}', " ");
     // Normalise BEFORE keyword checks: SQLite accepts any whitespace run
     // or a comment between the words of a multi-word keyword, so
     // double-space, comment and newline forms must
