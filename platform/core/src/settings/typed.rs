@@ -869,8 +869,32 @@ impl Settings {
     }
 
     /// Set the exchange rate sync interval in minutes.
+    ///
+    /// Values are validated against the daemon's safe 5 minute to 24 hour
+    /// bounds and stored in canonical decimal form.
     pub fn set_rate_sync_interval(conn: &Connection, val: &str) -> Result<(), PlatformError> {
-        Self::set(conn, keys::RATE_SYNC_INTERVAL, val)
+        const MIN_MINUTES: u64 = 5;
+        const MAX_MINUTES: u64 = 24 * 60;
+        let minutes = val
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| PlatformError::Validation {
+                field: keys::RATE_SYNC_INTERVAL,
+                message: format!(
+                    "{} must be an integer number of minutes; got {val:?}",
+                    keys::RATE_SYNC_INTERVAL
+                ),
+            })?;
+        if !(MIN_MINUTES..=MAX_MINUTES).contains(&minutes) {
+            return Err(PlatformError::Validation {
+                field: keys::RATE_SYNC_INTERVAL,
+                message: format!(
+                    "{} must be between {MIN_MINUTES} and {MAX_MINUTES} minutes; got {minutes}",
+                    keys::RATE_SYNC_INTERVAL
+                ),
+            });
+        }
+        Self::set(conn, keys::RATE_SYNC_INTERVAL, &minutes.to_string())
     }
 
     /// Get the base currency for exchange rate sync.

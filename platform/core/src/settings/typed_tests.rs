@@ -707,6 +707,23 @@ fn typed_printer_connection_rejects_unknown_value_and_preserves_existing() {
 }
 
 #[test]
+fn rate_sync_interval_canonicalizes_and_rejects_out_of_bounds_values() {
+    let conn = fresh();
+    Settings::set_rate_sync_interval(&conn, " 60  people").unwrap_err();
+    Settings::set_rate_sync_interval(&conn, "60").unwrap();
+    assert_eq!(Settings::get_rate_sync_interval(&conn).unwrap(), "60");
+
+    for invalid in ["0", "1441", "-1", "not-a-number"] {
+        let err = Settings::set_rate_sync_interval(&conn, invalid)
+            .expect_err("invalid interval must be rejected");
+        assert!(
+            matches!(err, PlatformError::Validation { field, .. } if field == keys::RATE_SYNC_INTERVAL)
+        );
+        assert_eq!(Settings::get_rate_sync_interval(&conn).unwrap(), "60");
+    }
+}
+
+#[test]
 fn pc2_typed_migrate_local_api_secret_leaves_ciphertext_untouched() {
     let conn = fresh();
     Settings::set_local_api_secret(&conn, "already-encrypted-fixture").unwrap();
