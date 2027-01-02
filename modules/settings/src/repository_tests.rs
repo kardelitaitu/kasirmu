@@ -2836,3 +2836,71 @@ fn set_refuses_updater_owned_rows_but_get_still_reads_them() {
         Some("ordinary")
     );
 }
+
+/// The rotated hardware attestation token (`hardware.token`,
+/// platform-core `keys::HARDWARE_TOKEN`) is a credential in
+/// everything but list membership: the licence server mints it, the
+/// bridge presents it back on every status check, and it is stored
+/// in cleartext — yet it sits on neither the secret deny list nor
+/// the non-exportable device list, so the mirror's read door handed
+/// it verbatim to an unpermissioned caller (the write door already
+/// refused it only incidentally, via the `hardware.` peer-hazard
+/// prefix). Both doors refuse it now, folded and scoped spellings
+/// included, the refusal never echoes the value, the seeded row
+/// survives untouched, and a merely similar ordinary key still
+/// round-trips.
+#[test]
+fn hardware_token_refuses_on_both_mirror_doors() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    let sentinel = "hw-token-sentinel-7f3a";
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+        rusqlite::params!["hardware.token", sentinel],
+    )
+    .unwrap();
+
+    for spelling in [
+        "hardware.token",
+        "HARDWARE.TOKEN",
+        "hardware.token:tenant-a",
+    ] {
+        let err = repo
+            .get(spelling)
+            .expect_err("the hardware token must not read back through the mirror");
+        assert!(
+            matches!(err, SettingsError::Validation { field: "key", .. }),
+            "expected key-field validation refusal for {spelling}, got {err:?}"
+        );
+        assert!(
+            !format!("{err:?}").contains(sentinel),
+            "the refusal must never echo the token value"
+        );
+        let err = repo
+            .set(spelling, "planted")
+            .expect_err("the hardware token must not write through the mirror");
+        assert!(
+            matches!(err, SettingsError::Validation { field: "key", .. }),
+            "expected key-field validation refusal for {spelling}, got {err:?}"
+        );
+    }
+
+    let stored: String = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'hardware.token'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, sentinel, "the seeded token survives every refusal");
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 1, "no variant row may land through the mirror");
+
+    repo.set("hardware_token_note", "ordinary").unwrap();
+    assert_eq!(
+        repo.get("hardware_token_note").unwrap().as_deref(),
+        Some("ordinary")
+    );
+}

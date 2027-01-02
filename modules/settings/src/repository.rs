@@ -12,10 +12,10 @@ use kasirmu_core::CoreError;
 use kasirmu_core::db::Store;
 use kasirmu_core::db::namespaced::{Grants, ModuleId, NamespaceError, NamespacedStore};
 use kasirmu_core::settings::keys::{
-    CREDIT_MAX_LIMIT, CREDIT_REMINDER_INTERVAL, DEFAULT_CURRENCY, RATE_SYNC_BASE_CURRENCY,
-    RECEIPT_MARGIN_BOTTOM, RECEIPT_MARGIN_LEFT, RECEIPT_MARGIN_RIGHT, RECEIPT_MARGIN_TOP,
-    TAX_ROUNDING_MODE, device_base, is_peer_named_hazard_key, is_secret_setting_key,
-    normalised_candidate,
+    CREDIT_MAX_LIMIT, CREDIT_REMINDER_INTERVAL, DEFAULT_CURRENCY, HARDWARE_TOKEN,
+    RATE_SYNC_BASE_CURRENCY, RECEIPT_MARGIN_BOTTOM, RECEIPT_MARGIN_LEFT, RECEIPT_MARGIN_RIGHT,
+    RECEIPT_MARGIN_TOP, TAX_ROUNDING_MODE, device_base, is_peer_named_hazard_key,
+    is_secret_setting_key, normalised_candidate,
 };
 
 use rusqlite::Connection;
@@ -170,6 +170,28 @@ impl<'a> SettingsRepository<'a> {
                 ),
             ));
         }
+        // The rotated hardware attestation token is a credential in
+        // everything but list membership: minted by the licence
+        // server, presented back on every status check, stored in
+        // cleartext, and on neither the secret deny list nor the
+        // non-exportable device list — so without this arm the read
+        // door hands it verbatim to an unpermissioned caller (the
+        // write door refused it only incidentally, via the
+        // `hardware.` peer-hazard prefix). Folded like the deny
+        // list, scoped spelling included; the refusal names the
+        // key, never the value.
+        let candidate = normalised_candidate(key);
+        let scoped_candidate = key
+            .split_once(':')
+            .map(|(base, _scope)| normalised_candidate(base));
+        if candidate == HARDWARE_TOKEN || scoped_candidate.as_deref() == Some(HARDWARE_TOKEN) {
+            return Err(SettingsError::validation(
+                "key",
+                format!(
+                    "{key} is the hardware attestation token — the settings mirror refuses to store or return it in cleartext"
+                ),
+            ));
+        }
         // The scoped form of a credential name is the same credential
         // under a tenant suffix; ask the same predicate about the base
         // before the first colon rather than restating the deny list.
@@ -209,6 +231,9 @@ impl<'a> SettingsRepository<'a> {
 
     /// Retrieve setting value by key. Deny-listed credential keys refuse:
     /// a row seeded by another door must not read back through this one.
+    /// The hardware attestation token refuses likewise (see
+    /// `validate_key`): it is on no deny list, but it is a cleartext
+    /// credential the licence server minted.
     /// Typed money/tax keys get the same fail-closed read: a corrupt
     /// seeded row (negative `credit.max_limit`, garbage
     /// `currency.default`, unknown `tax.rounding_mode`) refuses through
