@@ -78,6 +78,7 @@ import { useTableDetailViewModel } from './useTableDetailViewModel';
 import { buildTableBillReceipt } from './tableBillReceipt';
 import { mergePriceConflict, MERGE_PRICE_CONFLICT_IDS, readHeldCartPriceSettings } from './heldCartMergePricing';
 import { combinedIncludedTaxMinor, heldCartCurrency, deductionLocationField } from './tableReceiptAmounts';
+import { buildTableTransferHoldArgs } from './tableTransferPayload';
 import './TableManagementScreen.css';
 
 export type { TableModalState, TableReservationModalState } from './tableModalState';
@@ -569,16 +570,15 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       // deleting the previous record FAILS" case), so this matches the established
       // shape rather than inventing one. A duplicate open bill on a failed move is a
       // recoverable mess the operator can resolve by hand; a deleted one is not.
-      await holdCartScoped(sessionToken, {
+      await holdCartScoped(sessionToken, buildTableTransferHoldArgs({
         label: newLabel,
-        cart_data: JSON.stringify(parsed),
-        item_count: full.item_count,
-        total_minor: full.total_minor,
+        cartData: JSON.stringify(parsed),
+        itemCount: full.item_count,
+        totalMinor: full.total_minor,
         currency: heldCartCurrency(full.currency, storeCurrency),
-        bill_type: 'open_bill',
-        customer_name: tableCustomerName(destTable.name, parsed.customerName),
-        ...deductionLocationField(full.deduction_location_id),
-      });
+        customerName: tableCustomerName(destTable.name, parsed.customerName),
+        deductionLocationId: full.deduction_location_id,
+      }));
 
       // Only now is it safe to remove the old record: the bill exists under the new
       // table, so a failure here leaves two rows rather than none.
@@ -732,16 +732,15 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       // Here it mattered MORE: the old order deleted BOTH bills before creating the
       // combined one, so a rejected hold lost two tables' open bills at once instead of
       // one. The combined cart has to exist before either source is removed.
-      await holdCartScoped(sessionToken, {
+      await holdCartScoped(sessionToken, buildTableTransferHoldArgs({
         label: newLabel,
-        cart_data: JSON.stringify(destParsed),
-        item_count: combinedItemCount,
-        total_minor: combinedTotalMinor,
+        cartData: JSON.stringify(destParsed),
+        itemCount: combinedItemCount,
+        totalMinor: combinedTotalMinor,
         currency: combinedCurrency,
-        bill_type: 'open_bill',
-        customer_name: mergedCustomer,
-        ...deductionLocationField(deductionLocationId),
-      });
+        customerName: mergedCustomer,
+        deductionLocationId,
+      }));
 
       // The combined bill now exists, so removing the two sources is safe: a failure
       // here leaves duplicate rows an operator can resolve, not lost data.
