@@ -1768,6 +1768,158 @@ fn create_sale_tx_refuses_tax_breakdown_rows_with_unproducible_rates() {
     }
 }
 
+/// Tax-breakdown rate-identity invariant: allocation and rate
+/// shape still do not make a breakdown row an audit trail if the
+/// row does not name the rate it allocates to. Both producer arms
+/// stamp `rate_id` on every row -- the rate's id string on the
+/// DB-rate arm, `null` on the Lua-override arm -- and the DB arm
+/// also stamps the FIRST row's id into the line's `tax_rate_id`
+/// column (the legacy single-id field rate-delete guards count).
+/// A row with a missing or non-string/non-null `rate_id` allocates
+/// tax to no rate a filing consumer can name, and a line whose
+/// `tax_rate_id` names a different rate than its first breakdown
+/// row stores two disagreeing answers to "which rate was charged
+/// first". The converse stays legitimate: import nulls an unknown
+/// `tax_rate_id` (FK reconciliation) while keeping the breakdown
+/// as the historical record, so `None` beside a string first row
+/// is not judged.
+#[test]
+fn create_sale_tx_refuses_tax_breakdown_rows_without_a_rate_identity() {
+    for (label, breakdown) in [
+        (
+            "missing rate_id",
+            "[{\"rate_bps\":500,\"is_inclusive\":false,\"tax_minor\":35}]",
+        ),
+        (
+            "numeric rate_id",
+            "[{\"rate_id\":7,\"rate_bps\":500,\"is_inclusive\":false,\"tax_minor\":35}]",
+        ),
+        (
+            "boolean rate_id",
+            "[{\"rate_id\":true,\"rate_bps\":500,\"is_inclusive\":false,\"tax_minor\":35}]",
+        ),
+        (
+            "object rate_id",
+            "[{\"rate_id\":{\"id\":\"r1\"},\"rate_bps\":500,\"is_inclusive\":false,\"tax_minor\":35}]",
+        ),
+        (
+            "array rate_id",
+            "[{\"rate_id\":[\"r1\"],\"rate_bps\":500,\"is_inclusive\":false,\"tax_minor\":35}]",
+        ),
+        (
+            "second row numeric rate_id",
+            "[{\"rate_id\":\"r1\",\"rate_bps\":500,\"is_inclusive\":false,\"tax_minor\":20},{\"rate_id\":7,\"rate_bps\":300,\"is_inclusive\":true,\"tax_minor\":15}]",
+        ),
+    ] {
+        let mut conn = fresh();
+        let mut sale = sample_sale();
+        sale.lines[0].tax_amount.minor_units = 35;
+        sale.tax_total.minor_units = 35;
+        sale.lines[0].tax_breakdown_json = Some(breakdown.to_string());
+        let tx = conn.transaction().unwrap();
+        let err = SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .expect_err("a breakdown row without a rate identity must be refused");
+        tx.commit().unwrap();
+        assert!(
+            matches!(
+                &err,
+                SalesError::Validation {
+                    field: "tax_breakdown_json",
+                    ..
+                }
+            ),
+            "{label}: expected a Validation error on `tax_breakdown_json`, got {err:?}"
+        );
+        assert_eq!(count_rows(&conn, "sales"), 0, "{label}: header written");
+        assert_eq!(count_rows(&conn, "sale_lines"), 0, "{label}: lines written");
+    }
+
+    // First-row coherence: a stamped `tax_rate_id` must be the
+    // first breakdown row's rate. A different first rate, a null
+    // (Lua-override) first row, and an empty breakdown under a
+    // stamped id all contradict the column.
+    for (label, breakdown, tax_minor) in [
+        (
+            "first row names another rate",
+            "[{\"rate_id\":\"rate-2\",\"rate_bps\":500,\"is_inclusive\":false,\"tax_minor\":35}]",
+            35,
+        ),
+        (
+            "first row null under stamped id",
+            "[{\"rate_id\":null,\"rate_bps\":500,\"is_inclusive\":false,\"tax_minor\":35}]",
+            35,
+        ),
+        ("empty breakdown under stamped id", "[]", 0),
+    ] {
+        let mut conn = fresh();
+        conn.execute(
+            "INSERT INTO tax_rates (id, name, rate_bps, is_default) VALUES ('rate-1', 'Sales Tax', 1000, 1)",
+            [],
+        )
+        .unwrap();
+        let mut sale = sample_sale();
+        sale.lines[0].tax_amount.minor_units = tax_minor;
+        sale.tax_total.minor_units = tax_minor;
+        sale.lines[0].tax_rate_id = Some("rate-1".to_string());
+        sale.lines[0].tax_breakdown_json = Some(breakdown.to_string());
+        let tx = conn.transaction().unwrap();
+        let err = SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .expect_err("a first breakdown row disagreeing with tax_rate_id must be refused");
+        tx.commit().unwrap();
+        assert!(
+            matches!(
+                &err,
+                SalesError::Validation {
+                    field: "tax_breakdown_json",
+                    ..
+                }
+            ),
+            "{label}: expected a Validation error on `tax_breakdown_json`, got {err:?}"
+        );
+        assert_eq!(count_rows(&conn, "sales"), 0, "{label}: header written");
+        assert_eq!(count_rows(&conn, "sale_lines"), 0, "{label}: lines written");
+    }
+
+    // Controls: the producer shapes persist -- stamped id matching
+    // the first row (a later null row stays admitted), the
+    // import-nulled shape (`tax_rate_id` None beside a string
+    // first row), and the Lua null-only row.
+    for (tax_rate_id, breakdown) in [
+        (
+            Some("rate-1"),
+            "[{\"rate_id\":\"rate-1\",\"rate_bps\":500,\"is_inclusive\":false,\"tax_minor\":20},{\"rate_id\":null,\"rate_bps\":300,\"is_inclusive\":true,\"tax_minor\":15}]",
+        ),
+        (
+            None,
+            "[{\"rate_id\":\"r1\",\"rate_bps\":500,\"is_inclusive\":false,\"tax_minor\":35}]",
+        ),
+        (
+            None,
+            "[{\"rate_id\":null,\"rate_bps\":500,\"is_inclusive\":false,\"tax_minor\":35}]",
+        ),
+    ] {
+        let mut conn = fresh();
+        conn.execute(
+            "INSERT INTO tax_rates (id, name, rate_bps, is_default) VALUES ('rate-1', 'Sales Tax', 1000, 1)",
+            [],
+        )
+        .unwrap();
+        let mut sale = sample_sale();
+        sale.lines[0].tax_amount.minor_units = 35;
+        sale.tax_total.minor_units = 35;
+        sale.lines[0].tax_rate_id = tax_rate_id.map(str::to_string);
+        sale.lines[0].tax_breakdown_json = Some(breakdown.to_string());
+        let tx = conn.transaction().unwrap();
+        SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .unwrap_or_else(|e| panic!("breakdown {breakdown:?} must persist: {e:?}"));
+        tx.commit().unwrap();
+        assert_eq!(count_rows(&conn, "sale_lines"), 2);
+    }
+}
+
 /// Modifier-blob invariant: a present, non-empty `modifiers_json`
 /// must decode as the modifier list the KDS fanout reads
 /// (`Vec<KdsModifier>`). That consumer refuses an unreadable blob

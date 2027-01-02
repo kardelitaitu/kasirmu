@@ -460,8 +460,18 @@ impl<'a> SalesRepository<'a> {
         // and a boolean `is_inclusive`, so a row claiming a rate no
         // tax computation could have produced is refused too --
         // otherwise the stored audit trail reports a rate that was
-        // never charged. `None` stays the legacy no-breakdown shape
-        // and is not judged here.
+        // never charged. The row must also name its rate: both
+        // producer arms stamp `rate_id` on every row (the rate's id
+        // string, or `null` for a Lua override), and the DB arm
+        // stamps the first row's id into `tax_rate_id`, so a row
+        // without a string-or-null `rate_id` allocates tax to no
+        // rate a filing consumer can name, and a stamped
+        // `tax_rate_id` disagreeing with the first row stores two
+        // answers to which rate was charged first. The converse is
+        // not judged: import nulls an unknown `tax_rate_id` for FK
+        // reconciliation while keeping the breakdown as the
+        // historical record. `None` stays the legacy no-breakdown
+        // shape and is not judged here.
         for line in &sale.lines {
             let Some(breakdown) = &line.tax_breakdown_json else {
                 continue;
@@ -475,7 +485,18 @@ impl<'a> SalesRepository<'a> {
             let rows: Vec<serde_json::Value> = serde_json::from_str(breakdown)
                 .map_err(|e| refuse(format!("is not a JSON array: {e}")))?;
             let mut allocated: i128 = 0;
+            let mut first_rate_id: Option<Option<&str>> = None;
             for row in &rows {
+                let rate_id = match row.get("rate_id") {
+                    Some(serde_json::Value::Null) => None,
+                    Some(serde_json::Value::String(id)) => Some(id.as_str()),
+                    _ => {
+                        return Err(refuse("has a row without a string-or-null rate_id".into()));
+                    }
+                };
+                if first_rate_id.is_none() {
+                    first_rate_id = Some(rate_id);
+                }
                 let tax_minor = row
                     .get("tax_minor")
                     .and_then(serde_json::Value::as_i64)
@@ -509,6 +530,13 @@ impl<'a> SalesRepository<'a> {
                 return Err(refuse(format!(
                     "allocates {allocated} but the line tax is {}",
                     line.tax_amount.minor_units
+                )));
+            }
+            if let Some(stamped) = &line.tax_rate_id
+                && first_rate_id != Some(Some(stamped.as_str()))
+            {
+                return Err(refuse(format!(
+                    "first row rate_id {first_rate_id:?} disagrees with the line tax_rate_id {stamped:?} the producer stamps from it"
                 )));
             }
         }
