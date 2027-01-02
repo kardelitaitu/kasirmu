@@ -13,6 +13,7 @@ import { MergeTableModal } from './MergeTableModal';
 import { ReservationModal } from './ReservationModal';
 import { TableDetailSummary } from './TableDetailSummary';
 import { TabConflictWarning } from './TabConflictWarning';
+import { ReleaseConfirmation } from './ReleaseConfirmation';
 import { useSectionListState } from './useSectionListState';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -2294,40 +2295,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
               </p>
             )}
 
-            {showReleaseConfirm && activeBill && (
-              <div className="tables-warning-banner">
-                <div className="tables-warning-title">
-                  <Localized id="tables-release-confirm-title" vars={{ amount: formatMoney({ minor_units: activeBill.total_minor, currency: activeBill.currency }) }}>
-                    <span>Table has an active tab ({formatMoney({ minor_units: activeBill.total_minor, currency: activeBill.currency })})</span>
-                  </Localized>
-                </div>
-                <div className="tables-warning-desc">
-                  <Localized id="tables-release-confirm-desc">
-                    <span>Releasing will mark the table as available without closing or settling this unpaid bill. Are you sure?</span>
-                  </Localized>
-                </div>
-                <div className="tables-warning-actions">
-                  <Button
-                    variant="danger"
-                    size="sm"
-                    state={pendingId === selected.id ? 'processing' : 'ready'}
-                    onClick={() => {
-                      setShowReleaseConfirm(false);
-                      void statusAction(selected);
-                    }}
-                  >
-                    <Localized id="tables-confirm-release">
-                      <span>Confirm Release</span>
-                    </Localized>
-                  </Button>
-                  <Button variant="ghost" size="sm" onClick={() => setShowReleaseConfirm(false)}>
-                    <Localized id="cancel">
-                      <span>Cancel</span>
-                    </Localized>
-                  </Button>
-                </div>
-              </div>
-            )}
+            {showReleaseConfirm && activeBill && <ReleaseConfirmation total={{ minor_units: activeBill.total_minor, currency: activeBill.currency }} pending={pendingId === selected.id} onConfirm={() => { setShowReleaseConfirm(false); void statusAction(selected); }} onCancel={() => setShowReleaseConfirm(false)} />}
 
             {showDeleteConfirm && (
               <div className="tables-warning-banner">
