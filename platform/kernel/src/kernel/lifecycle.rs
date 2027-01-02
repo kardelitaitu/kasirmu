@@ -406,6 +406,16 @@ impl Kernel {
     /// Propagates errors from module or service start.
     pub fn start_all(&mut self) -> Result<(), KernelError> {
         if !self.loaded {
+            if self
+                .statuses
+                .values()
+                .any(|status| *status == ModuleStatus::Started)
+            {
+                return Err(KernelError::Internal(
+                    "cannot restart while a module remains Started after incomplete shutdown"
+                        .to_string(),
+                ));
+            }
             self.load_all()?;
         }
 

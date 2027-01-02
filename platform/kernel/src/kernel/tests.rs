@@ -2462,6 +2462,55 @@ fn stop_all_retries_a_service_that_failed_to_stop() {
     assert_eq!(stops.load(Ordering::SeqCst), 2);
 }
 
+/// A failed shutdown must not let start_all report a false healthy restart.
+#[test]
+fn start_all_refuses_when_shutdown_left_a_module_started() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    #[derive(Debug)]
+    struct FailingStopModule {
+        fail_stop: Arc<AtomicBool>,
+    }
+    impl Module for FailingStopModule {
+        fn id(&self) -> &'static str {
+            "failed-shutdown"
+        }
+        fn on_stop(&mut self) -> ModuleResult {
+            if self.fail_stop.load(Ordering::SeqCst) {
+                Err(anyhow::anyhow!("transient shutdown failure"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let fail_stop = Arc::new(AtomicBool::new(true));
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(FailingStopModule {
+            fail_stop: Arc::clone(&fail_stop),
+        }))
+        .unwrap();
+    kernel.start_all().expect("initial start succeeds");
+
+    assert!(kernel.stop_all().is_err(), "failed shutdown must surface");
+    assert_eq!(
+        kernel.module_status("failed-shutdown"),
+        Some(ModuleStatus::Started)
+    );
+
+    let err = kernel
+        .start_all()
+        .expect_err("restart must not claim success while shutdown cleanup is incomplete");
+    assert!(matches!(err, KernelError::Internal(_)));
+
+    fail_stop.store(false, Ordering::SeqCst);
+    kernel.stop_all().expect("cleanup retry succeeds");
+}
+
 #[test]
 fn stop_all_retries_a_module_that_failed_to_stop() {
     use std::sync::{
