@@ -1592,3 +1592,53 @@ async fn audit_chain_verify_tick_global_failure_does_not_mask_a_broken_store() {
          the unreadable store does not"
     );
 }
+
+#[test]
+fn kds_health_cleanup_still_runs_when_the_device_steps_fail_in_the_same_store() {
+    // Within one store the three steps are independent: if the device
+    // table is gone (interrupted migration, hand-edited file), marking
+    // stale and deactivating both fail and log, but order cleanup --
+    // a different table -- must still prune terminal tickets past
+    // retention. The cross-store pin cannot catch an early `continue`
+    // on the first failure, because its broken store has nothing left
+    // to observe; this store does.
+    let (manager, _dir) = daemon_store_manager("kds-within-store");
+    {
+        let conn = manager.open_store("store-g").expect("open the store db");
+        let db = conn.lock().expect("fresh store lock");
+        db.execute_batch(
+            r#"INSERT OR IGNORE INTO sales (id, total_minor, currency, line_count, status)
+                   VALUES ('sale-1', 5000, 'IDR', 1, 'completed');
+               INSERT INTO kds_orders
+                   (id, sale_id, store_id, target_instance_id, status,
+                    items_summary, item_count, display_number, kitchen_zone,
+                    priority, ticket_prefix, received_at)
+               VALUES
+                 ('old-served', 'sale-1', 'default', NULL, 'served',
+                  'Nasi x1', 1, 1, NULL, 0, '', '2020-01-01T00:00:00.000Z'),
+                 ('old-pending', 'sale-1', 'default', NULL, 'pending',
+                  'Soup x1', 1, 2, NULL, 0, '', '2020-01-01T00:00:00.000Z');
+               DROP TABLE kds_devices;"#,
+        )
+        .expect("seed the orders and drop the device table");
+    }
+
+    sweep_kds_health(&manager);
+    let conn = manager.open_store("store-g").expect("re-open the store db");
+    let db = conn.lock().expect("store lock");
+    let orders: Vec<String> = {
+        let mut stmt = db
+            .prepare("SELECT id FROM kds_orders ORDER BY id")
+            .expect("prepare the order read");
+        stmt.query_map([], |row| row.get(0))
+            .expect("run the order read")
+            .map(|row| row.expect("read one order id"))
+            .collect()
+    };
+    assert_eq!(
+        orders,
+        vec!["old-pending".to_string()],
+        "cleanup must prune the old served ticket even though both \
+         device steps failed in this store, and keep the pending one"
+    );
+}
