@@ -90,7 +90,7 @@ import { useTabLeases } from '@/features/sales/hooks/useTabLeases';
 import { bareTableNumber } from '@/features/sales/utils/tableLabel';
 import { buildPreCheckoutBillReceipt } from '@/features/sales/payment/completedSale';
 import { mergePriceConflict, MERGE_PRICE_CONFLICT_IDS, readHeldCartPriceSettings } from './heldCartMergePricing';
-import { heldCartReceiptAmounts, cartLinesMinorUnits } from './tableReceiptAmounts';
+import { heldCartReceiptAmounts, cartLinesMinorUnits, heldCartCurrency } from './tableReceiptAmounts';
 import './TableManagementScreen.css';
 
 export type { TableModalState, TableReservationModalState } from './tableModalState';
@@ -520,7 +520,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       // POS footer uses, then print a breakdown only when it reconciles to the stored
       // total to the minor unit; a tab parked by an older build carries no tax stamp, and
       // there a fabricated tax row would be worse than no rows at all.
-      const currency = full.currency || storeCurrency;
+      const currency = heldCartCurrency(full.currency, storeCurrency);
       const storedTotal: Money = { minor_units: full.total_minor, currency };
       const settings = readHeldCartPriceSettings(full.cart_data);
       const amounts = heldCartReceiptAmounts(
@@ -627,7 +627,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         cart_data: JSON.stringify(parsed),
         item_count: full.item_count,
         total_minor: full.total_minor,
-        currency: full.currency || storeCurrency,
+        currency: heldCartCurrency(full.currency, storeCurrency),
         bill_type: 'open_bill',
         customer_name: tableCustomerName(destTable.name, parsed.customerName),
         ...(full.deduction_location_id ? { deduction_location_id: full.deduction_location_id } : {}),
