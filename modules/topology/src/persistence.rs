@@ -138,12 +138,13 @@ pub fn template_load(
 pub fn template_list(conn: &Connection, topology_key: &str) -> Result<Vec<String>, TopologyError> {
     let prefix = template_key_prefix(topology_key);
     // namespace: cross-vertical read settings granted (template names live in the settings namespace the diagram envelope uses; the prefix-scoped key listing has no settings facade equivalent)
-    let mut stmt = conn.prepare("SELECT key FROM settings WHERE key LIKE ?1 || '%'")?;
+    let mut stmt = conn
+        .prepare("SELECT CAST(key AS BLOB), typeof(key) FROM settings WHERE key LIKE ?1 || '%'")?;
     // `filter_map(|r| r.ok())` silently DROPPED a key it could not read as TEXT.
     // Reachable, and measured: a `TEXT` key holding invalid UTF-8 matches the SQL
     // `LIKE` prefilter above (SQLite TEXT is bytes, and the comparison does not
     // decode), so the row IS produced here -- and then failed this read and
-    // vanished. (A BLOB key cannot reach it: it does not match a TEXT `LIKE`.)
+    // vanished.
     //
     // The panel would then show a shorter list with no error, and every template
     // name comes from this list -- so the merchant sees templates as missing while
@@ -153,16 +154,47 @@ pub fn template_list(conn: &Connection, topology_key: &str) -> Result<Vec<String
     // deliberately reports a CORRUPT VALUE as absent so one bad row cannot brick
     // the panel (:172-174), an unreadable KEY is an error: the list is what the
     // panel is built from, and there is no value to be absent.
-    let names = stmt
-        .query_map(rusqlite::params![prefix], |row| row.get::<_, String>(0))?
-        .collect::<Result<Vec<_>, _>>()?
-        .into_iter()
-        .filter_map(|key| {
-            key.strip_prefix(&prefix)
-                .filter(|name| !name.is_empty() && !name.contains('/'))
-                .map(str::to_owned)
-        })
-        .collect();
+    //
+    // The exact-prefix recheck therefore runs on the raw key bytes,
+    // BEFORE any TEXT decode: the `LIKE` prefilter over-matches
+    // (`%`/`_` in a branch id are wildcards, and `LIKE` is ASCII
+    // case-insensitive), so decoding first would let another
+    // branch's unreadable key fail this branch's list even though
+    // the recheck would have filtered it out unread. Only a key
+    // under THIS branch's exact prefix is decoded -- and one that
+    // is not TEXT, or does not decode, still refuses as above.
+    let keys = stmt
+        .query_map(rusqlite::params![prefix], |row| {
+            Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut names = Vec::new();
+    for (key, key_type) in keys {
+        let Some(name) = key.strip_prefix(prefix.as_bytes()) else {
+            continue;
+        };
+        if key_type != "text" {
+            let stored_type = match key_type.as_str() {
+                "blob" => rusqlite::types::Type::Blob,
+                "integer" => rusqlite::types::Type::Integer,
+                "real" => rusqlite::types::Type::Real,
+                _ => rusqlite::types::Type::Null,
+            };
+            return Err(TopologyError::Db(rusqlite::Error::InvalidColumnType(
+                0,
+                "key".to_string(),
+                stored_type,
+            )));
+        }
+        let name = std::str::from_utf8(name).map_err(|e| {
+            TopologyError::Db(rusqlite::Error::ToSqlConversionFailure(
+                std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()).into(),
+            ))
+        })?;
+        if !name.is_empty() && !name.contains('/') {
+            names.push(name.to_owned());
+        }
+    }
     Ok(sort_template_names(names))
 }
 

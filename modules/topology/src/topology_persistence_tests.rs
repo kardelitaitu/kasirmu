@@ -757,6 +757,51 @@ fn template_list_refuses_an_unreadable_key_instead_of_dropping_it() {
 }
 
 #[test]
+fn template_list_ignores_an_unreadable_key_from_another_branch() {
+    // The LIKE prefilter over-matches by design (`%`/`_` are legal
+    // branch-id characters and LIKE wildcards, and LIKE is ASCII
+    // case-insensitive), so the exact-prefix recheck is what scopes
+    // the list to one branch. That recheck must run BEFORE the key
+    // is decoded as TEXT: decoding first lets another branch's
+    // unreadable template key -- one this branch's list would have
+    // filtered out unread -- fail the whole list, bricking this
+    // branch's template panel over a row it does not own. The
+    // owning branch's list still refuses its own unreadable key
+    // (template_list_refuses_an_unreadable_key_instead_of_dropping_it).
+    let conn = fresh_conn();
+    let payload = serde_json::json!({"v": 1});
+    // (branch whose list must survive, lookalike branch owning the
+    // unreadable key, template saved under the surviving branch)
+    for (mine, other, saved) in [
+        ("main_1", "mainX1", "Setup"),
+        ("main_1", "MAIN_1", "Setup"),
+        ("a%b", "aZZb", "Percent"),
+    ] {
+        let mine_key = topology_setting_key(Some(mine)).unwrap();
+        let other_key = topology_setting_key(Some(other)).unwrap();
+        template_save(&conn, &mine_key, saved, &payload).unwrap();
+        let blob_key = format!("{}tpl.\u{FF}", template_key_prefix(&other_key));
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (CAST(?1 AS BLOB), '{}')",
+            rusqlite::params![blob_key.as_bytes()],
+        )
+        .unwrap();
+
+        assert_eq!(
+            template_list(&conn, &mine_key).unwrap(),
+            vec![saved.to_string()],
+            "branch {mine} must not be bricked by branch {other}'s unreadable key"
+        );
+        let err = template_list(&conn, &other_key)
+            .expect_err("the owning branch still refuses its own unreadable key");
+        assert!(
+            matches!(err, TopologyError::Db(_)),
+            "expected the read failure to surface for branch {other}, got {err:?}"
+        );
+    }
+}
+
+#[test]
 fn template_list_does_not_see_the_diagram_or_runtime_plan() {
     // A branch's diagram lives at `.../topology/main` and its runtime plan at
     // `.../topology-runtime/main`. Neither may surface as a template name.
