@@ -99,14 +99,20 @@ pub(crate) fn kds_status_uplink(
 /// frame with an empty `sale_id` instead. The carried (ticket, line)
 /// pair peers scope the bump by gets the same normalisation as the
 /// sale, and a garbled sale identity is unattributable the same way
-/// a blank one is. Stations stay empty (broadcast), as in
-/// `kds_status_uplink`.
+/// a blank one is. The bump target is judged like the table status
+/// below: core's line writer mints only the `KdsStatus` vocabulary
+/// and every peer's receive door refuses anything else, so a row
+/// carrying an unknown, blank, padded, or garbled `item_status`
+/// publishes nothing rather than a frame every peer refuses while
+/// the local bump answers Ok. Stations stay empty (broadcast), as
+/// in `kds_status_uplink`.
 pub(crate) fn kds_line_bumped_uplink(
     item: &KdsLineItem,
     sale_id: Option<String>,
     terminal_id: Option<String>,
     occurred_at: String,
 ) -> Option<String> {
+    kasirmu_core::KdsStatus::from_str(&item.item_status)?;
     let sale_id = foundation::identity::trimmed_identity_strict_control(sale_id)?;
     let kds_order_id =
         foundation::identity::trimmed_identity_strict_control(Some(item.kds_order_id.clone()))?;

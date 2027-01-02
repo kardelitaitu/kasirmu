@@ -1215,9 +1215,9 @@ rate sync, LAN server), type the credential in again and save. The save goes
 through the typed setter, which encrypts on the way in, so this is a single-key
 targeted conversion with no migration, no batch mutation and no downtime. The five
 setters that do it are `set_sync_api_key`
-(`platform/core/src/settings/typed.rs:517`, encrypting at `:518`),
-`set_sync_terminal_secret` (`:567`, `:568`), `set_pg_sync_password` (`:659`, `:660`),
-`set_rate_sync_api_key` (`:818`, `:819`) and `set_lan_server_psk` (`:955`, `:964`) —
+(`platform/core/src/settings/typed.rs:638`, encrypting at `:639`),
+`set_sync_terminal_secret` (`:679`, `:680`), `set_pg_sync_password` (`:771`, `:772`),
+`set_rate_sync_api_key` (`:942`, `:943`) and `set_lan_server_psk` (`:1143`, `:1152`) —
 and they are the only production call sites of their `encrypt_*` functions, which is
 why following the save is the conversion and no other route is. Re-run
 step 1 afterwards: it is read-only and idempotent, and it is the only evidence that
@@ -1236,14 +1236,14 @@ the sync daemon (`platform/sync/src/daemon.rs:628`, `Settings::set_sync_api_key`
 (`apps/desktop-tauri/src/sync_bootstrap.rs:93`); `set_sync_terminal_secret` from the <!-- dead-ref: ok: verified 2026-10-19; cites Settings::set_sync_api_key at :93 exactly; set_sync_terminal_secret is the NEXT item of the sentence -->
 pairing path at `apps/desktop-tauri/src/sync_bootstrap.rs:574`; `set_pg_sync_password` from <!-- dead-ref: ok: verified 2026-12-31; cites the set_sync_terminal_secret call at :574; the anchor word on that line belongs to the previous clause -->
 `crates/kasirmu-bridge/src/sync.rs:266`. The terminal id and secret persist in one transaction: a failed write leaves the previous pairing untouched and stops bootstrap with the install still unconfigured (`CredentialResolution::LeaveUnconfigured`, `apps/desktop-tauri/src/sync_bootstrap.rs:347,580`) — it must not fall back to label minting, which would persist the URL, a label-minted key and `sync_enabled`, after which no later launch would ever re-pair; the next launch retries pairing instead. The same stop applies when registration was accepted but its credentials came back unusable — a 2xx carrying blank or whitespace/control-bearing credentials, or a body that does not parse (`registration_was_accepted_but_unusable`, `apps/desktop-tauri/src/sync_bootstrap.rs:329`): the registration already rotated the device secret server-side, so label-minting over it would mark the install configured and no later launch would re-pair. Label-mint fallback is reserved for a server that rejects registration, a transport failure, an unreadable device identity, and a terminal-row resolve error. A stored pairing the server itself refuses is repaired in place: when minting with reused stored credentials is refused with 401/403 (`mint_was_refused`, `apps/desktop-tauri/src/sync_bootstrap.rs:314`), bootstrap re-registers once under the same terminal identity, rotating the secret, and mints again; a transient mint failure (e.g. 500) never rotates a stored pairing, and a pairing registered earlier in the same bootstrap run is never re-registered, even when a later probe attempt reads it back as the stored pairing — a refusal of a secret issued seconds earlier is not a stale stored secret, so registration happens at most once per run, fresh or repair. A stored pairing is reused only when it names this device's own terminal row exactly; a pairing copied from another terminal, or stored under the device-id/hostname spelling, no longer counts as resolving — bootstrap logs the mismatch and re-pairs under the current row instead of minting claims for the wrong terminal. Reuse also requires a presentable secret: a stored secret bearing any whitespace or control character (padded or interior — only an all-blank secret reads as absent) is not reused either (`apps/desktop-tauri/src/sync_bootstrap.rs:452`); bootstrap re-pairs under the current row and persists the freshly registered secret instead of presenting a value the server refuses on every launch. When no row resolves and bootstrap mirrors the device into the global terminals table, the pairing names the row that actually covers the device after the mirror — re-resolved, so a row landed by a boot-race auto-register between resolve and mirror is adopted rather than pairing under the mirror's fresh id, which no row answers for and which the next launch would discard, rotating the secret on every boot (`mirror_terminal_row`, `apps/desktop-tauri/src/sync_bootstrap.rs:299-306`); if the mirrored row still does not resolve, bootstrap falls back to the legacy random pairing id (or label minting) instead of pairing under an unresolvable id. The legacy id itself is reused only when presentable: a stored legacy id bearing whitespace or a control character is replaced like an absent one — a fresh UUID is minted and persisted before registration (`legacy_pairing_id`, `apps/desktop-tauri/src/sync_bootstrap.rs:600-603`) — while an unreadable stored id is left untouched and bootstrap falls back to admin-key/open (label) minting rather than minting over it. A terminal-row resolve **error** is not "no row": bootstrap logs it, leaves any stored pairing untouched, and falls back to label minting rather than re-pairing over it. Likewise an accepted (2xx) registration that echoes back a different terminal id than the one requested, or that carries no device secret, is refused whole, never persisted, and never label-minted over (`CredentialResolution::LeaveUnconfigured`, `apps/desktop-tauri/src/sync_bootstrap.rs:557,565`) — the server already created/rotated a secret, so bootstrap leaves the install unconfigured and a later launch re-pairs (an absent echo still pairs under the requested id). Those three keys have a walkable ladder.
-`set_rate_sync_api_key` (`platform/core/src/settings/typed.rs:882`) and
-`set_lan_server_psk` (`platform/core/src/settings/typed.rs:1068`) have **no production
+`set_rate_sync_api_key` (`platform/core/src/settings/typed.rs:961`) and
+`set_lan_server_psk` (`platform/core/src/settings/typed.rs:1194`) have **no production
 caller at all** — the only hits are their own definitions, the never-invoked
 `set_rate_sync_api_key` facade wrapper at `crates/kasirmu-core/src/settings.rs:985`, tests and comments, and
 `crates/kasirmu-core/tests/integration/credential_storage_form.rs:303` already records one of them in
 those terms. So the only production write of `rate_sync.api_key` and `lan_server.psk`
-is `platform/core/src/settings/typed.rs:821` <!-- dead-ref: ok: verified 2026-12-30; :821 IS the Self::set write inside set_rate_sync_api_key; the anchor literal rate_sync.api_key lives in keys.rs --> and
-`platform/core/src/settings/typed.rs:966`, inside setters nobody invokes, while both
+is `platform/core/src/settings/typed.rs:948` <!-- dead-ref: ok: verified 2027-01-02; :948 IS the Self::set write inside set_rate_sync_api_key; the anchor literal rate_sync.api_key lives in keys.rs --> and
+`platform/core/src/settings/typed.rs:1189`, inside setters nobody invokes, while both
 keys are refused by the generic funnel as manager-owned. Debug builds never derive the sync URL from the attested production origin; the loopback auto-provision owns the unconfigured state. If an operator saves sync settings while bootstrap probing/pairing is in flight, the operator configuration wins and bootstrap writes nothing. Credential/body-bearing sync and desktop-link clients ignore environment/system proxies, do not follow redirects, treat 3xx as refusal, and fail closed if the hardened client cannot be built; configure the final origin directly. For those two rows this step
 is a shape to copy, not a lane to walk: there is no in-app re-save to perform, so
 rotate at whoever holds the value and let the lane that owns it write it. Re-run step 1
@@ -1606,7 +1606,7 @@ recovery surface.
 
 A restore is **requested, not performed in-process**. The live connection is an
 `Arc<Mutex<Connection>>` cloned into daemons spawned detached with no handle registry
-(`apps/desktop-tauri/src/lib.rs:121-126`), so an in-process swap would fight every one of them. <!-- dead-ref: ok: :121-126 is the instance-guard acquisition block the sentence names -->
+(`apps/desktop-tauri/src/lib.rs:127-138`), so an in-process swap would fight every one of them. <!-- dead-ref: ok: :127-138 is the instance-guard acquisition block the sentence names -->
 The swap therefore happens at boot, before anything opens the database.
 
 The request is a file beside the live database:
@@ -1779,7 +1779,7 @@ caller logs, and the app starts on the existing database either way.
 | `NothingPending` | No request file — the ordinary boot. | (nothing logged) |
 | `AlreadyClaimed` | A request is pending but another boot holds the lock; this boot leaves it alone. | `warn`: "a restore request is pending but another boot holds the lock; leaving it alone" |
 | `Restored` | The candidate was promoted before the database was opened. | `info`: "pending restore request consumed — the database was replaced before it was opened" |
-| `Refused` | The request exists but was not consumed; the app boots on the existing database. The request normally stays pending; the one exception is a desktop swap failure whose request could not be moved back, where the refusal reason names the archived `.done…` path it remains at. | `error`: "a pending restore request was refused; booting on the existing database and leaving the request in place" |
+| `Refused` | The request exists but was not consumed; the app boots on the existing database. The request normally stays pending; the one exception is a swap failure on either shell whose request could not be moved back, where the refusal reason names the archived `.done…` path it remains at. | `error`: "a pending restore request was refused; booting on the existing database and leaving the request in place" |
 
 > **Where these lines live:** in a log file on the device. Both shells
 > initialise logging in their `setup` closure via
@@ -1819,7 +1819,7 @@ compose: the file §10 protects is a legal restore candidate under §11.
   restore, not a rotation.
 - **`<db>.restore-boot.lock`** — the single-consumer claim:
   `apps/desktop-tauri/src/recovery.rs:38` and the tablet twin
-  `RESTORE_BOOT_LOCK_SUFFIX` at `apps/mobile-tauri/src/recovery.rs:41`.
+  `RESTORE_BOOT_LOCK_SUFFIX` at `apps/mobile-tauri/src/recovery.rs:53`.
 
 > ⚠️ **The lock is `<db>.restore-boot.lock`, not `<db>.restore.lock`.** The design note in
 > `docs/plans/_done/done-manager-codebase-review-checklist.md:112` names `<db>.restore.lock`; the constant that
@@ -1829,7 +1829,7 @@ compose: the file §10 protects is a legal restore candidate under §11.
 The claim is an exclusive OS advisory lock held on the open lock file
 (`try_lock_exclusive`, `platform/instance-guard/src/file_lock.rs:54`), taken by
 `BootLock::acquire` (`apps/desktop-tauri/src/recovery.rs:409`; tablet twin
-`apps/mobile-tauri/src/recovery.rs:349`). The lock lives as long as the boot's open handle:
+`apps/mobile-tauri/src/recovery.rs:416`). The lock lives as long as the boot's open handle:
 it is released on **every** exit path, success or refusal, and by the kernel if the process
 dies. The lock file itself stays on disk on purpose; its mere existence never blocks a later
 boot. Pinned on both shells by `refuses_a_double_boot_holding_the_lock`
@@ -1837,7 +1837,7 @@ boot. Pinned on both shells by `refuses_a_double_boot_holding_the_lock`
 `a_leftover_lock_file_from_a_crashed_boot_does_not_block` (`:276-290`).
 The request file is re-checked *under* the claim (`request_path.is_file()`), so a request
 consumed between the existence check and the lock is not consumed twice
-(`apps/desktop-tauri/src/recovery.rs:128-132`) <!-- dead-ref: ok: verified 2026-12-27; :128-132 IS the re-check-under-claim comment and is_file guard; the checker anchors on archive_request from the next sentence, whose call sits at :172 -->. On desktop the request is archived **before** the swap (`archive_request`, `apps/desktop-tauri/src/recovery.rs:353`, called at `:172`): to `<db>.restore-request.json.done` while that name is free, otherwise to a unique `<db>.restore-request.json.done-<pid>-<nanos>` sibling — an earlier archived request is never overwritten or deleted. If it cannot be archived, the restore refuses before anything is swapped and the request stays pending; if the swap then fails, the request is moved back unless a fresh request occupies the path, in which case the refusal names the archived path. A non-regular candidate (FIFO/device/directory, or a symlink to one) refuses before hashing with `candidate … is not a regular file; refusing to open it`. The tablet still archives after the swap and has no non-regular pre-check.
+(`apps/desktop-tauri/src/recovery.rs:128-132`) <!-- dead-ref: ok: verified 2026-12-27; :128-132 IS the re-check-under-claim comment and is_file guard; the checker anchors on archive_request from the next sentence, whose call sits at :172 -->. On both shells the request is archived **before** the swap (desktop `archive_request`, `apps/desktop-tauri/src/recovery.rs:353`, called at `:172`; tablet `archive_request`, `apps/mobile-tauri/src/recovery.rs:379`): to `<db>.restore-request.json.done` while that name is free, otherwise to a unique `<db>.restore-request.json.done-<pid>-<nanos>` sibling — an earlier archived request is never overwritten or deleted. If it cannot be archived, the restore refuses before anything is swapped and the request stays pending; if the swap then fails, the request is moved back unless a fresh request occupies the path, in which case the refusal names the archived path. A non-regular candidate (FIFO/device/directory, or a symlink to one) refuses before hashing with `candidate … is not a regular file; refusing to open it`. The tablet likewise archives before the swap, and likewise refuses a non-regular candidate before hashing it.
 
 ### 11.6 The one behavioural consequence: a restore is REFUSED, not queued
 
@@ -1884,7 +1884,7 @@ invariant (the `//!` module header at `platform/core/src/database/recovery.rs:22
      newer build, or restore an older generation.
    - "the restore request names the relative path …" or "… a path containing '..'" — the request
      file was hand-edited or written by something else; the boot path treats it as untrusted
-     input (`read_request` at `apps/desktop-tauri/src/recovery.rs:210`; the tablet twin is `read_request` at `apps/mobile-tauri/src/recovery.rs:183`).
+     input (`read_request` at `apps/desktop-tauri/src/recovery.rs:210`; the tablet twin is `read_request` at `apps/mobile-tauri/src/recovery.rs:215`).
    - "cannot open lock file …" or "cannot lock …" — the lock file could not be opened or its
      advisory lock taken (permissions, read-only volume). The request was not attempted.
    - "candidate and destination are the same file …" — the request names the live database itself as its own candidate. It passes validation (it is a valid database), so the promotion step refuses it rather than snapshotting the live database, deleting its WAL sidecars, and renaming a copy of itself over itself. The request stays in place and is not archived as done; delete it or re-prepare against a real backup generation.

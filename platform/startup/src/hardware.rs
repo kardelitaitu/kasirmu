@@ -276,7 +276,9 @@ fn terminal_connection_with_simulation(
             address: address.to_owned(),
         });
     }
-    match (row.connection_type.as_str(), row.transport.as_str()) {
+    let connection_type = row.connection_type.trim().to_ascii_lowercase();
+    let transport = row.transport.trim().to_ascii_lowercase();
+    match (connection_type.as_str(), transport.as_str()) {
         ("wired", "serial" | "usb") => Some(TerminalConnection::Wired {
             port: address.to_owned(),
             baud: kasirmu_hal::drivers::edc::wired::DEFAULT_BAUD,
@@ -291,12 +293,23 @@ fn terminal_connection_with_simulation(
     }
 }
 
+fn normalized_terminal_address(connection: &kasirmu_hal::bootstrap::TerminalConnection) -> &str {
+    match connection {
+        kasirmu_hal::bootstrap::TerminalConnection::Wired { port, .. } => port,
+        kasirmu_hal::bootstrap::TerminalConnection::Wireless { target } => match target {
+            WirelessTarget::Bluetooth(port) | WirelessTarget::Network(port) => port,
+        },
+        kasirmu_hal::bootstrap::TerminalConnection::Loopback { address } => address,
+    }
+}
+
 /// Register every card terminal the operator configured.
 ///
-/// Each row is registered under its own database id, and one row is
+/// Each active row is registered under its own database id, and one row is
 /// additionally bound to [`DEFAULT_TERMINAL_ID`] — the string the EDC
-/// commands look up. Without that alias the commands still resolve `None`,
-/// because a UUID row id is not the name `terminal("default")` asks for.
+/// commands look up. Bindings from a previous registration pass that are absent
+/// from the current rows are removed, including the default alias when no row
+/// can claim it.
 ///
 /// # Which row wins, and why that is no longer the caller's problem
 ///
@@ -322,6 +335,8 @@ pub async fn register_card_terminals(
     rows: &[EdcTerminalConfig],
 ) -> BootstrapReport {
     let mut report = BootstrapReport::default();
+    let mut current_ids = std::collections::HashSet::new();
+    let previous_ids = registry.terminal_ids().await;
     // Carries the identity alongside the connection so the alias registers
     // the same device, not rows[0] which may have been rejected.
     let mut default_terminal: Option<(kasirmu_hal::bootstrap::TerminalConnection, DeviceInfo)> =
@@ -331,6 +346,12 @@ pub async fn register_card_terminals(
     let mut default_key: Option<(&str, &str)> = None;
 
     for row in rows {
+        // Inactive persisted rows are desired-state removals, not devices to
+        // register. Leaving them in the loop keeps a disabled terminal live
+        // across config reloads because `apply_config` only sees the transport.
+        if !row.is_active {
+            continue;
+        }
         let Some(connection) = terminal_connection(row) else {
             report.rejected.push((
                 format!("terminal:{}", row.id),
@@ -341,11 +362,20 @@ pub async fn register_card_terminals(
             ));
             continue;
         };
-        let info = DeviceInfo::new(
-            row.vendor.clone().unwrap_or_else(|| "unknown".into()),
-            row.model.clone().unwrap_or_else(|| "card".into()),
-            &row.address,
-        );
+        current_ids.insert(row.id.clone());
+        let vendor = row
+            .vendor
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("unknown");
+        let model = row
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("card");
+        let info = DeviceInfo::new(vendor, model, normalized_terminal_address(&connection));
         // The earliest-created *registrable* row claims the default id, not
         // merely the first one offered. An unpairable row cannot claim it at
         // all — the `continue` above has already skipped it — so a dead row
@@ -371,6 +401,7 @@ pub async fn register_card_terminals(
     }
 
     if let Some((connection, info)) = default_terminal {
+        current_ids.insert(DEFAULT_TERMINAL_ID.to_string());
         let config = HardwareConfig {
             terminals: vec![TerminalConfig {
                 id: DEFAULT_TERMINAL_ID.to_string(),
@@ -383,6 +414,14 @@ pub async fn register_card_terminals(
             &mut report,
             kasirmu_hal::apply_config(registry, &config).await,
         );
+    }
+
+    // Reconcile this registrar's EDC namespace so removed or invalid rows
+    // cannot remain usable, and clear the default alias when no row claims it.
+    for id in registry.terminal_ids().await {
+        if previous_ids.contains(&id) && !current_ids.contains(&id) {
+            registry.unregister_terminal(&id).await;
+        }
     }
 
     report

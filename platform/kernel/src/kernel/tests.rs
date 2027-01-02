@@ -188,6 +188,58 @@ fn load_all_calls_on_load() {
 }
 
 #[test]
+fn failed_module_load_removes_its_event_bus_handlers() {
+    use foundation::contracts::{DomainEvent, EventHandler};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicI32;
+
+    #[derive(Debug, Clone)]
+    struct LoadEvent;
+    impl DomainEvent for LoadEvent {
+        fn event_name(&self) -> &'static str {
+            "test.load-failure"
+        }
+    }
+    struct LoadHandler(Arc<AtomicI32>);
+    impl EventHandler<LoadEvent> for LoadHandler {
+        fn handle(&self, _event: &LoadEvent) -> ModuleResult {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[derive(Debug)]
+    struct LoadFailure;
+    impl Module for LoadFailure {
+        fn id(&self) -> &'static str {
+            "load-failure-owner"
+        }
+        fn on_load(&mut self) -> ModuleResult {
+            Err(anyhow::anyhow!("load failed after subscription"))
+        }
+    }
+
+    let mut kernel = Kernel::new();
+    let calls = Arc::new(AtomicI32::new(0));
+    kernel.event_bus().subscribe_for_module(
+        "load-failure-owner",
+        "test.load-failure",
+        Box::new(LoadHandler(Arc::clone(&calls))),
+    );
+    kernel.register(Box::new(LoadFailure)).unwrap();
+
+    assert!(kernel.load_all().is_err());
+    assert_eq!(
+        kernel
+            .event_bus()
+            .handler_count_for_module("load-failure-owner"),
+        0
+    );
+    kernel.event_bus().publish(&LoadEvent).unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
 fn load_all_fails_with_no_modules() {
     let mut kernel = Kernel::new();
     let result = kernel.load_all();
@@ -596,10 +648,9 @@ fn stop_module_propagates_lifecycle_error() {
     }
 }
 
-/// A failed single-module stop still completes teardown: the module is marked
-/// stopped and its event handlers are removed, matching stop_all semantics.
+/// A failed single-module stop removes handlers but leaves cleanup retryable.
 #[test]
-fn stop_module_failure_still_marks_stopped_and_unsubscribes() {
+fn stop_module_failure_remains_started_and_unsubscribes() {
     let mut kernel = Kernel::new();
     kernel
         .register(Box::new(TestModule::new("bad").with_fail_stop()))
@@ -608,7 +659,7 @@ fn stop_module_failure_still_marks_stopped_and_unsubscribes() {
 
     let result = kernel.stop_module("bad");
     assert!(result.is_err());
-    assert_eq!(kernel.module_status("bad"), Some(ModuleStatus::Stopped));
+    assert_eq!(kernel.module_status("bad"), Some(ModuleStatus::Started));
 }
 
 #[test]
@@ -2522,6 +2573,55 @@ fn stop_all_retries_a_service_that_failed_to_stop() {
     assert_eq!(stops.load(Ordering::SeqCst), 2);
 }
 
+/// A failed shutdown must not let start_all report a false healthy restart.
+#[test]
+fn start_all_refuses_when_shutdown_left_a_module_started() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    #[derive(Debug)]
+    struct FailingStopModule {
+        fail_stop: Arc<AtomicBool>,
+    }
+    impl Module for FailingStopModule {
+        fn id(&self) -> &'static str {
+            "failed-shutdown"
+        }
+        fn on_stop(&mut self) -> ModuleResult {
+            if self.fail_stop.load(Ordering::SeqCst) {
+                Err(anyhow::anyhow!("transient shutdown failure"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let fail_stop = Arc::new(AtomicBool::new(true));
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(FailingStopModule {
+            fail_stop: Arc::clone(&fail_stop),
+        }))
+        .unwrap();
+    kernel.start_all().expect("initial start succeeds");
+
+    assert!(kernel.stop_all().is_err(), "failed shutdown must surface");
+    assert_eq!(
+        kernel.module_status("failed-shutdown"),
+        Some(ModuleStatus::Started)
+    );
+
+    let err = kernel
+        .start_all()
+        .expect_err("restart must not claim success while shutdown cleanup is incomplete");
+    assert!(matches!(err, KernelError::Internal(_)));
+
+    fail_stop.store(false, Ordering::SeqCst);
+    kernel.stop_all().expect("cleanup retry succeeds");
+}
+
 #[test]
 fn stop_all_retries_a_module_that_failed_to_stop() {
     use std::sync::{
@@ -2575,6 +2675,63 @@ fn stop_all_retries_a_module_that_failed_to_stop() {
     assert_eq!(stops.load(Ordering::SeqCst), 2);
     assert_eq!(
         kernel.module_status("retry-module"),
+        Some(ModuleStatus::Stopped)
+    );
+}
+
+#[test]
+fn stop_module_retries_failed_cleanup_without_losing_handlers() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    #[derive(Debug)]
+    struct RetryStopModule {
+        fail_stop: Arc<AtomicBool>,
+        stops: Arc<AtomicUsize>,
+    }
+    impl Module for RetryStopModule {
+        fn id(&self) -> &'static str {
+            "retry-single-stop"
+        }
+        fn on_load(&mut self) -> ModuleResult {
+            Ok(())
+        }
+        fn on_stop(&mut self) -> ModuleResult {
+            self.stops.fetch_add(1, Ordering::SeqCst);
+            if self.fail_stop.load(Ordering::SeqCst) {
+                Err(anyhow::anyhow!("transient stop failure"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let fail_stop = Arc::new(AtomicBool::new(true));
+    let stops = Arc::new(AtomicUsize::new(0));
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(RetryStopModule {
+            fail_stop: Arc::clone(&fail_stop),
+            stops: Arc::clone(&stops),
+        }))
+        .unwrap();
+    kernel.start_all().expect("start succeeds");
+
+    assert!(kernel.stop_module("retry-single-stop").is_err());
+    assert_eq!(
+        kernel.module_status("retry-single-stop"),
+        Some(ModuleStatus::Started),
+        "failed cleanup must remain eligible for retry"
+    );
+    fail_stop.store(false, Ordering::SeqCst);
+    kernel
+        .stop_module("retry-single-stop")
+        .expect("second stop retries cleanup");
+    assert_eq!(stops.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        kernel.module_status("retry-single-stop"),
         Some(ModuleStatus::Stopped)
     );
 }
@@ -2645,4 +2802,73 @@ fn start_all_retry_skips_services_started_before_a_later_failure() {
         2,
         "failed service should be retried"
     );
+}
+
+#[test]
+fn start_all_refuses_when_shutdown_left_a_service_started() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+
+    #[derive(Debug)]
+    struct RetryStopService {
+        fail_stop: Arc<AtomicBool>,
+        starts: Arc<AtomicUsize>,
+        stops: Arc<AtomicUsize>,
+    }
+    impl Service for RetryStopService {
+        fn id(&self) -> &'static str {
+            "retry-stop-service"
+        }
+        fn start(&mut self) -> ModuleResult {
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn stop(&mut self) -> ModuleResult {
+            self.stops.fetch_add(1, Ordering::SeqCst);
+            if self.fail_stop.load(Ordering::SeqCst) {
+                Err(anyhow::anyhow!("transient service stop failure"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+    let fail_stop = Arc::new(AtomicBool::new(true));
+    let starts = Arc::new(AtomicUsize::new(0));
+    let stops = Arc::new(AtomicUsize::new(0));
+    let mut kernel = Kernel::new();
+    kernel
+        .register(Box::new(TestModule::new("service-restart-module")))
+        .unwrap();
+    kernel.register_service(Box::new(RetryStopService {
+        fail_stop: Arc::clone(&fail_stop),
+        starts: Arc::clone(&starts),
+        stops: Arc::clone(&stops),
+    }));
+    kernel.start_all().expect("initial start succeeds");
+    assert!(
+        kernel.stop_all().is_err(),
+        "failed service stop must surface"
+    );
+    assert!(!kernel.is_loaded());
+    assert!(!kernel.is_started());
+    assert!(
+        kernel.start_all().is_err(),
+        "restart must refuse while an earlier service is still started"
+    );
+    assert_eq!(
+        starts.load(Ordering::SeqCst),
+        1,
+        "service must not start twice"
+    );
+    assert_eq!(
+        stops.load(Ordering::SeqCst),
+        1,
+        "refused restart must not run cleanup"
+    );
+    fail_stop.store(false, Ordering::SeqCst);
+    kernel.stop_all().expect("cleanup retry succeeds");
+    kernel.start_all().expect("restart succeeds after cleanup");
+    assert_eq!(starts.load(Ordering::SeqCst), 2);
 }

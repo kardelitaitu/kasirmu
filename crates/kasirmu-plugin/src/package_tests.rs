@@ -2258,3 +2258,80 @@ fn extract_to_refuses_preexisting_hardlink_at_entry_target() {
         "the outside file sharing the inode must be untouched"
     );
 }
+
+/// Script/migration classification must not depend on extension case.
+/// The Lua loader treats `.LUA`/`.Lua` as scripts (a case-insensitive
+/// filesystem is where merchants copy plugin folders from), so a
+/// package carrying `Main.LUA` classified as `Other` here would
+/// install with its rule silently absent: `scripts()` would not list
+/// it and the flattening extractor would not write it, behind a
+/// successful open. The flattened-collision tracking must use the
+/// same classification, or `a/Run.LUA` beside `b/run.lua` would both
+/// classify as scripts yet flatten to one file on a case-insensitive
+/// filesystem, the second write overwriting the first.
+#[test]
+fn case_variant_script_and_migration_extensions_classify_and_extract() {
+    let manifest = br#"{"id":"case-ext","name":"Case Ext","version":"1.0.0"}"#;
+    let bytes = build_kasirpkg(&[
+        ("manifest.json", manifest),
+        ("Main.LUA", b"-- main"),
+        ("migrations/001_Init.SQL", b"CREATE TABLE t (id);"),
+        ("notes.txt", b"not a script"),
+        ("backup.lua.bak", b"not a script either"),
+    ]);
+    let archive = KasirpkArchive::from_bytes(&bytes, "case-ext.kasirpkg").unwrap();
+    assert_eq!(archive.scripts(), vec!["Main.LUA"]);
+    assert_eq!(archive.migrations(), vec!["001_Init.SQL"]);
+    assert!(archive.has_scripts());
+    assert!(archive.has_migrations());
+
+    let dest = kasirmu_test_support::tempdir();
+    archive.extract_scripts_and_migrations(dest.path()).unwrap();
+    assert_eq!(
+        std::fs::read(dest.path().join("scripts/Main.LUA")).unwrap(),
+        b"-- main"
+    );
+    assert_eq!(
+        std::fs::read(dest.path().join("migrations/001_Init.SQL")).unwrap(),
+        b"CREATE TABLE t (id);"
+    );
+
+    // Flattened case-variant pairs refuse, whichever side carries the
+    // uppercase extension.
+    for (label, bytes) in [
+        (
+            "uppercase-extension script beside lowercase twin",
+            build_kasirpkg(&[
+                ("manifest.json", manifest),
+                ("a/Run.LUA", b"-- first"),
+                ("b/run.lua", b"-- second"),
+            ]),
+        ),
+        (
+            "uppercase-extension migration beside lowercase twin",
+            build_kasirpkg(&[
+                ("manifest.json", manifest),
+                ("a/001.SQL", b"CREATE TABLE a (id);"),
+                ("b/001.sql", b"CREATE TABLE b (id);"),
+            ]),
+        ),
+    ] {
+        let err = KasirpkArchive::from_bytes(&bytes, "case-ext-dup.kasirpkg")
+            .expect_err("flattened case-variant pair must refuse")
+            .to_string();
+        assert!(
+            err.contains("duplicate"),
+            "{label}: refusal must name the duplication, got: {err}"
+        );
+    }
+
+    // Exact duplicate basenames keep the first-wins rule at any case.
+    let exact_dup = build_kasirpkg(&[
+        ("manifest.json", manifest),
+        ("a/run.LUA", b"-- first"),
+        ("b/run.LUA", b"-- second"),
+    ]);
+    let archive = KasirpkArchive::from_bytes(&exact_dup, "case-ext-exact.kasirpkg")
+        .expect("exact duplicate basename keeps the first-wins rule");
+    assert_eq!(archive.read_entry("run.LUA"), Some(&b"-- first"[..]));
+}

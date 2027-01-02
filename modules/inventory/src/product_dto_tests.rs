@@ -1295,6 +1295,7 @@ fn product_dto_refuses_noncanonical_reference_ids() {
 
     let mut pwd = store.get_product("LATTE").unwrap().unwrap();
     pwd.product.category_id = None;
+    pwd.category_name = None;
     pwd.product.default_supplier_id = None;
     let dto = map_pwd_to_dto(&store, Some(pwd))
         .unwrap()
@@ -1341,4 +1342,73 @@ fn map_dto_refuses_a_control_bearing_product_name() {
         .unwrap()
         .expect("a non-ASCII name with interior space must still map");
     assert_eq!(dto.name, "Caff\u{00E9} Latte");
+}
+
+/// Category mirror-agreement guard, twin of the image_hash mirror
+/// guard: `category_name` is the LEFT JOIN display twin of
+/// `products.category_id`, but the DTO forwards only the name
+/// while checkout resolves category tax from the id alone
+/// (`resolve_best_tax_rates_for_sku_at` reads `products.category_id`
+/// and `category_taxes` without touching the `categories` row).
+/// A restored/imported row whose category was deleted with FKs
+/// off (id present, join name absent) therefore renders as
+/// uncategorised on the grid while the till still charges the
+/// deleted category's tax; the reverse shape (name present, id
+/// absent) displays a category whose tax can never resolve and
+/// silently falls through to the default rate. Both must refuse
+/// on both mapping paths; linked and unlinked products map.
+#[test]
+fn map_dto_refuses_a_category_id_and_name_that_disagree() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+
+    // Id present, joined name absent: dangling category reference.
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    assert_eq!(pwd.product.category_id.as_deref(), Some("cat-drinks"));
+    pwd.category_name = None;
+    let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+        .expect_err("a dangling category_id must refuse, not render uncategorised");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "category"),
+        "refusal must name category, got: {err:?}"
+    );
+    let err = map_products_to_dtos(&store, vec![pwd])
+        .expect_err("the batch mapper must refuse a dangling category_id too");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "category"),
+        "batch refusal must name category, got: {err:?}"
+    );
+
+    // Name present, id absent: displayed category tax cannot resolve.
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.category_id = None;
+    assert_eq!(pwd.category_name.as_deref(), Some("Drinks"));
+    let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+        .expect_err("a category name without its id must refuse");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "category"),
+        "refusal must name category, got: {err:?}"
+    );
+    let err = map_products_to_dtos(&store, vec![pwd])
+        .expect_err("the batch mapper must refuse a name without its id too");
+    assert!(
+        matches!(&err, CoreError::Validation { field, .. } if *field == "category"),
+        "batch refusal must name category, got: {err:?}"
+    );
+
+    // Linked (both present) and unlinked (both absent) map verbatim.
+    let pwd = store.get_product("LATTE").unwrap().unwrap();
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("a linked category must still map");
+    assert_eq!(dto.category.as_deref(), Some("Drinks"));
+
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.category_id = None;
+    pwd.category_name = None;
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("an unlinked product must still map");
+    assert_eq!(dto.category, None);
 }

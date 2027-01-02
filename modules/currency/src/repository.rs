@@ -211,24 +211,31 @@ fn canonical_format_setting(
 ///
 /// The write side (`canonical_format_setting`) refuses values
 /// outside the vocabulary, but rows written before that refusal --
-/// or by the platform/core settings setters, which store verbatim
-/// -- can hold a padded or upper-case spelling of a real value.
-/// The getters promise a closed vocabulary and downstream readers
-/// match it exactly, so returning the stored spelling reads as a
-/// different setting: a stored `"COMMA"` decimal separator matches
-/// neither `"dot"` nor `"comma"` and amounts render with the wrong
-/// separator, and a stored `"DOT"` thousands separator ungroups
-/// large amounts. Canonicalise a real value's spelling on read,
-/// like `get_default_currency`; a value outside the vocabulary
-/// entirely stays verbatim so the corrupt setting stays visible
-/// to the operator instead of silently reading as the default.
-fn canonical_stored_format_setting(raw: String, allowed: &[&str]) -> String {
-    let canonical = raw.trim().to_ascii_lowercase();
-    if allowed.contains(&canonical.as_str()) {
-        canonical
-    } else {
-        raw
-    }
+/// or hand-edited since -- can hold a padded or upper-case
+/// spelling of a real value. The getters promise a closed
+/// vocabulary and downstream readers match it exactly, so
+/// returning the stored spelling reads as a different setting: a
+/// stored `"COMMA"` decimal separator matches neither `"dot"` nor
+/// `"comma"` and amounts render with the wrong separator, and a
+/// stored `"DOT"` thousands separator ungroups large amounts.
+/// The strict platform typed getters would refuse `" CODE "`
+/// before normalisation could run, so -- like the bridge
+/// thousands-separator DTO -- read the raw row, normalise, then
+/// validate against the vocabulary: a real value's spelling
+/// canonicalises, a genuinely bogus value still refuses naming
+/// the field instead of silently reading as the default, and an
+/// absent row keeps the setting's default.
+fn stored_format_setting(
+    conn: &Connection,
+    key: &'static str,
+    field: &'static str,
+    default: &'static str,
+    allowed: &[&str],
+) -> Result<String, CurrencyError> {
+    let Some(raw) = platform_core::settings::Settings::get(conn, key)? else {
+        return Ok(default.into());
+    };
+    canonical_format_setting(field, &raw, allowed)
 }
 
 /// Database access repository for currency and exchange-rate data.
@@ -805,8 +812,13 @@ impl<'a> CurrencyRepository<'a> {
 
     /// Get the currency display format: `"symbol"` or `"code"`.
     pub fn get_currency_format(&self) -> Result<String, CurrencyError> {
-        let val = platform_core::settings::Settings::get_currency_format(self.conn)?;
-        Ok(canonical_stored_format_setting(val, &["symbol", "code"]))
+        stored_format_setting(
+            self.conn,
+            platform_core::settings::keys::CURRENCY_FORMAT,
+            "currency_format",
+            "symbol",
+            &["symbol", "code"],
+        )
     }
 
     /// Set the currency display format.
@@ -818,8 +830,13 @@ impl<'a> CurrencyRepository<'a> {
 
     /// Get the currency symbol position: `"prefix"` or `"suffix"`.
     pub fn get_currency_symbol_position(&self) -> Result<String, CurrencyError> {
-        let val = platform_core::settings::Settings::get_currency_symbol_position(self.conn)?;
-        Ok(canonical_stored_format_setting(val, &["prefix", "suffix"]))
+        stored_format_setting(
+            self.conn,
+            platform_core::settings::keys::CURRENCY_SYMBOL_POSITION,
+            "currency_symbol_position",
+            "prefix",
+            &["prefix", "suffix"],
+        )
     }
 
     /// Set the currency symbol position.
@@ -831,8 +848,13 @@ impl<'a> CurrencyRepository<'a> {
 
     /// Get the decimal separator: `"dot"` or `"comma"`.
     pub fn get_currency_decimal_separator(&self) -> Result<String, CurrencyError> {
-        let val = platform_core::settings::Settings::get_currency_decimal_separator(self.conn)?;
-        Ok(canonical_stored_format_setting(val, &["dot", "comma"]))
+        stored_format_setting(
+            self.conn,
+            platform_core::settings::keys::CURRENCY_DECIMAL_SEPARATOR,
+            "currency_decimal_separator",
+            "dot",
+            &["dot", "comma"],
+        )
     }
 
     /// Set the decimal separator.
@@ -844,11 +866,13 @@ impl<'a> CurrencyRepository<'a> {
 
     /// Get the thousands separator: `"comma"`, `"dot"`, `"space"`, or `"none"`.
     pub fn get_currency_thousands_separator(&self) -> Result<String, CurrencyError> {
-        let val = platform_core::settings::Settings::get_currency_thousands_separator(self.conn)?;
-        Ok(canonical_stored_format_setting(
-            val,
+        stored_format_setting(
+            self.conn,
+            platform_core::settings::keys::CURRENCY_THOUSANDS_SEPARATOR,
+            "currency_thousands_separator",
+            "comma",
             &["comma", "dot", "space", "none"],
-        ))
+        )
     }
 
     /// Set the thousands separator.

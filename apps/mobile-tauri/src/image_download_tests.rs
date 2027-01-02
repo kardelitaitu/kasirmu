@@ -434,6 +434,40 @@ fn seed_product(conn: &rusqlite::Connection, product_id: &str) {
 }
 
 #[tokio::test]
+async fn run_cycle_aborts_housekeeping_when_referenced_images_cannot_be_read() {
+    let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
+    {
+        let conn = db.lock().await;
+        conn.execute_batch("DROP TABLE product_images;").unwrap();
+    }
+    let tmp = crate::state::test_scratch_root()
+        .join(format!("oz-img-read-fail-{}", uuid::Uuid::new_v4()));
+    let images = tmp.join("images");
+    std::fs::create_dir_all(&images).unwrap();
+    let stale = images.join("aaaaaaaaaaaaaaaa.webp");
+    std::fs::write(&stale, vec![0u8; 80]).unwrap();
+
+    let mut mgr = ImageDownloadManager::new();
+    mgr.lru = LruTracker::new(10);
+    mgr.run_cycle(&db, &tmp).await;
+
+    assert!(
+        !mgr.seeded,
+        "failed catalog proof must abort before marking the cache seeded"
+    );
+    assert_eq!(
+        mgr.lru.len(),
+        0,
+        "failed catalog proof must not partially apply cache state"
+    );
+    assert!(
+        stale.exists(),
+        "failed catalog proof must not evict unclassified cache files"
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
 async fn run_cycle_noop_when_sync_disabled() {
     let db = tokio::sync::Mutex::new(kasirmu_core::migrations::fresh_db());
     let tmp = crate::state::test_scratch_root().join(format!("oz-id-{}", uuid::Uuid::new_v4()));

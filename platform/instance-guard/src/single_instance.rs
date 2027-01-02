@@ -43,22 +43,16 @@ impl Drop for InstanceGuard {
     fn drop(&mut self) {
         #[cfg(windows)]
         if !self.handle.is_null() {
-            // SAFETY: self.handle is the non-null kernel handle CreateMutexW returned and
-            // no other code closes it. This is the single owner releasing it exactly once,
-            // which is what CloseHandle requires.
+            // SAFETY: CreateMutexW with bInitialOwner=1 gave this thread ownership.
+            // InstanceGuard is intentionally neither Send nor Sync, so Drop runs on the
+            // owning thread as required by ReleaseMutex. The handle is then closed once.
             unsafe {
+                ReleaseMutex(self.handle);
                 CloseHandle(self.handle);
             }
         }
     }
 }
-
-// SAFETY: A Win32 handle names a kernel object owned by this process. The only operation
-// this type performs on it, CloseHandle in Drop, is thread-safe, and the ownership rule
-// above guarantees one guard closes one handle exactly once. Sending the guard between
-// threads therefore transfers that sole ownership rather than granting shared access.
-unsafe impl Send for InstanceGuard {}
-unsafe impl Sync for InstanceGuard {}
 
 /// Why acquiring the single-instance guard failed before contention was established.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,6 +159,7 @@ unsafe extern "system" {
         lpName: WideStrPtr,
     ) -> Handle;
     fn GetLastError() -> Dword;
+    fn ReleaseMutex(hMutex: Handle) -> Bool;
     fn CloseHandle(hObject: Handle) -> Bool;
 }
 
@@ -219,7 +214,7 @@ fn classify_mutex_result(
 /// Convert a handoff deadline to the bounded millisecond value Win32 accepts.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn handoff_timeout_millis(timeout: std::time::Duration) -> u32 {
-    timeout.as_millis().clamp(1, u32::MAX as u128) as u32
+    timeout.as_millis().min(u32::MAX as u128) as u32
 }
 
 /// Bound the contention retry sleep by the remaining acquisition deadline.

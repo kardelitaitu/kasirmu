@@ -160,7 +160,12 @@ pub fn runtime_kds_hardware_targets(
     targets
 }
 
-/// Cross every order with every KDS-to-hardware route, deduplicated.
+/// Cross every order with every KDS-to-hardware route, deduplicated
+/// per (order, hardware endpoint): two KDS instances routed to the
+/// same printer build one job for a ticket, not two identical chits
+/// on that printer (the chit names no station or instance, so a
+/// second copy reads as a second order to cook). The first routed
+/// instance is kept on the surviving job.
 pub fn build_kds_chit_jobs(
     orders: &[KdsOrder],
     kds_instance_ids: &[String],
@@ -171,11 +176,7 @@ pub fn build_kds_chit_jobs(
     let mut jobs = Vec::with_capacity(orders.len() * hardware_targets.len());
     for order in orders {
         for (kds_instance_id, hardware_instance_id) in &hardware_targets {
-            if seen.insert((
-                order.id.as_str(),
-                kds_instance_id.as_str(),
-                hardware_instance_id.as_str(),
-            )) {
+            if seen.insert((order.id.as_str(), hardware_instance_id.as_str())) {
                 jobs.push(KdsChitJob {
                     order_id: order.id.clone(),
                     kds_instance_id: kds_instance_id.clone(),

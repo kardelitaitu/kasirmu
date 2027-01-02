@@ -886,7 +886,7 @@ fn a_garbled_stamp_status_change_is_not_rebroadcast_to_peers() {
         width: 80.0,
         height: 80.0,
         status: "occupied".to_string(),
-        active_sale_id: None,
+        active_sale_id: Some("sale-1".to_string()),
         section: String::default(),
         active: true,
         sort_order: 0,
@@ -1152,6 +1152,99 @@ fn a_status_change_with_a_garbled_stamp_neither_applies_nor_wedges_the_table() {
         .expect("read back")
         .expect("the row exists");
     assert_eq!(row.status, "cleaning");
+}
+
+#[test]
+fn a_status_change_with_an_unknown_or_inconsistent_pair_is_refused_whole() {
+    use kasirmu_lan::TableStatusChanged;
+
+    // Core's remote apply judges only the status vocabulary and
+    // writes (status, active_sale_id) verbatim, so an occupied row
+    // with no sale wedged this floor plan occupied-yet-unopenable
+    // and a free status carrying a link wedged it free-yet-owned
+    // (shown available, refused by assign as held). A garbled sale
+    // link is matched verbatim downstream and names no sale a peer
+    // holds, and an unknown status is a frame no producer mints.
+    // Core's doors never mint any of these shapes (occupied is
+    // reached only through assign, which links the sale), so the
+    // receive arm refuses them whole -- nothing applied, announced,
+    // or re-broadcast -- like the garbled stamp above. Consistent
+    // pairs still apply.
+    let probe = UplinkProbe::new();
+    let conn = probe.manager.open_store("store-pos").expect("open a store");
+    // The consistent occupied leg links a sale this store holds:
+    // active_sale_id references sales(id), so a link to a sale the
+    // store never received cannot land regardless of the pair gate.
+    let sale_id = {
+        let db = conn.lock().expect("lock the store");
+        let store = kasirmu_core::db::Store::new(&db);
+        store
+            .create_table(&lan_table("T1", "Table 1"))
+            .expect("create the table");
+        let cart = kasirmu_core::Cart::new("USD".parse().expect("currency"));
+        let sale = kasirmu_core::Sale::from_cart(&cart).expect("a sale");
+        store.create_sale(&sale).expect("create the sale");
+        sale.id
+    };
+    let frame = |status: &str, sale: Option<&str>, secs: i64| {
+        let mut remote = lan_table("T1", "Table 1");
+        remote.status = status.to_string();
+        remote.active_sale_id = sale.map(str::to_string);
+        let occurred_at = (chrono::Utc::now() + chrono::Duration::seconds(secs))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        serde_json::to_string(&TableSyncEvent::StatusChanged(TableStatusChanged {
+            table: remote,
+            occurred_at,
+        }))
+        .expect("wire form")
+    };
+    for (status, sale) in [
+        ("occupied", None),
+        ("available", Some("sale-1")),
+        ("reserved", Some("sale-1")),
+        ("cleaning", Some("sale-1")),
+        ("seated", None),
+        (" occupied", Some("sale-1")),
+        ("occupied", Some(" sale-1 ")),
+        ("occupied", Some("")),
+    ] {
+        probe.run(&frame(status, sale, 60));
+        assert!(
+            probe.emit_names().is_empty(),
+            "status {status:?} with sale link {sale:?} must announce nothing"
+        );
+        assert_eq!(
+            probe.broadcast_count(),
+            0,
+            "status {status:?} with sale link {sale:?} must not be forwarded"
+        );
+        let db = conn.lock().expect("lock the store");
+        let row = kasirmu_core::db::Store::new(&db)
+            .get_table("T1")
+            .expect("read back")
+            .expect("the row exists");
+        assert_eq!(row.status, "available", "{status:?}/{sale:?} applied");
+        assert_eq!(row.active_sale_id, None, "{status:?}/{sale:?} applied");
+    }
+    // Consistent pairs still land: occupied with its sale, then the
+    // release back to available with no link.
+    probe.run(&frame("occupied", Some(&sale_id), 120));
+    assert_eq!(
+        probe.emit_names(),
+        vec![
+            "tables:status-changed".to_string(),
+            "tabs:changed".to_string()
+        ]
+    );
+    probe.run(&frame("available", None, 180));
+    assert_eq!(probe.broadcast_count(), 2);
+    let db = conn.lock().expect("lock the store");
+    let row = kasirmu_core::db::Store::new(&db)
+        .get_table("T1")
+        .expect("read back")
+        .expect("the row exists");
+    assert_eq!(row.status, "available");
+    assert_eq!(row.active_sale_id, None);
 }
 
 #[test]
@@ -1794,6 +1887,69 @@ fn table_discovery_withholds_peer_refused_rows_and_publishes_the_rest() {
         ids,
         vec!["t-blank-stamps", "t-good"],
         "only the peer-acceptable tables publish: {states:?}"
+    );
+}
+
+#[test]
+fn table_discovery_withholds_inconsistent_status_sale_pairs() {
+    // The receive arm refuses a replicated (status, active_sale_id)
+    // pair no producer mints whole: occupied with no sale wedges the
+    // floor plan occupied-yet-unopenable, and a free status carrying
+    // a link wedges it free-yet-owned, because core writes the pair
+    // verbatim judging only the status vocabulary. The discovery
+    // snapshot is the producer twin of that wire: a legacy or
+    // hand-edited local row holding such a pair must be withheld
+    // here, or this terminal publishes the wedge to every peer on
+    // every reconnect -- and a peer that gates the pair whole-batch
+    // would refuse the healthy tables beside it. Consistent pairs
+    // (occupied with its sale, reserved/cleaning/available with no
+    // link) still publish.
+    let (manager, _dir) = lan_store_manager("pair-gate");
+    let conn = manager.open_store("store-a").expect("open store");
+    {
+        let guard = conn.lock().expect("lock");
+        let store = kasirmu_core::db::Store::new(&guard);
+        for (id, name) in [
+            ("t-occupied-no-sale", "OccupiedNoSale"),
+            ("t-available-with-sale", "AvailableWithSale"),
+            ("t-reserved-with-sale", "ReservedWithSale"),
+            ("t-cleaning-with-sale", "CleaningWithSale"),
+            ("t-occupied-with-sale", "OccupiedWithSale"),
+            ("t-reserved-no-sale", "ReservedNoSale"),
+            ("t-available-no-sale", "AvailableNoSale"),
+        ] {
+            store
+                .create_table(&lan_table(id, name))
+                .expect("create a table");
+        }
+        guard
+            .execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 UPDATE tables SET status = 'occupied' WHERE id = 't-occupied-no-sale';
+                 UPDATE tables SET active_sale_id = 'sale-1'
+                     WHERE id = 't-available-with-sale';
+                 UPDATE tables SET status = 'reserved', active_sale_id = 'sale-1'
+                     WHERE id = 't-reserved-with-sale';
+                 UPDATE tables SET status = 'cleaning', active_sale_id = 'sale-1'
+                     WHERE id = 't-cleaning-with-sale';
+                 UPDATE tables SET status = 'occupied', active_sale_id = 'sale-1'
+                     WHERE id = 't-occupied-with-sale';
+                 UPDATE tables SET status = 'reserved' WHERE id = 't-reserved-no-sale';",
+            )
+            .expect("garble pairs the way a legacy database could hold them");
+    }
+
+    let states = super::collect_table_states(&manager);
+    let mut ids: Vec<&str> = states.iter().map(|t| t.id.as_str()).collect();
+    ids.sort_unstable();
+    assert_eq!(
+        ids,
+        vec![
+            "t-available-no-sale",
+            "t-occupied-with-sale",
+            "t-reserved-no-sale"
+        ],
+        "only consistent (status, active_sale_id) pairs publish: {states:?}"
     );
 }
 

@@ -3005,3 +3005,145 @@ fn scope_policy_scoped_all_all_caller_must_not_grant_org_wide() {
     )
     .expect("an org-wide assignment holder may grant org-wide scope");
 }
+
+#[test]
+fn duplicate_owner_rows_do_not_inflate_the_last_owner_count() {
+    // The repository doors refuse two live rows carrying one id as an
+    // ambiguous identity (a rebuilt/restored table outside the
+    // writers), but the last-owner count read `list_users` per ROW:
+    // a duplicated sole Owner counted twice, so an Admin could demote
+    // or deactivate that id — the write updates by id, both rows at
+    // once — and leave zero effective Owners behind a guard that
+    // believed a second one remained. An id carried by more than one
+    // live row proves no Owner, the same verdict an unreadable
+    // assignment gets; the owner spelling stays protected by the
+    // guard's zero-effective arm until the rows are repaired.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-admin', 'admin', 'hash', 'Admin', 'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         PRAGMA foreign_keys = OFF;
+         CREATE TABLE users_rebuilt (
+             id TEXT, username TEXT NOT NULL,
+             pin_hash TEXT NOT NULL, display_name TEXT NOT NULL,
+             role_id TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1,
+             created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
+             deleted_at TEXT
+         );
+         INSERT INTO users_rebuilt (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at, deleted_at)
+             SELECT id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at, deleted_at FROM users;
+         DROP TABLE users;
+         ALTER TABLE users_rebuilt RENAME TO users;
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-owner', 'owner-twin', 'hash', 'Owner Twin', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    for (role, active, what) in [
+        ("role-lite", true, "demote"),
+        ("role-owner", false, "deactivate"),
+    ] {
+        let err =
+            enforce_role_assignment_policy(&store, "user-admin", Some("user-owner"), role, active)
+                .expect_err("duplicated sole Owner must stay protected");
+        assert!(
+            matches!(&err, StaffPolicyError::PermissionDenied(msg)
+                if msg == "cannot deactivate or demote the last active Owner"),
+            "{what}: got {err:?}"
+        );
+    }
+
+    // A second, unambiguous Owner is the one effective Owner: it is
+    // protected itself, and demoting the ambiguous id no longer
+    // needs the zero-effective arm — the guard is not frozen by the
+    // duplicate rows, it just refuses to count them.
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-owner-2', 'owner2', 'hash', 'Owner Two', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let err = enforce_role_assignment_policy(
+        &store,
+        "user-admin",
+        Some("user-owner-2"),
+        "role-lite",
+        true,
+    )
+    .expect_err("the unambiguous Owner is the sole effective Owner");
+    assert!(
+        matches!(&err, StaffPolicyError::PermissionDenied(msg)
+            if msg == "cannot deactivate or demote the last active Owner"),
+        "got {err:?}"
+    );
+    enforce_role_assignment_policy(&store, "user-admin", Some("user-owner"), "role-lite", true)
+        .expect("demoting the ambiguous id is allowed once a real Owner remains");
+}
+
+#[test]
+fn unreadable_grants_caller_role_holds_no_staff_reach() {
+    // Twin of the trashed/missing-role reach refusal: a live role
+    // whose stored grants cannot be read authorizes nothing at the
+    // gate (`permission_keys` collapses malformed JSON to the empty
+    // set), and every other grant-deciding door judges it
+    // unprovable rather than empty. Restricted reach checked only
+    // that the role row is live, so the scope policy alone still
+    // let such a caller administer every account inside its
+    // assignment. A readable empty grant set is different — proven
+    // empty, with the permission gate deciding what its holder may
+    // do — so it keeps its reach.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-target', 'target', 'hash', 'Target', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id) VALUES
+            ('user-cashier', 'role-lite', 'scoped', 'list', 'list', 'organization', NULL),
+            ('user-target',  'role-lite', 'scoped', 'list', 'list', 'organization', NULL);
+         INSERT INTO assignment_branches (assignment_user_id, branch_id) VALUES
+            ('user-cashier', 'b1'), ('user-target', 'b1');
+         INSERT INTO assignment_workspaces (assignment_user_id, workspace_key) VALUES
+            ('user-cashier', 'retail-pos'), ('user-target', 'retail-pos');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    // Positive control while the caller's grants are readable.
+    enforce_staff_scope_policy(&store, "user-cashier", Some("user-target"), None)
+        .expect("readable restricted caller reaches the covered target");
+
+    // A mixed array can hide a grant behind the parse failure; the
+    // row is live, but nothing about its grants is provable.
+    conn.execute(
+        "UPDATE roles SET permissions = '[\"staff:update\", 1]' WHERE id = 'role-lite'",
+        [],
+    )
+    .unwrap();
+    let denied = caller_staff_reach(&store, "user-cashier");
+    assert!(
+        matches!(&denied, Err(StaffPolicyError::PermissionDenied(msg))
+            if msg == STAFF_SCOPE_REFUSAL),
+        "unreadable-grants caller role must hold no reach, got {denied:?}"
+    );
+    let denied = enforce_staff_scope_policy(&store, "user-cashier", Some("user-target"), None);
+    assert!(
+        matches!(&denied, Err(StaffPolicyError::PermissionDenied(msg))
+            if msg == STAFF_SCOPE_REFUSAL),
+        "unreadable-grants caller role must administer nobody, got {denied:?}"
+    );
+
+    // Readable-but-empty is proven, not unprovable: reach returns,
+    // and the permission gate remains the door that denies its
+    // holder any staff write.
+    conn.execute(
+        "UPDATE roles SET permissions = '[]' WHERE id = 'role-lite'",
+        [],
+    )
+    .unwrap();
+    assert!(
+        caller_staff_reach(&store, "user-cashier")
+            .unwrap()
+            .is_some(),
+        "readable empty grants keep restricted reach"
+    );
+}

@@ -195,6 +195,31 @@ impl TerminalProfile {
     /// exists, `Ok(None)` if the file is missing (caller should use
     /// defaults), or `Err` on read/parse failure.
     pub fn load(path: &Path) -> Result<Option<Self>, PlatformError> {
+        match Self::load_file(path) {
+            Ok(Some(profile)) => Ok(Some(profile)),
+            Ok(None) => Self::load_backup(path),
+            Err(primary_error) => match Self::load_backup(path) {
+                Ok(Some(profile)) => Ok(Some(profile)),
+                Ok(None) | Err(_) => Err(primary_error),
+            },
+        }
+    }
+
+    fn load_backup(path: &Path) -> Result<Option<Self>, PlatformError> {
+        let backup_path = path.with_extension("bak");
+        let profile = Self::load_file(&backup_path)?;
+        if profile.is_some() {
+            fs::rename(&backup_path, path).map_err(|e| {
+                PlatformError::Internal(format!(
+                    "failed to restore terminal profile backup {}: {e}",
+                    backup_path.display()
+                ))
+            })?;
+        }
+        Ok(profile)
+    }
+
+    fn load_file(path: &Path) -> Result<Option<Self>, PlatformError> {
         match fs::read_to_string(path) {
             Ok(json) => {
                 // PC4: require a JSON object before the typed parse. The

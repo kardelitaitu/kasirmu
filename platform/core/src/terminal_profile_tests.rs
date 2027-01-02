@@ -221,6 +221,26 @@ fn multiple_terminals_have_separate_profiles() {
 // ── PC4 pins: corrupt/unreadable profiles and serde edges ────────
 
 #[test]
+fn load_recovers_previous_profile_after_interrupted_save() {
+    let dir = temp_dir();
+    let path = TerminalProfile::profile_path(dir.path(), "interrupted");
+    let previous = TerminalProfile {
+        printer_connection: "usb".into(),
+        ..Default::default()
+    };
+    previous.save(&path).unwrap();
+
+    let backup = path.with_extension("bak");
+    std::fs::rename(&path, &backup).unwrap();
+    std::fs::write(&path, b"{ truncated replacement").unwrap();
+
+    let loaded = TerminalProfile::load(&path).unwrap().unwrap();
+    assert_eq!(loaded, previous);
+    assert!(path.exists(), "recovery restores the usable profile");
+    assert!(!backup.exists(), "recovery consumes the stale backup");
+}
+
+#[test]
 fn pc4_load_corrupt_json_is_err_not_none() {
     // Missing is Ok(None) (caller uses defaults); present-but-corrupt
     // is Err, so a damaged profile is never silently replaced by

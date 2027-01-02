@@ -21,7 +21,7 @@ startup crate that had to allow its own deny would misstate its stance, so the
 | Item | What it does |
 |---|---|
 | `acquire()` | Claim the instance. Call it first in the shell entry point. |
-| `Acquisition` | The result. `Acquisition::AlreadyRunning` means exit the process. |
+| `Acquisition` / `AcquisitionError` | The result. `AlreadyRunning` means exit 0; `Failed(AcquisitionError::MutexCreationFailed(code))` means the OS could not create/open the named mutex — not contention — and both shells print `failed to acquire single-instance guard: …` to stderr (tracing is not yet initialised) and exit 1. |
 | `InstanceGuard` | Holds the claim for the process lifetime. |
 | `try_lock_exclusive`, `ExclusiveFileLock`, `FileLockError` | Cross-platform exclusive advisory file lock (`flock` / `LockFileEx`), released when the handle closes or the process dies. |
 | `single_instance::PRIMARY_INSTANCE_MUTEX_NAME` | The stable Windows mutex identity (cross-version contract, below). |
@@ -31,7 +31,8 @@ startup crate that had to allow its own deny would misstate its stance, so the
 
 - **Acquire before the runtime, not after.** Both shells do this; a new shell must
   too.
-- **`AlreadyRunning` is an exit, not an error to retry.**
+- **`AlreadyRunning` is an exit, not an error to retry.** A null `CreateMutexW` handle is never reported as contention: it answers `Failed` with the `GetLastError` code (pinned by `mutex_creation_failure_is_not_classified_as_contention`).
+- **Dropping the Windows guard releases ownership, on the acquiring thread.** `InstanceGuard` owns the mutex (`CreateMutexW` `bInitialOwner=1`); drop calls `ReleaseMutex` then `CloseHandle`, so a later launch in the same session can acquire. The guard is neither `Send` nor `Sync` on Windows (raw handle) and must be dropped on the thread that acquired it, as `ReleaseMutex` requires. A handle from an already-exists result is not owned and is only closed. Pinned by `test_mutex_acquisition_and_release` (Windows-only).
 - `#![deny(unsafe_op_in_unsafe_fn)]` at the crate root. This is the one crate
   under `platform/` that may carry `unsafe`, and the reason is documented in its
   module doc.
@@ -42,7 +43,7 @@ startup crate that had to allow its own deny would misstate its stance, so the
   It is pinned by test on every platform.
 - **The Windows argument handoff is time-bounded.** The second launch sends
   `WM_COPYDATA` via `SendMessageTimeoutW` with `SMTO_ABORTIFHUNG` and only the
-  remainder of the 2 s acquisition budget (clamped to at least 1 ms), so a hung
+  remainder of the 2 s acquisition budget (a zero remainder stays zero, never rounded up to 1 ms; the contention retry sleep is likewise capped at the remaining budget, 50 ms at most, so acquisition cannot overshoot the deadline — pinned by `acquisition_retry_delay_never_exceeds_remaining_timeout`), so a hung
   primary cannot block the secondary launch indefinitely; the send result is not
   checked and the secondary still exits as `AlreadyRunning`, so a timed-out
   handoff loses the forwarded arguments rather than delaying exit.

@@ -375,11 +375,14 @@ impl Kernel {
                 ))
             })?;
             debug!(module = id, "loading module");
-            module.on_load().map_err(|e| KernelError::LifecycleError {
-                module: id,
-                operation: "load",
-                source: e,
-            })?;
+            if let Err(source) = module.on_load() {
+                self.event_bus.unsubscribe_module(id);
+                return Err(KernelError::LifecycleError {
+                    module: id,
+                    operation: "load",
+                    source,
+                });
+            }
             // Phase 2: hand the module its (capability-scoped) context. The
             // borrow is released before the status update because the status
             // map and modules map are disjoint fields, but Rust's borrow
@@ -428,6 +431,22 @@ impl Kernel {
             ));
         }
         if !self.loaded {
+            if self
+                .statuses
+                .values()
+                .any(|status| *status == ModuleStatus::Started)
+            {
+                return Err(KernelError::Internal(
+                    "cannot restart while a module remains Started after incomplete shutdown"
+                        .to_string(),
+                ));
+            }
+            if !self.started_service_indices.is_empty() {
+                return Err(KernelError::Internal(
+                    "cannot restart while a service remains started after incomplete shutdown"
+                        .to_string(),
+                ));
+            }
             self.load_all()?;
         }
 
@@ -942,16 +961,18 @@ impl Kernel {
             operation: "stop",
             source: e,
         });
-        // Complete teardown even when on_stop fails: handlers must be
-        // removed and the status must leave Started so a failed cleanup
-        // cannot leave a module receiving events forever. Unlike
-        // stop_all, which keeps a failed module Started so a later
-        // stop_all can retry it, this marks Stopped -- so callers must
-        // judge the returned error kind, not the status, to tell a
-        // failed on_stop from an already-stopped refusal.
+        // Remove handlers even when on_stop fails so the module cannot
+        // receive events during cleanup. Preserve Started on failure --
+        // matching stop_all -- so the caller can retry on_stop; only
+        // successful cleanup transitions to Stopped. The returned
+        // LifecycleError, as opposed to the Internal not-Started
+        // refusal above, tells a failed on_stop apart from a module
+        // that was never Started in the first place.
         self.event_bus.unsubscribe_module(id);
-        self.statuses.insert(id, ModuleStatus::Stopped);
-        info!(module = id, "single module stopped");
+        if stop_result.is_ok() {
+            self.statuses.insert(id, ModuleStatus::Stopped);
+            info!(module = id, "single module stopped");
+        }
         stop_result
     }
 

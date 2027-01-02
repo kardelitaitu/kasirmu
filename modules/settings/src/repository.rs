@@ -202,8 +202,12 @@ impl<'a> SettingsRepository<'a> {
     /// `manager_owned_key_refusal` exactly as the generic doors on
     /// both shells do. Device-bound identity keys
     /// (`sync_terminal_id`, `machine_id`, `hardware_fingerprint`)
-    /// refuse on write too, asking platform-core's `device_base`:
-    /// with no permission check here, this door must not
+    /// refuse on write too, asking platform-core's `device_base`,
+    /// scoped spellings included (`machine_id:{tenant}` is the same
+    /// identity under a suffix the identity predicate is blind to,
+    /// and the portable-package exclusion asks that same predicate,
+    /// so an admitted scoped row would export where the exact name
+    /// cannot): with no permission check here, this door must not
     /// re-identity the install. Peer-named hazard keys
     /// (`sync_server_url`, `pg_sync.*`, report/cloud-export
     /// destinations, revocation/attestation families) refuse as
@@ -284,11 +288,20 @@ impl<'a> SettingsRepository<'a> {
         // cleartext half of the client-credentials pair,
         // `machine_id` a KDF factor, `hardware_fingerprint` the
         // trial/licence identity — writing any of them through this
-        // unpermissioned mirror re-identities the install. The CLI
-        // settings door refuses them as never writable; reads are
-        // unaffected, matching the canonical `get_setting` surface
-        // where identifiers are not credentials.
-        if let Some(canonical) = device_base(key) {
+        // unpermissioned mirror re-identities the install. The
+        // scoped spelling is the same identity under a tenant
+        // suffix, as with credentials in `validate_key`:
+        // `device_base` is deliberately suffix-blind, and the
+        // portable-package exclusion asks that same predicate, so
+        // an admitted `machine_id:{tenant}` row would export this
+        // install's KDF factor in a package the exact name can
+        // never enter. Ask the same predicate about the base
+        // before the first colon. The CLI settings door refuses
+        // them as never writable; reads are unaffected, matching
+        // the canonical `get_setting` surface where identifiers
+        // are not credentials.
+        let scoped_base = key.split_once(':').map(|(base, _scope)| base);
+        if let Some(canonical) = device_base(key).or_else(|| scoped_base.and_then(device_base)) {
             return Err(SettingsError::validation(
                 "key",
                 format!(
@@ -306,11 +319,23 @@ impl<'a> SettingsRepository<'a> {
         // revocation and attestation state. With no permission
         // check and no ingest policy, this mirror's caller is
         // untrusted-equivalent, so it gets the RemoteSync answer.
-        // The typed keys are exempt: the `credit.` hazard prefix
-        // exists for the peer lane, and the canonical typed-value
-        // gate below already governs `credit.max_limit` and
-        // `credit.reminder_interval` on this door.
-        if is_peer_named_hazard_key(key) && !TYPED_KEYS.contains(&key) {
+        // The scoped spelling is the same destination under a tenant
+        // suffix, as with credentials and device identity above:
+        // the predicate is deliberately suffix-blind, so its
+        // exact-name singletons (`sync_server_url:{tenant}`,
+        // `report_schedule:{tenant}`) slipped past while the prefix
+        // families already refused -- and the destination-bearing
+        // export predicate matches exact names only, so an admitted
+        // scoped row would export where the exact name cannot. Ask
+        // the same predicate about the base before the first colon.
+        // The typed keys are exempt, exact spelling only: the
+        // `credit.` hazard prefix exists for the peer lane, and the
+        // canonical typed-value gate below already governs
+        // `credit.max_limit` and `credit.reminder_interval` on this
+        // door; a scoped credit name is not that door.
+        let peer_hazard =
+            is_peer_named_hazard_key(key) || scoped_base.is_some_and(is_peer_named_hazard_key);
+        if peer_hazard && !TYPED_KEYS.contains(&key) {
             return Err(SettingsError::validation(
                 "key",
                 format!(

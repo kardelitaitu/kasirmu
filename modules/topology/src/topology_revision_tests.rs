@@ -1888,3 +1888,81 @@ fn duplicate_revision_rows_refuse_instead_of_first_row_wins() {
         "ambiguous identity refusal, got {err:?}"
     );
 }
+
+/// The pin door is the mutation twin of the load door above: two
+/// rows carrying one (branch_id, revision) identity must refuse as
+/// ambiguous instead of pinning BOTH rows and reporting
+/// `restorable` from whichever row the read-back happens to visit
+/// first. The rows can disagree on the diagram, so a first-row
+/// answer can promise a restorable known-good snapshot the other
+/// row does not hold, and pinning both exempts an ambiguous
+/// identity from retention forever. Refusal must mutate neither
+/// row, in either direction.
+#[test]
+fn pinning_duplicate_revision_rows_refuses_and_mutates_neither() {
+    let conn = fresh_conn();
+    rebuild_revisions_table(&conn, "BINARY", false);
+    insert_revision_row(&conn, "row-1", "branch-case", 1);
+    insert_revision_row(&conn, "row-2", "branch-case", 1);
+    // The twins disagree on restorability: row-2 is deflated.
+    conn.execute(
+        "UPDATE topology_revisions SET diagram = NULL WHERE id = 'row-2'",
+        [],
+    )
+    .unwrap();
+
+    let pinned_flags = |conn: &rusqlite::Connection| -> Vec<i64> {
+        let mut stmt = conn
+            .prepare("SELECT pinned FROM topology_revisions ORDER BY id")
+            .unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+
+    let err = set_topology_revision_pinned(&conn, "branch-case", 1, true)
+        .expect_err("duplicate revision identity must refuse, not pin both rows");
+    assert!(
+        matches!(err, TopologyError::Invalid(_)),
+        "ambiguous identity refusal, got {err:?}"
+    );
+    assert_eq!(
+        pinned_flags(&conn),
+        vec![0, 0],
+        "a refused pin must mutate neither ambiguous row"
+    );
+
+    // Unpinning is the same door: with both rows pinned by hand, an
+    // unpin must likewise refuse and leave both flags untouched.
+    conn.execute("UPDATE topology_revisions SET pinned = 1", [])
+        .unwrap();
+    let err = set_topology_revision_pinned(&conn, "branch-case", 1, false)
+        .expect_err("duplicate revision identity must refuse, not unpin both rows");
+    assert!(
+        matches!(err, TopologyError::Invalid(_)),
+        "ambiguous identity refusal, got {err:?}"
+    );
+    assert_eq!(
+        pinned_flags(&conn),
+        vec![1, 1],
+        "a refused unpin must mutate neither ambiguous row"
+    );
+
+    // The duplicate probe itself matches identity exactly: under a
+    // rebuilt `COLLATE NOCASE` table, a case-variant branch row at
+    // the same revision is a DIFFERENT branch, not a duplicate, so
+    // pinning the exact spelling succeeds and touches only it.
+    let conn = fresh_conn();
+    rebuild_revisions_table(&conn, "NOCASE", false);
+    insert_revision_row(&conn, "row-1", "branch-case", 1);
+    insert_revision_row(&conn, "row-2", "BRANCH-CASE", 1);
+    let result = set_topology_revision_pinned(&conn, "branch-case", 1, true)
+        .expect("case-variant twin is not a duplicate of the exact branch");
+    assert_eq!(result.status, "updated");
+    assert_eq!(
+        pinned_flags(&conn),
+        vec![1, 0],
+        "only the exact branch row is pinned"
+    );
+}

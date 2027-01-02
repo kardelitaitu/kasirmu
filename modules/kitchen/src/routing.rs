@@ -44,7 +44,7 @@ use crate::error::KitchenError;
 /// padded/control matcher or station spelling that bears on a line
 /// of this order, when a line's stored product `category_id` is
 /// padded/control-bearing and an active category rule naming its
-/// trimmed spelling would win or tie-break the line if it were
+/// bearing core would win or tie-break the line if it were
 /// exact, when the product `kitchen_zone` a line falls
 /// back to is blank-but-present or padded/control-bearing, or when
 /// an active device's stored `station_ids`
@@ -155,8 +155,8 @@ fn build_sku_to_category(
 /// in the table. Two shapes must not reach the pure router when
 /// they bear on a line of this order:
 ///
-/// 1. An inexact (padded/control) matcher spelling whose trimmed
-///    form names this line's SKU or category. It never matches
+/// 1. An inexact (padded/control) matcher spelling whose bearing
+///    core names this line's SKU or category. It never matches
 ///    verbatim, so the line would silently fall back to the zone
 ///    default and the station the operator named never sees the
 ///    ticket. A matcher that matches nothing on this order, an
@@ -174,8 +174,8 @@ fn build_sku_to_category(
 ///    to every display instead of the named station. A
 ///    lower-ranked disagreement or inexact station stays
 ///    legitimate because it cannot win the line.
-/// 3. The fact-side twin of (1) for categories: a stored padded
-///    product `category_id` whose trimmed spelling an active
+/// 3. The fact-side twin of (1) for categories: a stored inexact
+///    product `category_id` whose bearing core an active
 ///    category rule names. It never matches that rule verbatim,
 ///    so the line silently falls back to the zone (or a
 ///    lower-ranked rule) and the named station never sees the
@@ -235,7 +235,8 @@ fn validate_line_routing(
 }
 
 /// Gate (1) of [`collect_needed_stations`]: an active rule whose
-/// inexact matcher spelling trims to this line's SKU or category.
+/// inexact matcher spelling's bearing core names this line's SKU
+/// or category.
 fn validate_matcher_spellings(
     item: &KdsLineItem,
     rules: &[KdsRoutingRule],
@@ -250,7 +251,7 @@ fn validate_matcher_spellings(
             KdsRuleMatcher::Tag => None,
         };
         if let Some(fact) = fact
-            && rule.matcher_value.trim() == fact
+            && foundation::identity::identity_bearing_core(&rule.matcher_value) == fact
             && foundation::identity::validate_identity_exact("matcher_value", &rule.matcher_value)
                 .is_err()
         {
@@ -301,7 +302,7 @@ fn rule_rank(rule: &KdsRoutingRule) -> (i64, u8) {
     )
 }
 
-/// Gate (3) of [`collect_needed_stations`]: a stored padded
+/// Gate (3) of [`collect_needed_stations`]: a stored inexact
 /// product `category_id` that an active category rule would win
 /// or tie-break the line with if the category were exact.
 fn validate_padded_category(
@@ -313,7 +314,11 @@ fn validate_padded_category(
     let Some(category) = padded_category(item, sku_to_category) else {
         return Ok(());
     };
-    if category_rule_bears(rules, matching, category.trim()) {
+    if category_rule_bears(
+        rules,
+        matching,
+        foundation::identity::identity_bearing_core(&category),
+    ) {
         return Err(KitchenError::Validation {
             field: "category_id",
             message: format!(
@@ -330,19 +335,15 @@ fn validate_padded_category(
 /// matches verbatim or names no category at all.
 fn padded_category(item: &KdsLineItem, sku_to_category: &SkuFactMap) -> Option<String> {
     let category = sku_to_category.get(&item.sku).cloned().flatten()?;
-    (!category.trim().is_empty()
+    (!foundation::identity::identity_bearing_core(&category).is_empty()
         && foundation::identity::validate_identity_exact("category_id", &category).is_err())
     .then_some(category)
 }
 
-/// Whether an active category rule naming `trimmed` would win or
+/// Whether an active category rule naming `core` would win or
 /// tie-break the line if the stored category were exact, against
 /// the line's current top-ranked matching rules.
-fn category_rule_bears(
-    rules: &[KdsRoutingRule],
-    matching: &[&KdsRoutingRule],
-    trimmed: &str,
-) -> bool {
+fn category_rule_bears(rules: &[KdsRoutingRule], matching: &[&KdsRoutingRule], core: &str) -> bool {
     let top = matching.iter().map(|rule| rule_rank(rule)).min();
     let top_station = agreed_top_station(matching, top);
     rules
@@ -350,7 +351,7 @@ fn category_rule_bears(
         .filter(|rule| {
             rule.is_active
                 && matches!(rule.matcher, KdsRuleMatcher::Category)
-                && rule.matcher_value == trimmed
+                && rule.matcher_value == core
         })
         .any(|rule| match top {
             None => true,
@@ -444,7 +445,7 @@ fn validate_device_station_claims(
 ) -> Result<(), KitchenError> {
     for device in active_devices {
         for station_id in &device.station_ids {
-            let trimmed = station_id.trim();
+            let trimmed = foundation::identity::identity_bearing_core(station_id);
             if needed_stations.iter().any(|station| station == trimmed)
                 && !device.station_ids.iter().any(|claim| claim == trimmed)
                 && foundation::identity::validate_identity_exact("station_ids", station_id).is_err()

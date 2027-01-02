@@ -404,6 +404,22 @@ fn row(id: &str, connection_type: &str, transport: &str, address: &str) -> EdcTe
 }
 
 #[tokio::test]
+async fn inactive_terminal_rows_are_not_registered() {
+    let registry = DriverRegistry::default();
+    let mut inactive = row("inactive", "wired", "serial", "COM3");
+    inactive.is_active = false;
+
+    let report = register_card_terminals(&registry, &[inactive]).await;
+
+    assert!(report.ok(), "inactive rows are intentionally skipped");
+    assert!(
+        registry.terminal("inactive").await.is_none(),
+        "an inactive persisted terminal must not remain usable"
+    );
+    assert!(registry.terminal(DEFAULT_TERMINAL_ID).await.is_none());
+}
+
+#[tokio::test]
 async fn register_bootstrap_merges_profile_and_terminal_reports() {
     let registry = DriverRegistry::default();
     let terminals = [row("terminal-1", "wired", "serial", "COM3")];
@@ -443,6 +459,26 @@ async fn register_bootstrap_registers_terminals_without_a_profile() {
             .contains(&"terminal:terminal-1".to_string())
     );
     assert!(registry.terminal(DEFAULT_TERMINAL_ID).await.is_some());
+}
+
+#[tokio::test]
+async fn card_terminal_metadata_trims_vendor_and_model_like_connection_metadata() {
+    let registry = DriverRegistry::default();
+    let mut terminal = row("t-meta", "wired", "serial", " COM3 ");
+    terminal.vendor = Some("  ingenico  ".into());
+    terminal.model = Some("  iPP320  ".into());
+
+    let report = register_card_terminals(&registry, &[terminal]).await;
+    assert!(report.ok(), "{report}");
+    let info = registry
+        .terminal("t-meta")
+        .await
+        .expect("registered")
+        .device_info()
+        .clone();
+    assert_eq!(info.vendor, "ingenico");
+    assert_eq!(info.model, "iPP320");
+    assert_eq!(info.serial, "COM3");
 }
 
 #[tokio::test]
@@ -609,6 +645,55 @@ async fn no_rows_leaves_the_registry_without_a_default_terminal() {
 }
 
 #[tokio::test]
+async fn reloading_an_existing_terminal_with_an_invalid_row_removes_the_stale_driver() {
+    let registry = DriverRegistry::default();
+    register_card_terminals(&registry, &[row("same-id", "wired", "serial", "COM3")]).await;
+
+    let report =
+        register_card_terminals(&registry, &[row("same-id", "wired", "tcp", "1.2.3.4")]).await;
+
+    assert!(!report.ok(), "the invalid replacement row must be rejected");
+    assert!(
+        registry.terminal("same-id").await.is_none(),
+        "a rejected replacement must not leave the prior terminal usable"
+    );
+}
+
+#[tokio::test]
+async fn reloading_terminal_rows_removes_terminals_no_longer_in_the_configuration() {
+    let registry = DriverRegistry::default();
+    register_card_terminals(
+        &registry,
+        &[
+            row("old", "wired", "serial", "COM3"),
+            row("kept", "wired", "serial", "COM4"),
+        ],
+    )
+    .await;
+
+    register_card_terminals(&registry, &[row("kept", "wired", "serial", "COM5")]).await;
+
+    assert!(
+        registry.terminal("old").await.is_none(),
+        "removed terminal row must not remain usable after config reload"
+    );
+    assert_eq!(
+        registry.terminal_ids().await.len(),
+        2,
+        "kept row plus default alias"
+    );
+    assert_eq!(
+        registry
+            .terminal(DEFAULT_TERMINAL_ID)
+            .await
+            .unwrap()
+            .device_info()
+            .serial,
+        "COM5"
+    );
+}
+
+#[tokio::test]
 async fn one_bad_row_does_not_stop_the_good_ones() {
     let registry = DriverRegistry::default();
     let rows = [
@@ -767,6 +852,19 @@ fn simulator_spelling_is_case_and_padding_insensitive() {
 }
 
 #[test]
+fn padded_case_insensitive_wired_pair_maps_to_a_terminal() {
+    // Connection fields come from editable persisted settings; padding and
+    // capitalization must not turn a valid serial terminal into a rejection.
+    assert_eq!(
+        terminal_connection(&row("t-1", " WIRED ", " SERIAL ", "  COM3  ")),
+        Some(kasirmu_hal::bootstrap::TerminalConnection::Wired {
+            port: "COM3".into(),
+            baud: kasirmu_hal::drivers::edc::wired::DEFAULT_BAUD,
+        })
+    );
+}
+
+#[test]
 fn whitespace_around_the_address_is_trimmed_before_mapping() {
     // Addresses are operator-typed; padding must not turn a serial port
     // into a different port name, nor hide the loopback prefix.
@@ -804,6 +902,24 @@ async fn a_simulator_row_registers_and_claims_the_default_alias() {
     assert_eq!(bound.device_info().vendor, "loopback");
     assert_eq!(bound.device_info().model, "LoopbackEDC");
     assert!(registry.terminal("sim-row").await.is_some());
+}
+
+#[tokio::test]
+async fn registered_terminal_info_uses_normalized_connection_address() {
+    let registry = DriverRegistry::default();
+    let report = register_card_terminals(
+        &registry,
+        &[row("padded", " WIRED ", " SERIAL ", "  COM3  ")],
+    )
+    .await;
+    assert!(report.ok(), "{report}");
+    let info = registry
+        .terminal("padded")
+        .await
+        .expect("registered")
+        .device_info()
+        .clone();
+    assert_eq!(info.serial, "COM3");
 }
 
 #[tokio::test]

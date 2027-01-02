@@ -1143,3 +1143,163 @@ async fn compensate_snapshot_restore_preserves_fields_apply_never_writes() {
         "name/purpose/status restore; description/colour are outside the Apply footprint"
     );
 }
+
+#[test]
+fn semantic_ownership_profile_identity_is_exact_under_loose_collation() {
+    // The revision doors pin `COLLATE BINARY` on branch identity so a
+    // rebuilt/restored table declaring a loose collation cannot let a
+    // case-variant spelling read another branch's history. The
+    // ownership registry lookup is the same identity question one
+    // door earlier: under `COLLATE NOCASE` a diagram naming profile
+    // `BRANCH-1` must not be vouched for by the distinct stored
+    // profile `branch-1`, or Apply publishes routing for a branch
+    // profile that does not exactly exist.
+    let registry = rusqlite::Connection::open_in_memory().unwrap();
+    registry
+        .execute_batch(
+            "CREATE TABLE locations (id TEXT PRIMARY KEY COLLATE NOCASE, name TEXT NOT NULL);
+             INSERT INTO locations (id, name) VALUES ('branch-1', 'Branch One');",
+        )
+        .unwrap();
+
+    let (nodes, wires) = ownership_graph("BRANCH-1");
+    let err = validate_semantic_ownership(&registry, &nodes, &wires).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            TopologyError::TopologyValidation { ref code, .. }
+                if code == "unknown-branch-location"
+        ),
+        "case-variant profile must refuse as unknown, got {err:?}"
+    );
+
+    // The exact spelling still passes: the pin narrows identity, it
+    // does not break the registry.
+    let (nodes, wires) = ownership_graph("branch-1");
+    validate_semantic_ownership(&registry, &nodes, &wires).unwrap();
+}
+
+#[tokio::test]
+async fn compensate_workspace_identity_is_exact_under_loose_collation() {
+    // Compensation is destructive: it deletes created rows and
+    // rewrites snapshotted ones. Under a rebuilt table declaring
+    // `COLLATE NOCASE` on the id, a journal naming `WS-CREATED` /
+    // `WS-SNAP` must not delete or rewrite the distinct stored
+    // workspaces `ws-created` / `ws-snap`; only the exact identity
+    // may be compensated.
+    let dir = std::env::temp_dir().join(format!(
+        "kasirmu-topology-compensate-collation-{}",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let manager = StoreDatabaseManager::new(dir.clone(), kasirmu_core::migrations::ALL);
+    {
+        let conn = manager.open_store("default").unwrap();
+        let db = conn.lock().unwrap();
+        kasirmu_core::migrations::seed_provisioned_baseline(&db);
+        db.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             CREATE TABLE workspace_instances_loose (
+                 id TEXT PRIMARY KEY COLLATE NOCASE,
+                 type_key TEXT NOT NULL,
+                 location_id TEXT NOT NULL,
+                 name TEXT NOT NULL,
+                 description TEXT NOT NULL DEFAULT '',
+                 colour TEXT,
+                 purpose_key TEXT NOT NULL DEFAULT 'general',
+                 status TEXT NOT NULL DEFAULT 'active',
+                 bound_location_id TEXT,
+                 last_accessed_at TEXT,
+                 updated_at TEXT
+             );
+             DROP TABLE workspace_instances;
+             ALTER TABLE workspace_instances_loose RENAME TO workspace_instances;
+             INSERT INTO workspace_instances
+                 (id, type_key, location_id, name, description, colour, purpose_key, status)
+             VALUES
+                 ('ws-created', 'store-pos', 'default', 'Created Till', '', NULL, 'general', 'active'),
+                 ('ws-snap', 'store-pos', 'default', 'Applied Name', '', NULL, 'retail', 'archived');",
+        )
+        .unwrap();
+    }
+    // The snapshot read is the same identity question: a
+    // case-variant update id must not snapshot the stored row.
+    let variant = vec![UpdateInstanceRequest {
+        id: "WS-SNAP".into(),
+        name: "Renamed".into(),
+        purpose_key: None,
+    }];
+    assert!(
+        snapshot_workspace_rows(&manager, "default", &variant, &[])
+            .await
+            .is_err(),
+        "case-variant snapshot id must not read the stored workspace"
+    );
+    let exact = vec![UpdateInstanceRequest {
+        id: "ws-snap".into(),
+        name: "Renamed".into(),
+        purpose_key: None,
+    }];
+    let snapped = snapshot_workspace_rows(&manager, "default", &exact, &[])
+        .await
+        .unwrap();
+    assert_eq!(snapped.len(), 1);
+    assert_eq!(snapped[0].id, "ws-snap");
+
+    let creations = vec![CreateInstanceRequest {
+        id: "WS-CREATED".into(),
+        type_key: "store-pos".into(),
+        store_id: "default".into(),
+        name: "Created Till".into(),
+        purpose_key: None,
+        description: None,
+        colour: None,
+    }];
+    let snapshots = vec![WorkspaceApplySnapshot {
+        id: "WS-SNAP".into(),
+        name: "Original Name".into(),
+        description: String::new(),
+        colour: None,
+        purpose_key: "general".into(),
+        status: "active".into(),
+    }];
+    compensate_workspace_diff(&manager, "default", &creations, &snapshots)
+        .await
+        .unwrap();
+    let rows: Vec<(String, String, String, String)> = {
+        let conn = manager.open_store("default").unwrap();
+        let db = conn.lock().unwrap();
+        let mut stmt = db
+            .prepare(
+                "SELECT id, name, purpose_key, status FROM workspace_instances \
+                 WHERE id COLLATE BINARY IN ('ws-created', 'ws-snap') ORDER BY id",
+            )
+            .unwrap();
+        stmt.query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+    };
+    drop(manager);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "ws-created".to_string(),
+                "Created Till".to_string(),
+                "general".to_string(),
+                "active".to_string()
+            ),
+            (
+                "ws-snap".to_string(),
+                "Applied Name".to_string(),
+                "retail".to_string(),
+                "archived".to_string()
+            ),
+        ],
+        "case-variant journal identities must not delete or rewrite stored workspaces"
+    );
+}

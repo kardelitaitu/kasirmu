@@ -29,7 +29,7 @@ The background sync daemon stays in each shell because it depends on that shell'
 
 - **The module set is pinned by a parity test** against the `modules/` manifest set.
   Adding a module means updating this crate too, and the test fails until you do.
-- **The settings emit callback is invoked outside its registration lock.** `SettingsUpdatedHandler` clones the registered callback and releases the mutex before calling it, so the callback may replace or clear the bridge (`set_settings_emit_fn`/`clear_settings_emit_fn`) without deadlocking. Pinned by `settings_updated_handler_reentrant_callback_does_not_deadlock`.
+- **The settings emit callback is invoked outside its registration lock.** `SettingsUpdatedHandler` clones the registered callback and releases the mutex before calling it, so the callback may replace or clear the bridge (`set_settings_emit_fn`/`clear_settings_emit_fn`) without deadlocking. Pinned by `settings_updated_handler_reentrant_callback_does_not_deadlock`. With no Tokio runtime (synchronous startup/tests) the handler invokes the callback inline instead of panicking in `tokio::spawn`, so a synchronous publisher blocks on the callback; pinned by `settings_handler_is_safe_without_tokio_runtime`.
 - **`init_module_system` fails before it mutates.** The handler DB connection is
   opened and the wiring capabilities are parsed before any module is registered,
   loaded, or started, so a boot DB failure (corrupt, unwritable, locked) or a
@@ -44,6 +44,8 @@ The background sync daemon stays in each shell because it depends on that shell'
   until restart. `apply_config` itself stays additive (it is also called per
   EDC row), and ids the profile does not own (discovered scanners, EDC
   terminals, KDS routing printers) are never touched.
+- **Card-terminal rows are normalised before registration.** `connection_type`/`transport` match trimmed and ASCII-case-insensitively (`wired`+`serial|usb`, `wireless`+`bluetooth|tcp`); anything else rejects the row. The registered device address is the trimmed connection address, not the raw stored spelling. Vendor/model are trimmed the same way, blank/whitespace-only reading as `unknown`/`card`. Pinned by `padded_case_insensitive_wired_pair_maps_to_a_terminal`, `registered_terminal_info_uses_normalized_connection_address`, `card_terminal_metadata_trims_vendor_and_model_like_connection_metadata`.
+- **`register_card_terminals` reconciles to the current rows.** Inactive rows (`is_active=false`) are skipped, not registered, and do not reject the report. Bindings from a previous pass absent from the current active, registrable rows — removed, deactivated, or now-invalid rows — are unregistered live, including the `default` alias when no row can claim it, so a disabled/removed terminal never stays usable across a config reload. Pinned by `inactive_terminal_rows_are_not_registered`, `reloading_terminal_rows_removes_terminals_no_longer_in_the_configuration`, `reloading_an_existing_terminal_with_an_invalid_row_removes_the_stale_driver`.
 - **A daemon that panics is logged, not fatal.** `spawn_daemon` isolates panics.
 - **The pending-sale reaper runs on its own connection**, every 60 seconds, and a
   failure there is non-fatal.
@@ -52,8 +54,7 @@ The background sync daemon stays in each shell because it depends on that shell'
   through `init_rate_sync_at`, which discards the daemon handle: dropping
   the handle does not stop the worker (it holds its own shutdown sender),
   so rates keep refreshing and enabling `rate_sync.enabled` after boot
-  takes effect without a restart; `stop()` through a kept handle still
-  ends it. Concurrent `start()` calls on one handle are serialized
+  takes effect without a restart. The cycle delay reads the persisted `rate_sync.interval` row raw and clamps it to 5–1440 minutes rather than using the typed getter's refusal — a stored `0` polls at the 5-minute floor and an absurd value at one day, an absent row means 360, and an unparsable row or failed read keeps the daemon's constructor interval; while disabled it polls every 5 minutes. A stored base currency the typed getter refuses falls back to `USD` for the fetch. Pinned by `zero_interval_is_clamped_to_the_five_minute_floor`, `absurd_interval_is_clamped_to_one_day`, `enabled_cycle_delay_defaults_to_six_hours`, `unparsable_interval_keeps_the_constructors_interval`, and `disabled_cycle_delay_is_the_short_poll`; `stop()` through a kept handle signals shutdown and waits up to 100 ms for the worker to actually exit; if the worker is still blocked past that bound, `stop()` returns with the handle still marked stopping and a restart stays gated until the worker exits and clears it (pinned by `stop_timeout_keeps_stopping_until_blocked_worker_exits`). `stop()` on a handle with no worker is a no-op that clears the stopping flag, so a later `start()` still spawns (pinned by `daemon_stop_when_not_running_allows_a_later_restart`). Concurrent `start()` calls on one handle are serialized
   (`start_gate`): exactly one worker spawns and the rest no-op as
   already-running, so a later `stop()` stops that sole worker (pinned by
   `concurrent_daemon_starts_leave_one_stoppable_worker`); `stop()` itself

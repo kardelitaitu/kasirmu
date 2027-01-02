@@ -48,7 +48,7 @@ subscribes three event-bus handlers: `sale.completed`, `order.course_fired` and
   resident lines is the normal re-place refresh and applies). A
   discovery-snapshot ticket is refused on the same line rules, including
   the resident-line rule whether or not the resident ticket is in the
-  batch, or a header `item_count < 1` (header-only legacy tickets with a
+  batch, a header `item_count < 1`, or a trim-blank header `items_summary` (header-only legacy tickets with a
   positive count pass; the header need not equal the line sum); a ticket
   id appearing twice in one discovery snapshot, or one line id carried
   by two different tickets in one snapshot, refuses both copies/tickets,

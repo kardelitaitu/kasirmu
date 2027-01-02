@@ -95,6 +95,46 @@ fn resolve_runtime_stock_targets_missing_and_corrupt_plans() {
 }
 
 #[test]
+fn resolve_runtime_stock_targets_refuses_garbled_store_or_source_identity() {
+    // Twin of the kitchen runtime-plan seat: a blank or padded
+    // `store_id` names no store, so the settings lookup misses and
+    // the empty target list reads as the legacy no-routing path --
+    // stock then deducts locally instead of from the warehouse the
+    // store's plan routes to. A garbled `source_instance_id` is the
+    // same silent downgrade one seat later: no route's verbatim
+    // source match fires, so a routed store again deducts locally.
+    // Both must refuse, naming the field, even with a real plan
+    // stored for the canonical identities.
+    let conn = kasirmu_core::migrations::fresh_db();
+    let key = format!("{TOPOLOGY_RUNTIME_SETTING_KEY}/store-1");
+    kasirmu_core::Settings::set(
+        &conn,
+        &key,
+        r#"{"routes":[{"source_instance_id":"pos-main","from_port_id":"stock-out","to_port_id":"stock-in","relationship_type":"stock-routing","target_instance_id":"wh-a"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_runtime_stock_targets(&conn, "store-1", "pos-main").unwrap(),
+        vec!["wh-a".to_string()],
+        "canonical identities still resolve the routed warehouse"
+    );
+    for store_id in ["", "  ", " store-1", "store-1 "] {
+        let fault = resolve_runtime_stock_targets(&conn, store_id, "pos-main");
+        assert!(
+            matches!(&fault, Err(PosHelperError::Invalid(msg)) if msg.contains("store_id")),
+            "store_id {store_id:?} must refuse naming the field: {fault:?}"
+        );
+    }
+    for source in ["", "  ", " pos-main", "pos-main "] {
+        let fault = resolve_runtime_stock_targets(&conn, "store-1", source);
+        assert!(
+            matches!(&fault, Err(PosHelperError::Invalid(msg)) if msg.contains("source_instance_id")),
+            "source_instance_id {source:?} must refuse naming the field: {fault:?}"
+        );
+    }
+}
+
+#[test]
 fn checkout_discount_percent_clamps_instead_of_truncating() {
     assert_eq!(checkout_discount_percent(300), 100);
     assert_eq!(checkout_discount_percent(256), 100, "256 must not become 0");

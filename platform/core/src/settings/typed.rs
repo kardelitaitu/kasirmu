@@ -205,10 +205,7 @@ impl Settings {
 
     /// Whether to show the currency symbol prefix on receipt amounts.
     pub fn get_receipt_show_currency(conn: &Connection) -> Result<bool, PlatformError> {
-        Ok(Self::get(conn, keys::RECEIPT_SHOW_CURRENCY)?
-            .as_deref()
-            .unwrap_or("0")
-            == "1")
+        Self::get_bool(conn, keys::RECEIPT_SHOW_CURRENCY, false)
     }
 
     /// Set whether to show the currency symbol prefix.
@@ -222,7 +219,12 @@ impl Settings {
 
     /// Decimal separator style: `"dot"`, `"comma"`, or `"none"`.
     pub fn get_receipt_decimal_separator(conn: &Connection) -> Result<String, PlatformError> {
-        Ok(Self::get(conn, keys::RECEIPT_DECIMAL_SEP)?.unwrap_or_else(|| "dot".into()))
+        Self::get_choice(
+            conn,
+            keys::RECEIPT_DECIMAL_SEP,
+            "dot",
+            &["dot", "comma", "none"],
+        )
     }
 
     /// Set the decimal separator style.
@@ -240,10 +242,7 @@ impl Settings {
 
     /// Whether to show the tax line on receipts.
     pub fn get_receipt_show_tax(conn: &Connection) -> Result<bool, PlatformError> {
-        Ok(Self::get(conn, keys::RECEIPT_SHOW_TAX)?
-            .as_deref()
-            .unwrap_or("1")
-            == "1")
+        Self::get_bool(conn, keys::RECEIPT_SHOW_TAX, true)
     }
 
     /// Set whether to show the tax line.
@@ -263,7 +262,12 @@ impl Settings {
 
     /// Paper width: `"standard"` (80 mm) or `"narrow"` (58 mm).
     pub fn get_receipt_paper_width(conn: &Connection) -> Result<String, PlatformError> {
-        Ok(Self::get(conn, keys::RECEIPT_PAPER_WIDTH)?.unwrap_or_else(|| "standard".into()))
+        Self::get_choice(
+            conn,
+            keys::RECEIPT_PAPER_WIDTH,
+            "standard",
+            &["standard", "narrow"],
+        )
     }
 
     /// Set the paper width.
@@ -278,10 +282,7 @@ impl Settings {
 
     /// Whether to show the table number on cart and receipts.
     pub fn get_receipt_show_table_number(conn: &Connection) -> Result<bool, PlatformError> {
-        Ok(Self::get(conn, keys::RECEIPT_SHOW_TABLE_NUMBER)?
-            .as_deref()
-            .unwrap_or("0")
-            == "1")
+        Self::get_bool(conn, keys::RECEIPT_SHOW_TABLE_NUMBER, false)
     }
 
     /// Set whether to show the table number.
@@ -312,6 +313,42 @@ impl Settings {
             });
         }
         Self::set(conn, key, &value.to_string())
+    }
+
+    /// Read a stored boolean token, preserving the absent-row default.
+    /// Any present value other than `"0"` or `"1"` is refused.
+    fn get_bool(
+        conn: &Connection,
+        key: &'static str,
+        default: bool,
+    ) -> Result<bool, PlatformError> {
+        match Self::get(conn, key)?.as_deref() {
+            None => Ok(default),
+            Some("0") => Ok(false),
+            Some("1") => Ok(true),
+            Some(value) => Err(PlatformError::Validation {
+                field: key,
+                message: format!("must be \"0\" or \"1\"; got {value:?}"),
+            }),
+        }
+    }
+
+    /// Read a closed-set string setting, refusing malformed stored values.
+    fn get_choice(
+        conn: &Connection,
+        key: &'static str,
+        default: &'static str,
+        allowed: &[&str],
+    ) -> Result<String, PlatformError> {
+        let value = Self::get(conn, key)?.unwrap_or_else(|| default.into());
+        if allowed.contains(&value.as_str()) {
+            Ok(value)
+        } else {
+            Err(PlatformError::Validation {
+                field: key,
+                message: format!("must be one of {}; got {value:?}", allowed.join(", ")),
+            })
+        }
     }
 
     /// Store a closed-set string setting after validating the requested value.
@@ -401,7 +438,12 @@ impl Settings {
 
     /// Tax rounding mode: `"half_up"` or `"truncate"`. Default `"half_up"`.
     pub fn get_tax_rounding_mode(conn: &Connection) -> Result<String, PlatformError> {
-        Ok(Self::get(conn, keys::TAX_ROUNDING_MODE)?.unwrap_or_else(|| "half_up".into()))
+        Self::get_choice(
+            conn,
+            keys::TAX_ROUNDING_MODE,
+            "half_up",
+            &["half_up", "truncate"],
+        )
     }
 
     /// Set the tax rounding mode (`"half_up"` or `"truncate"`).
@@ -413,7 +455,12 @@ impl Settings {
 
     /// Printer connection type.
     pub fn get_printer_connection(conn: &Connection) -> Result<String, PlatformError> {
-        Ok(Self::get(conn, keys::PRINTER_CONNECTION)?.unwrap_or_else(|| "auto".into()))
+        Self::get_choice(
+            conn,
+            keys::PRINTER_CONNECTION,
+            "auto",
+            &["auto", "network", "usb", "serial", "bluetooth", "disabled"],
+        )
     }
 
     /// Set printer connection type.
@@ -437,16 +484,37 @@ impl Settings {
     }
 
     /// Printer paper size.
+    ///
+    /// Legacy rows spell the thermal widths `"58mm"` / `"80mm"` (the
+    /// pre-ADR-#22 settings vocabulary the hardware migration reads);
+    /// those normalise to the canonical `"58"` / `"80"` instead of
+    /// refusing, so a migrated terminal keeps its printer. Any other
+    /// malformed persisted value still refuses via `get_choice` rules.
     pub fn get_printer_paper_size(conn: &Connection) -> Result<String, PlatformError> {
-        Ok(Self::get(conn, keys::PRINTER_PAPER_SIZE)?.unwrap_or_else(|| "80".into()))
+        match Self::get(conn, keys::PRINTER_PAPER_SIZE)?.as_deref() {
+            Some("58mm") => Ok("58".into()),
+            Some("80mm") => Ok("80".into()),
+            _ => Self::get_choice(
+                conn,
+                keys::PRINTER_PAPER_SIZE,
+                "80",
+                &["58", "80", "a4", "letter"],
+            ),
+        }
     }
 
-    /// Set printer paper size.
+    /// Set printer paper size. The legacy `"58mm"` / `"80mm"` spellings
+    /// are accepted and stored canonically; unknown values refuse.
     pub fn set_printer_paper_size(conn: &Connection, val: &str) -> Result<(), PlatformError> {
+        let canonical = match val {
+            "58mm" => "58",
+            "80mm" => "80",
+            other => other,
+        };
         Self::set_choice(
             conn,
             keys::PRINTER_PAPER_SIZE,
-            val,
+            canonical,
             &["58", "80", "a4", "letter"],
         )
     }
@@ -465,7 +533,12 @@ impl Settings {
 
     /// Scanner input mode.
     pub fn get_scanner_input_mode(conn: &Connection) -> Result<String, PlatformError> {
-        Ok(Self::get(conn, keys::SCANNER_INPUT_MODE)?.unwrap_or_else(|| "auto".into()))
+        Self::get_choice(
+            conn,
+            keys::SCANNER_INPUT_MODE,
+            "auto",
+            &["keyboard", "serial", "auto", "none"],
+        )
     }
 
     /// Set scanner input mode.
@@ -482,7 +555,7 @@ impl Settings {
 
     /// Check if credit payment is enabled.
     pub fn is_credit_enabled(conn: &Connection) -> Result<bool, PlatformError> {
-        Ok(Self::get(conn, keys::CREDIT_ENABLED)?.as_deref() == Some("1"))
+        Self::get_bool(conn, keys::CREDIT_ENABLED, false)
     }
 
     /// Enable or disable credit payment.
@@ -636,7 +709,7 @@ impl Settings {
 
     /// Check if sync is enabled.
     pub fn is_sync_enabled(conn: &Connection) -> Result<bool, PlatformError> {
-        Ok(Self::get(conn, keys::SYNC_ENABLED)?.as_deref() == Some("1"))
+        Self::get_bool(conn, keys::SYNC_ENABLED, false)
     }
 
     /// Enable or disable sync.
@@ -648,7 +721,7 @@ impl Settings {
 
     /// Check if PostgreSQL sync is enabled.
     pub fn is_pg_sync_enabled(conn: &Connection) -> Result<bool, PlatformError> {
-        Ok(Self::get(conn, keys::PG_SYNC_ENABLED)?.as_deref() == Some("1"))
+        Self::get_bool(conn, keys::PG_SYNC_ENABLED, false)
     }
 
     /// Enable or disable PostgreSQL sync.
@@ -735,13 +808,7 @@ impl Settings {
     /// refuse the PG cycle (the daemon propagates this error) instead
     /// of silently dropping TLS.
     pub fn get_pg_sync_require_tls(conn: &Connection) -> Result<bool, PlatformError> {
-        match Self::get(conn, keys::PG_SYNC_REQUIRE_TLS)?.as_deref() {
-            None | Some("0") => Ok(false),
-            Some("1") => Ok(true),
-            Some(other) => Err(PlatformError::Internal(format!(
-                "invalid pg_sync.require_tls value {other:?}: expected \"1\" or \"0\""
-            ))),
-        }
+        Self::get_bool(conn, keys::PG_SYNC_REQUIRE_TLS, false)
     }
 
     /// Set whether PG sync must connect over TLS.
@@ -795,7 +862,19 @@ impl Settings {
     }
 
     /// Set the Redis cache TTL in seconds.
+    ///
+    /// The one-day upper bound matches [`Self::get_redis_cache_ttl`], so a
+    /// successful write always produces a value its typed reader accepts.
     pub fn set_redis_cache_ttl(conn: &Connection, ttl: u64) -> Result<(), PlatformError> {
+        if ttl > 86_400 {
+            return Err(PlatformError::Validation {
+                field: keys::REDIS_CACHE_TTL,
+                message: format!(
+                    "{} must not exceed one day (86400 seconds); got {ttl}",
+                    keys::REDIS_CACHE_TTL
+                ),
+            });
+        }
         Self::set(conn, keys::REDIS_CACHE_TTL, &ttl.to_string())
     }
 
@@ -843,7 +922,7 @@ impl Settings {
 
     /// Check if exchange rate auto-sync is enabled.
     pub fn is_rate_sync_enabled(conn: &Connection) -> Result<bool, PlatformError> {
-        Ok(Self::get(conn, keys::RATE_SYNC_ENABLED)?.as_deref() == Some("1"))
+        Self::get_bool(conn, keys::RATE_SYNC_ENABLED, false)
     }
 
     /// Enable or disable exchange rate auto-sync.
@@ -887,7 +966,28 @@ impl Settings {
 
     /// Get the exchange rate sync interval in minutes.
     pub fn get_rate_sync_interval(conn: &Connection) -> Result<String, PlatformError> {
-        Ok(Self::get(conn, keys::RATE_SYNC_INTERVAL)?.unwrap_or_else(|| "360".into()))
+        let raw = Self::get(conn, keys::RATE_SYNC_INTERVAL)?;
+        let value = raw.unwrap_or_else(|| "360".into());
+        let minutes = value
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| PlatformError::Validation {
+                field: keys::RATE_SYNC_INTERVAL,
+                message: format!(
+                    "{} must be an integer number of minutes; got {value:?}",
+                    keys::RATE_SYNC_INTERVAL
+                ),
+            })?;
+        if !(5..=24 * 60).contains(&minutes) {
+            return Err(PlatformError::Validation {
+                field: keys::RATE_SYNC_INTERVAL,
+                message: format!(
+                    "{} must be between 5 and 1440 minutes; got {minutes}",
+                    keys::RATE_SYNC_INTERVAL
+                ),
+            });
+        }
+        Ok(minutes.to_string())
     }
 
     /// Set the exchange rate sync interval in minutes.
@@ -921,7 +1021,18 @@ impl Settings {
 
     /// Get the base currency for exchange rate sync.
     pub fn get_rate_sync_base_currency(conn: &Connection) -> Result<String, PlatformError> {
-        Ok(Self::get(conn, keys::RATE_SYNC_BASE_CURRENCY)?.unwrap_or_else(|| "USD".into()))
+        let value = Self::get(conn, keys::RATE_SYNC_BASE_CURRENCY)?.unwrap_or_else(|| "USD".into());
+        value
+            .trim()
+            .parse::<foundation::Currency>()
+            .map(|currency| currency.to_string())
+            .map_err(|_| PlatformError::Validation {
+                field: keys::RATE_SYNC_BASE_CURRENCY,
+                message: format!(
+                    "{} must be a three-letter ISO-4217 currency code; got {value:?}",
+                    keys::RATE_SYNC_BASE_CURRENCY
+                ),
+            })
     }
 
     /// Set the base currency for exchange rate sync.
@@ -946,7 +1057,7 @@ impl Settings {
 
     /// Get the currency display format: `"symbol"` or `"code"`.
     pub fn get_currency_format(conn: &Connection) -> Result<String, PlatformError> {
-        Ok(Self::get(conn, keys::CURRENCY_FORMAT)?.unwrap_or_else(|| "symbol".into()))
+        Self::get_choice(conn, keys::CURRENCY_FORMAT, "symbol", &["symbol", "code"])
     }
 
     /// Set the currency display format.
@@ -956,7 +1067,12 @@ impl Settings {
 
     /// Get the currency symbol position: `"prefix"` or `"suffix"`.
     pub fn get_currency_symbol_position(conn: &Connection) -> Result<String, PlatformError> {
-        Ok(Self::get(conn, keys::CURRENCY_SYMBOL_POSITION)?.unwrap_or_else(|| "prefix".into()))
+        Self::get_choice(
+            conn,
+            keys::CURRENCY_SYMBOL_POSITION,
+            "prefix",
+            &["prefix", "suffix"],
+        )
     }
 
     /// Set the currency symbol position.
@@ -971,7 +1087,12 @@ impl Settings {
 
     /// Get the decimal separator: `"dot"` or `"comma"`.
     pub fn get_currency_decimal_separator(conn: &Connection) -> Result<String, PlatformError> {
-        Ok(Self::get(conn, keys::CURRENCY_DECIMAL_SEPARATOR)?.unwrap_or_else(|| "dot".into()))
+        Self::get_choice(
+            conn,
+            keys::CURRENCY_DECIMAL_SEPARATOR,
+            "dot",
+            &["dot", "comma", "none"],
+        )
     }
 
     /// Set the decimal separator.
@@ -989,7 +1110,12 @@ impl Settings {
 
     /// Get the thousands separator: `"comma"`, `"dot"`, `"space"`, or `"none"`.
     pub fn get_currency_thousands_separator(conn: &Connection) -> Result<String, PlatformError> {
-        Ok(Self::get(conn, keys::CURRENCY_THOUSANDS_SEPARATOR)?.unwrap_or_else(|| "comma".into()))
+        Self::get_choice(
+            conn,
+            keys::CURRENCY_THOUSANDS_SEPARATOR,
+            "comma",
+            &["comma", "dot", "space", "none"],
+        )
     }
 
     /// Set the thousands separator.

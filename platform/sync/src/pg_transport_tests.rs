@@ -443,6 +443,19 @@ fn pg_transport_identity_channel_is_the_terminal_builder() {
     }
 }
 
+#[test]
+fn pg_transport_identity_builder_rejects_malformed_values_like_vector_stamping() {
+    for raw in ["", "   ", " term-pg ", "term\tpg", "term\u{7}pg"] {
+        let transport = PgTransport::new("localhost", 5432, "db", "u", "p", "default")
+            .expect("pool creation")
+            .with_terminal_id(Some(raw.to_owned()));
+        assert!(
+            transport.terminal_id.is_none(),
+            "malformed identity must be absent: {raw:?}"
+        );
+    }
+}
+
 // ── Anchor expiry ───────────────────────────────────────────────────
 
 #[test]

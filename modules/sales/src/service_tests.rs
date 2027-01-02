@@ -515,3 +515,48 @@ fn process_checkout_refuses_deferred_tender_it_cannot_raise_receivable_for() {
         assert_eq!(sale.payment_method.as_deref(), Some(wire), "{wire:?}");
     }
 }
+
+/// Gift-card tender invariant: `gift_card` is stored value, not a
+/// collected rail -- the runtime settlement door debits the named
+/// card inside the sale transaction (ADR-82) and refuses a tender
+/// carrying no card number, and the shortfall-retry door refuses
+/// the tender outright rather than record payment no card was
+/// debited for. This door takes no card number and writes no
+/// payment or redemption row, so completing one here (as it did)
+/// hands over the goods while the card keeps its full balance to
+/// spend again. Refuse it like the deferred tenders above, judged
+/// on the canonical stamp so a padded or cased spelling cannot
+/// slip past as a custom rail.
+#[test]
+fn process_checkout_refuses_gift_card_tender_it_cannot_debit() {
+    for wire in ["gift_card", " GIFT_CARD ", "Gift_Card"] {
+        let mut conn = fresh_conn();
+        let err =
+            SalesService::process_checkout(&mut conn, &cart_with_line(), None, wire.to_string())
+                .expect_err("a gift-card tender must be refused by this door");
+        assert!(
+            matches!(
+                &err,
+                SalesError::Validation {
+                    field: "payment_method",
+                    ..
+                }
+            ),
+            "{wire:?}: expected a Validation error on `payment_method`, got {err:?}"
+        );
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "{wire:?}: sale written despite refusal");
+    }
+
+    // Controls: collected tenders and a custom rail still settle.
+    for wire in ["cash", "card", "qris", "bank transfer"] {
+        let mut conn = fresh_conn();
+        let sale =
+            SalesService::process_checkout(&mut conn, &cart_with_line(), None, wire.to_string())
+                .unwrap_or_else(|e| panic!("method {wire:?} must settle: {e:?}"));
+        assert_eq!(sale.status, SaleStatus::Completed, "{wire:?}");
+        assert_eq!(sale.payment_method.as_deref(), Some(wire), "{wire:?}");
+    }
+}

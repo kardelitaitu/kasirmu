@@ -59,13 +59,38 @@ pub fn run_get_store_settings(
         currency: Settings::get_default_currency(conn)?.unwrap_or_else(|| "IDR".into()),
         branch: Settings::get_store_branch(conn)?.unwrap_or_default(),
         logo: Settings::get_store_logo(conn)?.unwrap_or_default(),
-        thousands_separator: Some(
-            Settings::get_currency_thousands_separator(conn)?
-                .trim()
-                .to_ascii_lowercase(),
-        )
-        .filter(|s| !s.is_empty()),
+        thousands_separator: thousands_separator_dto(conn)?,
     })
+}
+
+/// The thousands-separator DTO value over a possibly legacy row.
+///
+/// A hand-edited / pre-refusal row can hold `"  DOT "` or `""`; the DTO
+/// contract normalises case/whitespace and reads empty as unset, which
+/// the strict typed getter would refuse before normalisation could
+/// run. So read the raw row, normalise, then validate against the
+/// vocabulary — a genuinely bogus value still refuses, naming the key.
+/// An absent row keeps the setting's seeded default (`"comma"`).
+fn thousands_separator_dto(conn: &rusqlite::Connection) -> Result<Option<String>, BridgeError> {
+    let Some(raw) = Settings::get(
+        conn,
+        kasirmu_core::settings::keys::CURRENCY_THOUSANDS_SEPARATOR,
+    )?
+    else {
+        return Ok(Some("comma".into()));
+    };
+    let normalised = raw.trim().to_ascii_lowercase();
+    if normalised.is_empty() {
+        return Ok(None);
+    }
+    if ["comma", "dot", "space", "none"].contains(&normalised.as_str()) {
+        Ok(Some(normalised))
+    } else {
+        Err(BridgeError::from(kasirmu_core::CoreError::Validation {
+            field: kasirmu_core::settings::keys::CURRENCY_THOUSANDS_SEPARATOR,
+            message: format!("must be one of comma, dot, space, none; got {raw:?}"),
+        }))
+    }
 }
 
 /// Business logic for listing credit sales (extracted for testing).

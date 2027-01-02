@@ -715,3 +715,233 @@ fn an_empty_journal_and_stray_shm_do_not_refuse_a_pinned_candidate() {
     );
     assert_eq!(store_name(&db).as_deref(), Some("Backup Store"));
 }
+
+/// Every archived request beside `db`: the `.done` file and any
+/// uniquely-named siblings a later consumption archived beside it.
+fn archived_requests(db: &Path) -> Vec<PathBuf> {
+    let mut archived: Vec<PathBuf> = std::fs::read_dir(db.parent().expect("db has a parent"))
+        .expect("list the database directory")
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.file_name().is_some_and(|name| {
+                name.to_string_lossy()
+                    .contains(".restore-request.json.done")
+            })
+        })
+        .collect();
+    archived.sort();
+    archived
+}
+
+/// When the plain `.done` path cannot take the request (a directory
+/// sits there), the request is archived under a unique sibling name
+/// instead of being deleted: the operator's record of what was
+/// consumed survives, and no later boot can replay it.
+#[test]
+fn a_blocked_archive_path_archives_under_a_unique_name_instead_of_deleting() {
+    let dir = scratch("archive_fallback");
+    let db = dir.path().join("kasir.db");
+    let candidate = dir.path().join("kasir.db.backup.db");
+    migrated_db(&db, "Live Store");
+    migrated_db(&candidate, "Backup Store");
+    write_request(&db, &candidate);
+
+    let request = request_path_for(&db);
+    let archive_target = with_suffix(&request, ".done");
+    std::fs::create_dir(&archive_target).expect("occupy the archive path with a directory");
+
+    match consume_pending_restore(&db) {
+        Outcome::Restored {
+            candidate: restored,
+            ..
+        } => assert_eq!(restored, candidate),
+        other => panic!("expected Restored, got {other:?}"),
+    }
+    assert_eq!(store_name(&db).as_deref(), Some("Backup Store"));
+    assert!(
+        !request.exists(),
+        "the consumed request must not be left for the next boot to replay"
+    );
+    assert!(
+        archive_target.is_dir(),
+        "the directory that blocked the rename is untouched"
+    );
+    let archived = archived_requests(&db);
+    assert_eq!(
+        archived.len(),
+        2,
+        "the blocking directory plus one archived request file: {archived:?}"
+    );
+    assert!(
+        archived.iter().any(|path| path.is_file()),
+        "the request is preserved as an archived file, never deleted: {archived:?}"
+    );
+}
+
+/// A second restore in the install's lifetime must not clobber the
+/// first restore's archived request: the plain `.done` name is taken,
+/// so the second consumption archives beside it. Overwriting would
+/// destroy the only record of the first restore.
+#[test]
+fn a_second_restore_preserves_the_first_archived_request() {
+    let dir = scratch("archive_second");
+    let db = dir.path().join("kasir.db");
+    let first = dir.path().join("first.backup.db");
+    let second = dir.path().join("second.backup.db");
+    migrated_db(&db, "Live Store");
+    migrated_db(&first, "First Backup");
+    migrated_db(&second, "Second Backup");
+
+    write_request(&db, &first);
+    match consume_pending_restore(&db) {
+        Outcome::Restored { .. } => {}
+        other => panic!("expected the first restore, got {other:?}"),
+    }
+    let after_first = archived_requests(&db);
+    assert_eq!(
+        after_first.len(),
+        1,
+        "one archived request: {after_first:?}"
+    );
+    let first_record = std::fs::read(&after_first[0]).expect("read the first archived request");
+
+    write_request(&db, &second);
+    match consume_pending_restore(&db) {
+        Outcome::Restored { .. } => {}
+        other => panic!("expected the second restore, got {other:?}"),
+    }
+    assert_eq!(store_name(&db).as_deref(), Some("Second Backup"));
+    let after_second = archived_requests(&db);
+    assert_eq!(
+        after_second.len(),
+        2,
+        "both archived requests survive: {after_second:?}"
+    );
+    assert!(
+        after_second
+            .iter()
+            .any(|path| std::fs::read(path).is_ok_and(|bytes| bytes == first_record)),
+        "the first archived request is byte-identical, never overwritten"
+    );
+}
+
+/// If the request cannot be moved aside at all, the restore must
+/// refuse BEFORE the swap. Archiving after the swap and failing
+/// there leaves the request pending, and the next boot replays the
+/// same restore over whatever the store wrote since -- the replay
+/// is not idempotent once the restored database has been opened,
+/// and it clobbers the pre-restore snapshot with the replayed
+/// state. Refusing first keeps the live database byte-identical
+/// and the request retryable once the directory is writable again.
+#[cfg(unix)]
+#[test]
+fn an_unarchivable_request_refuses_before_the_swap_and_stays_retryable() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = scratch("blocked_move");
+    let db = dir.path().join("kasir.db");
+    let candidate = dir.path().join("kasir.db.backup.db");
+    migrated_db(&db, "Live Store");
+    migrated_db(&candidate, "Backup Store");
+    write_request(&db, &candidate);
+    // The boot lock file must already exist and stay writable, so
+    // the claim succeeds and only the archive rename is impossible.
+    std::fs::write(lock_path_for(&db), b"").expect("pre-create the boot lock file");
+    let live_before = std::fs::read(&db).expect("read live database");
+
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555))
+        .expect("make the database directory read-only");
+    let outcome = consume_pending_restore(&db);
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755))
+        .expect("restore directory permissions");
+
+    match outcome {
+        Outcome::Refused { reason } => assert!(
+            reason.contains("could not archive"),
+            "the refusal must name the failed archive, got: {reason}"
+        ),
+        other => panic!("expected Refused, got {other:?}"),
+    }
+    assert_eq!(
+        std::fs::read(&db).expect("read live database"),
+        live_before,
+        "no swap may happen when the request cannot be archived"
+    );
+    assert!(
+        request_path_for(&db).is_file(),
+        "the refused request stays in place for the operator"
+    );
+
+    // Retryable: once the directory is writable the same request
+    // restores normally, exactly once.
+    match consume_pending_restore(&db) {
+        Outcome::Restored { .. } => {}
+        other => panic!("expected the retried restore, got {other:?}"),
+    }
+    assert_eq!(store_name(&db).as_deref(), Some("Backup Store"));
+    assert_eq!(consume_pending_restore(&db), Outcome::NothingPending);
+}
+
+/// The pin check hashes the candidate before `validate_candidate` ever
+/// sees it, and hashing opens the path: a request naming a FIFO (or a
+/// device such as `/dev/zero`) would block that open/read forever and
+/// wedge the boot, breaking this module's invariant that a failed
+/// recovery never becomes a failure to start. A candidate that is not
+/// a regular file must refuse before anything opens it. The call runs
+/// on a thread with a deadline so a regression fails this test
+/// instead of hanging the suite on the FIFO open.
+#[cfg(unix)]
+#[test]
+fn refuses_a_candidate_that_is_not_a_regular_file() {
+    let dir = scratch("fifo_candidate");
+    let db = dir.path().join("kasir.db");
+    migrated_db(&db, "Live Store");
+    let fifo = dir.path().join("candidate.db");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("run mkfifo");
+    assert!(status.success(), "fixture must create a FIFO candidate");
+    // A symlink to the FIFO is the same wedge through one more hop:
+    // metadata must be followed, not the link itself judged.
+    let candidate = dir.path().join("candidate-link.db");
+    std::os::unix::fs::symlink(&fifo, &candidate).expect("symlink to FIFO candidate");
+    // Hand-written request: the usual helper hashes the candidate,
+    // which is exactly the open that must never happen here.
+    let request = serde_json::json!({
+        "candidate_path": candidate.display().to_string(),
+        "confirmed_store_name": "",
+        "candidate_sha256": "0".repeat(64),
+    });
+    std::fs::write(
+        request_path_for(&db),
+        serde_json::to_vec_pretty(&request).expect("encode request"),
+    )
+    .expect("write request");
+    let live_before = std::fs::read(&db).expect("read live database");
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let boot_db = db.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(consume_pending_restore(&boot_db));
+    });
+    let outcome = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("a non-regular candidate must refuse promptly, not wedge the boot");
+
+    match outcome {
+        Outcome::Refused { reason } => assert!(
+            reason.contains("not a regular file"),
+            "refusal must name the non-regular candidate, got: {reason}"
+        ),
+        other => panic!("expected Refused for a FIFO candidate, got {other:?}"),
+    }
+    assert_eq!(
+        std::fs::read(&db).expect("read live database"),
+        live_before,
+        "the live database must be byte-identical after the refusal"
+    );
+    assert!(
+        request_path_for(&db).is_file(),
+        "the refused request stays in place for the operator"
+    );
+}

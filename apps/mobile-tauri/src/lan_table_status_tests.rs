@@ -101,14 +101,53 @@ fn a_garbled_active_sale_link_may_not_apply() {
     let stamp = "2027-01-01T00:00:00.000Z";
     for garbled in ["", "   ", " sale-1", "sale-1 ", "sale\u{7}1"] {
         assert!(
-            !table_status_may_apply(Some(garbled), stamp),
+            !table_status_may_apply("occupied", Some(garbled), stamp),
             "garbled active_sale_id {garbled:?} must be refused whole"
         );
     }
-    assert!(table_status_may_apply(None, stamp));
-    assert!(table_status_may_apply(Some("sale-1"), stamp));
+    assert!(table_status_may_apply("available", None, stamp));
+    assert!(table_status_may_apply("occupied", Some("sale-1"), stamp));
     assert!(
-        !table_status_may_apply(Some("sale-1"), "zzzz-not-a-stamp"),
+        !table_status_may_apply("occupied", Some("sale-1"), "zzzz-not-a-stamp"),
         "the stamp gate still refuses beside a clean sale link"
     );
+}
+
+/// The (status, sale link) pair is the state core stores verbatim:
+/// its remote apply judges only that the status is in the floor-plan
+/// vocabulary, so an occupied frame with no sale wedged this tablet
+/// occupied-yet-unopenable and a free status carrying a link wedged
+/// it free-yet-owned. The mobile uplink producer already refuses to
+/// publish either shape (`table_status_uplink`, same pair rule), and
+/// core's doors never mint them (occupied is reached only through
+/// assign, which links the sale), so no legitimate frame carries
+/// one. An unknown status is refused whole here too, before the
+/// store, rather than reaching core as an apply failure. The
+/// consistent pairs -- occupied with its sale, each free status
+/// without one -- still apply.
+#[test]
+fn an_unknown_or_inconsistent_status_pair_may_not_apply() {
+    let stamp = "2027-01-01T00:00:00.000Z";
+    for (status, sale) in [
+        ("occupied", None),
+        ("available", Some("sale-1")),
+        ("reserved", Some("sale-1")),
+        ("cleaning", Some("sale-1")),
+        ("seated", None),
+        ("seated", Some("sale-1")),
+        (" occupied", Some("sale-1")),
+        ("", None),
+    ] {
+        assert!(
+            !table_status_may_apply(status, sale, stamp),
+            "status {status:?} with sale link {sale:?} must be refused whole"
+        );
+    }
+    assert!(table_status_may_apply("occupied", Some("sale-1"), stamp));
+    for status in ["available", "reserved", "cleaning"] {
+        assert!(
+            table_status_may_apply(status, None, stamp),
+            "free status {status:?} without a sale link still applies"
+        );
+    }
 }

@@ -88,9 +88,13 @@ pub(crate) fn collect_table_states(
 /// Whether one table row may ride the discovery snapshot: the shape
 /// the peer's whole-batch validation accepts (non-blank name,
 /// non-negative capacity, finite in-bounds geometry at least the
-/// producer minimum size, a status in the floor-plan vocabulary),
-/// under an identity the peer can key on. A blank id is not merely
-/// refused there -- the peer mints a fresh UUID for it on each
+/// producer minimum size, a status in the floor-plan vocabulary
+/// paired with a sale link exactly when occupied -- the pair the
+/// receive arm refuses whole when no producer could have minted
+/// it, since core writes it verbatim and an inconsistent pair
+/// wedges the peer floor plan occupied-yet-unopenable or
+/// free-yet-owned), under an identity the peer can key on. A
+/// blank id is not merely refused there -- the peer mints a fresh UUID for it on each
 /// discovery, accumulating phantom tables -- and a padded or
 /// control-bearing id (or active-sale link) is matched verbatim
 /// downstream, so it names nothing a status/lease frame can
@@ -115,6 +119,7 @@ fn table_discovery_plausible(table: &kasirmu_core::Table) -> bool {
         && table.width >= 2.0
         && table.height >= 2.0
         && kasirmu_core::TableStatus::from_str(&table.status).is_some()
+        && (table.status == "occupied") == table.active_sale_id.is_some()
         && foundation::timestamp::bounded_stamps(&[
             ("created_at", Some(table.created_at.as_str())),
             ("updated_at", Some(table.updated_at.as_str())),

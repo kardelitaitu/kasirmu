@@ -1624,6 +1624,48 @@ fn implausible_placed_shape_publishes_no_frame() {
     );
 }
 
+/// Peer ingest refuses a placed ticket whole for a whitespace-only,
+/// padded, or ASCII-lowercase `ticket_prefix` (producer stamps it
+/// trimmed/ASCII-uppercased, blank as the empty sentinel) or a blank
+/// `table_number` (copied from the bound tables row, or `None` for
+/// takeaway), so the publisher must not emit such a frame and report
+/// success while the ticket never lands. Producer-mintable shapes
+/// still publish verbatim: empty/internal-space/non-ASCII-lowercase
+/// prefixes, and absent or padded table names (table doors store
+/// names untrimmed).
+#[test]
+fn unbelievable_placed_prefix_or_table_publishes_no_frame() {
+    let at = "2027-01-01T01:16:00Z".to_string();
+    for prefix in ["   ", " KDS-A", "KDS-A ", "kds-a", "Kds-A"] {
+        let mut order = carried_order("pending");
+        order.ticket_prefix = prefix.into();
+        assert!(
+            kds_placed_event(&order, Some(vec![]), vec![carried_line()], at.clone()).is_none(),
+            "ticket_prefix {prefix:?} must publish no placed frame"
+        );
+    }
+    for table in ["", "   "] {
+        let mut order = carried_order("pending");
+        order.table_number = Some(table.into());
+        assert!(
+            kds_placed_event(&order, Some(vec![]), vec![carried_line()], at.clone()).is_none(),
+            "table_number {table:?} must publish no placed frame"
+        );
+    }
+    for prefix in ["", "KDS-A", "KDS A", "KDS-\u{e9}"] {
+        let mut order = carried_order("pending");
+        order.ticket_prefix = prefix.into();
+        order.table_number = Some(" T5 ".into());
+        match kds_placed_event(&order, Some(vec![]), vec![carried_line()], at.clone()) {
+            Some(KdsSyncEvent::OrderPlaced(e)) => {
+                assert_eq!(e.ticket_prefix, prefix);
+                assert_eq!(e.table_number.as_deref(), Some(" T5 "));
+            }
+            other => panic!("producer-mintable prefix {prefix:?} still publishes: {other:?}"),
+        }
+    }
+}
+
 /// Empty `stations` is the broadcast spelling peers honour, so a
 /// FAILED station read must never reach a frame as `vec![]`: that
 /// widened a routed ticket to every station. Dropping the
@@ -1710,4 +1752,99 @@ fn failed_station_read_refuses_frame_but_empty_read_broadcasts() {
     assert!(kds_placed_event(&order, Some(vec![]), vec![carried_line()], at.clone()).is_some());
     assert!(kds_line_bumped_event(&carried_line(), "sale-1", None, None, at.clone()).is_none());
     assert!(kds_line_bumped_event(&carried_line(), "sale-1", Some(vec![]), None, at).is_some());
+}
+
+/// The ready frame's informational fields get the same believability
+/// judgement every other KDS door applies: a non-positive
+/// `display_number` (daily counter from 1, or `None` legacy) and a
+/// blank, garbled, pre-floor, or far-future `ready_at` are shapes the
+/// placed/discovered doors refuse as implausible, so this producer
+/// must not emit them verbatim for a consumer to trust. They publish
+/// as absent -- the transition itself still reaches peers, who apply
+/// it by ticket identity. A believable stamp publishes in the
+/// canonical spelling peers store and compare as text, not an offset
+/// spelling that sorts on the wrong side.
+#[test]
+fn ready_frame_unbelievable_display_and_stamp_publish_as_absent() {
+    let at = "2027-01-01T01:16:00Z".to_string();
+    for display_number in [Some(0), Some(-3)] {
+        let mut order = carried_order("ready");
+        order.display_number = display_number;
+        match kds_status_event(&order, Some(vec![]), None, at.clone()) {
+            Some(KdsSyncEvent::OrderReady(e)) => {
+                assert_eq!(e.display_number, None, "display {display_number:?}");
+                assert_eq!(e.kds_order_id, "kds-1");
+            }
+            other => panic!("ready transition still publishes: {other:?}"),
+        }
+    }
+    for ready_at in [
+        "",
+        "   ",
+        "not-a-stamp",
+        "1999-12-31T23:59:59Z",
+        "9999-01-01T00:00:00Z",
+    ] {
+        let mut order = carried_order("ready");
+        order.ready_at = Some(ready_at.to_string());
+        match kds_status_event(&order, Some(vec![]), None, at.clone()) {
+            Some(KdsSyncEvent::OrderReady(e)) => {
+                assert_eq!(e.ready_at, None, "ready_at {ready_at:?}");
+            }
+            other => panic!("ready transition still publishes: {other:?}"),
+        }
+    }
+    // 01:16 UTC spelled at +07:00: same instant, canonical on the wire.
+    let mut order = carried_order("ready");
+    order.ready_at = Some("2027-01-01T08:16:00+07:00".to_string());
+    match kds_status_event(&order, Some(vec![]), None, at) {
+        Some(KdsSyncEvent::OrderReady(e)) => {
+            assert_eq!(e.ready_at.as_deref(), Some("2027-01-01T01:16:00.000Z"));
+            assert_eq!(e.display_number, Some(12));
+        }
+        other => panic!("ready transition publishes: {other:?}"),
+    }
+}
+
+/// Only ready/preparing/pending have a status frame: ready is its
+/// own event and the other two are recalls. Every other resulting
+/// status publishes nothing -- served/cancelled are silent by
+/// contract and an unknown, blank, padded, or garbled spelling is
+/// wire drift. The builder used to fold every non-ready status
+/// into a recall carrying that spelling as `recall_to`, a frame
+/// every gated peer refuses whole (and an ungated peer would
+/// cancel or serve a live ticket on), relying on the one caller
+/// to pre-filter. The seam judges itself now, like the mobile
+/// status uplink.
+#[test]
+fn non_frame_status_publishes_no_status_frame() {
+    let at = "2027-01-01T01:16:00Z".to_string();
+    for status in [
+        "served",
+        "cancelled",
+        "bogus",
+        "",
+        "   ",
+        " ready",
+        "preparing ",
+        "READY",
+        "ready\u{7}",
+    ] {
+        assert!(
+            kds_status_event(&carried_order(status), Some(vec![]), None, at.clone()).is_none(),
+            "status {status:?} must publish no status frame"
+        );
+    }
+    // Controls: the three frame statuses still publish, recalls
+    // carrying their exact target.
+    assert!(matches!(
+        kds_status_event(&carried_order("ready"), Some(vec![]), None, at.clone()),
+        Some(KdsSyncEvent::OrderReady(_))
+    ));
+    for status in ["preparing", "pending"] {
+        match kds_status_event(&carried_order(status), Some(vec![]), None, at.clone()) {
+            Some(KdsSyncEvent::Recalled(e)) => assert_eq!(e.recall_to, status),
+            other => panic!("{status} still publishes a recall: {other:?}"),
+        }
+    }
 }

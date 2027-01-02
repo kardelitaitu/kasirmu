@@ -221,8 +221,16 @@ export default function TerminalManagementScreen() {
   const { addToast } = useToast();
   // Timestamps follow the active Fluent locale (not the browser default).
   const numLocale = [...l10n.bundles][0]?.locales[0] ?? 'en-US';
-  const { terminals, loading, error, setError, load } =
+  // Two errors, two claims. The list read failing means the screen
+  // cannot say what terminals exist; a form refusal means one write
+  // did not land. One shared slot let each impersonate the other:
+  // opening Register cleared a failed load into a false empty state,
+  // and a refused save replaced the loaded table with the failed-
+  // load card. Only load() writes loadError; only the form writes
+  // formError.
+  const { terminals, loading, loadError, load } =
     useTerminalList(sessionToken, l10n);
+  const [formError, setFormError] = useState<string | null>(null);
 
   // Add / Edit modal
   const [showModal, setShowModal] = useState(false);
@@ -268,9 +276,9 @@ export default function TerminalManagementScreen() {
   const openCreate = useCallback(() => {
     setForm(EMPTY_FORM);
     setEditingId(null);
-    setError(null);
+    setFormError(null);
     setShowModal(true);
-  }, [setError]);
+  }, []);
 
   const openEdit = useCallback((terminal: TerminalDto) => {
     setForm({
@@ -281,14 +289,14 @@ export default function TerminalManagementScreen() {
       isActive: terminal.isActive,
     });
     setEditingId(terminal.id);
-    setError(null);
+    setFormError(null);
     resetOverrides();
     setShowModal(true);
-  }, [resetOverrides, setError]);
+  }, [resetOverrides]);
 
   const closeModal = useCallback(() => {
     setShowModal(false);
-    setError(null);
+    setFormError(null);
     resetOverrides();
     resetBinding();
     // Reset the editing target, not just its loaded lists: the override and
@@ -297,7 +305,7 @@ export default function TerminalManagementScreen() {
     // lists -- every toggle off, no binding -- over state the backend still
     // held. Clearing it also runs the binding effect's reset arm.
     setEditingId(null);
-  }, [resetBinding, resetOverrides, setError]);
+  }, [resetBinding, resetOverrides]);
 
   const openDelete = useCallback((terminal: TerminalDto) => {
     setDeleteTarget(terminal);
@@ -324,7 +332,7 @@ export default function TerminalManagementScreen() {
     if (savingRef.current) return;
     savingRef.current = true;
     setSaving(true);
-    setError(null);
+    setFormError(null);
     try {
       await saveTerminal(sessionToken, editingId, form, name, deviceId);
       if (writeSuperseded(sessionToken)) return;
@@ -332,7 +340,7 @@ export default function TerminalManagementScreen() {
       await load();
     } catch (err) {
       if (writeSuperseded(sessionToken)) return;
-      setError(l10nErrorMessage(err, l10n, 'terminal-error-save'));
+      setFormError(l10nErrorMessage(err, l10n, 'terminal-error-save'));
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -379,7 +387,7 @@ export default function TerminalManagementScreen() {
 
       <TerminalListSection
         loading={loading}
-        error={error}
+        loadError={loadError}
         terminals={terminals}
         numLocale={numLocale}
         storeTz={storeTz}
@@ -395,7 +403,7 @@ export default function TerminalManagementScreen() {
         isEditing={isEditing}
         form={form}
         setForm={setForm}
-        error={error}
+        formError={formError}
         saving={saving}
         l10n={l10n}
         overridesState={overridesState}
@@ -467,7 +475,7 @@ async function saveTerminal(
 function useTerminalList(sessionToken: string, l10n: L10n) {
   const [terminals, setTerminals] = useState<TerminalDto[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Sequence guard, same shape as the shifts screen: a session switch (or
   // a write's re-read racing an earlier one) starts a second load while the
@@ -483,12 +491,12 @@ function useTerminalList(sessionToken: string, l10n: L10n) {
     const seq = ++loadSeq.current;
     const stale = () => loadSeq.current !== seq;
     setLoading(true);
-    setError(null);
+    setLoadError(null);
     try {
       const data = await listTerminalsScoped(sessionToken);
       if (!stale()) setTerminals(asArray<typeof data[number]>(data));
     } catch {
-      if (!stale()) setError(l10n.getString('terminal-error-load'));
+      if (!stale()) setLoadError(l10n.getString('terminal-error-load'));
     } finally {
       if (!stale()) setLoading(false);
     }
@@ -496,7 +504,7 @@ function useTerminalList(sessionToken: string, l10n: L10n) {
 
   useEffect(() => { load(); }, [load]);
 
-  return { terminals, loading, error, setError, load };
+  return { terminals, loading, loadError, load };
 }
 
 /** Feature overrides for the terminal being edited: load, toggle, reset. */
@@ -869,9 +877,9 @@ function TerminalLimitBanner({ atTerminalLimit, caps, locale, l10n }: {
 }
 
 /** The terminal table, or its loading / error / empty state. */
-function TerminalListSection({ loading, error, terminals, numLocale, storeTz, l10n, load, openCreate, openEdit, openDelete }: {
+function TerminalListSection({ loading, loadError, terminals, numLocale, storeTz, l10n, load, openCreate, openEdit, openDelete }: {
   loading: boolean;
-  error: string | null;
+  loadError: string | null;
   terminals: TerminalDto[];
   numLocale: string;
   storeTz: string | null;
@@ -915,7 +923,7 @@ function TerminalListSection({ loading, error, terminals, numLocale, storeTz, l1
             </table>
           </div>
         </div>
-      ) : error ? (
+      ) : loadError ? (
         <Card shadow="sm">
           <div className="terminal-mgmt-empty">
             <Localized id="terminal-management-error">
@@ -1233,12 +1241,12 @@ function DeviceBindingPanel({ l10n, bindingState }: {
 }
 
 /** Add/Edit modal: form fields, plus overrides and binding when editing. */
-function TerminalEditModal({ open, isEditing, form, setForm, error, saving, l10n, overridesState, bindingState, onClose, onSave }: {
+function TerminalEditModal({ open, isEditing, form, setForm, formError, saving, l10n, overridesState, bindingState, onClose, onSave }: {
   open: boolean;
   isEditing: boolean;
   form: FormData;
   setForm: Dispatch<SetStateAction<FormData>>;
-  error: string | null;
+  formError: string | null;
   saving: boolean;
   l10n: L10n;
   overridesState: TerminalOverridesState;
@@ -1251,7 +1259,7 @@ function TerminalEditModal({ open, isEditing, form, setForm, error, saving, l10n
       open={open}
       onClose={onClose}
       title={l10n.getString(isEditing ? 'terminal-edit-title' : 'terminal-register-title')}
-      error={error}
+      error={formError}
       saving={saving}
       onSave={onSave}
       saveLabel={l10n.getString(isEditing ? 'terminal-save' : 'terminal-register-action')}

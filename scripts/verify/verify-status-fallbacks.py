@@ -148,10 +148,28 @@ def _is_concrete_state(fallback: str, case_values: list[str],
     """
     if fallback in NEUTRAL:
         return None
+    # The switch itself declares its states, so no vocabulary lookup is
+    # needed -- or safe -- for these two shapes: a fallback that exactly
+    # repeats a case return, or whose tail is a case label in the same
+    # family as a case return. The closed vocabulary below missed both
+    # whenever the state word was unlisted (refunded, inactive -- both
+    # live in the tree), so an exact-repeat default graded clean.
     tail = fallback.rsplit("-", 1)[-1]
+    fam = _family(fallback)
+    # Status-family only: findings_in pools every switch in a file, and an
+    # unconstrained exact repeat flags unrelated switches (a granularity
+    # default repeating a bucket, an icon default repeating a glyph) --
+    # measured 3 false positives on the live tree. A *-status-<word>
+    # fallback is the shape this gate exists to grade.
+    if fam == "status" or fam.endswith("-status"):
+        if fallback in case_values:
+            return fallback
+        if tail in (case_labels or []):
+            for cv in case_values:
+                if _family(cv) == fam:
+                    return cv
     if tail not in CONCRETE_STATES:
         return None
-    fam = _family(fallback)
     if not fam:
         # Bare word: no family to be a sibling of, so the header rule is
         # whole-value equality -- the fallback repeats a case return value
@@ -322,6 +340,12 @@ def self_test() -> int:
         # returns) named a concrete state and graded clean.
         ("bare pending repeat", sw([("pending", "pending"), ("failed", "failed")], "pending")),
         ("bare pending beside ids", sw([("pending", "q-status-pending"), ("failed", "q-status-failed")], "pending")),
+        # Unlisted state words: refunded/inactive are live in the tree but
+        # absent from CONCRETE_STATES, so an exact-repeat default (and a
+        # same-family fallback naming a case label) graded clean.
+        ("refunded exact repeat", sw([("refunded", "h-status-refunded"), ("pending", "h-status-pending")], "h-status-refunded")),
+        ("inactive exact repeat", sw([("inactive", "h-status-inactive"), ("active", "h-status-active")], "h-status-inactive")),
+        ("label sibling, unlisted word", sw([("refunded", "tone-danger"), ("pending", "h-status-pending")], "h-status-refunded")),
     ]
     for name, text in bad:
         if not findings_in(text):
@@ -331,6 +355,11 @@ def self_test() -> int:
         ("unknown fallback", sw([("pending", "q-status-pending"), ("failed", "q-status-failed")], "q-status-unknown")),
         ("neutral tone", sw([("pending", "warning"), ("failed", "danger")], "info")),
         ("null for a closed enum", sw([("pending", "alpha"), ("ready", "bravo")], "muted")),
+        # Out of scope by design: a non-status switch whose default repeats
+        # a case (granularity buckets, icon glyphs) must not flag -- the
+        # unlisted-word arms above are status-family only, measured
+        # against 3 live-tree false positives when unconstrained.
+        ("non-status exact repeat", sw([("weekly", "bucket-weekly"), ("monthly", "bucket-monthly")], "bucket-weekly")),
     ]
     for name, text in good:
         hits = findings_in(text)

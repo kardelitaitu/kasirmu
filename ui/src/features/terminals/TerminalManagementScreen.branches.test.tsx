@@ -650,3 +650,42 @@ describe('TerminalManagementScreen clearing metadata on edit', () => {
     );
   });
 });
+
+describe("TerminalManagementScreen load error versus form error", () => {
+  it("keeps the failed-load claim after opening and cancelling Register", async () => {
+    // One shared error state served both the list read and the form.
+    // Opening Register cleared it, so cancelling the dialog landed on
+    // the empty state -- a claim that no terminals exist, made by a
+    // screen whose only list read never answered. An operator who
+    // believes that registers a duplicate device id against a terminal
+    // the backend already holds.
+    api.list.mockRejectedValue(new Error("ipc down"));
+    renderScreen();
+    await screen.findByRole("button", { name: /retry/i });
+    await userEvent.click(screen.getByRole("button", { name: /register terminal/i }));
+    await waitFor(() =>
+      expect(document.querySelector("#terminal-field-name")).not.toBeNull(),
+    );
+    await userEvent.click(screen.getByTestId("settings-popup-cancel"));
+    await waitFor(() =>
+      expect(document.querySelector("#terminal-field-name")).toBeNull(),
+    );
+    expect(screen.getByRole("button", { name: /retry/i })).toBeInTheDocument();
+    expect(screen.queryByText(/no terminals registered yet/i)).toBeNull();
+  });
+
+  it("keeps the loaded table behind the dialog when a save fails", async () => {
+    // The same shared state, other direction: a refused save wrote the
+    // form error into the slot the table branch reads as a failed
+    // load, so the loaded rows vanished behind a "Failed to load
+    // terminals" card while the dialog reported the save refusal.
+    api.update.mockRejectedValue(new Error("device id taken"));
+    renderScreen();
+    await openEdit();
+    await userEvent.click(screen.getByRole("button", { name: /^save$/i }));
+    await waitFor(() => expect(api.update).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText(/failed to save terminal/i)).toBeInTheDocument();
+    expect(screen.getByText("Front Counter")).toBeInTheDocument();
+    expect(screen.queryByText(/failed to load terminals\. please try again/i)).toBeNull();
+  });
+});

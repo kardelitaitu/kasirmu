@@ -32,17 +32,30 @@ pub(crate) fn table_status_stamp_may_apply(occurred_at: &str) -> bool {
 }
 
 /// Whether a received transition may reach the store at all: the
-/// stamp gate above, plus the sale link it carries.
+/// stamp gate above, plus the (status, sale link) pair it carries.
 ///
-/// Core stores `active_sale_id` verbatim (it judges only status and
-/// freshness), so a present-but-blank/padded/control link wedged
-/// the row to a sale no terminal holds -- occupied, yet unopenable
-/// -- and announced it. The uplink producer already refuses to
-/// publish that shape (`table_status_uplink`), so no legitimate
-/// frame carries it; an absent link (a free table) stays
-/// legitimate, like the lease arms held-cart gate.
-pub(crate) fn table_status_may_apply(active_sale_id: Option<&str>, occurred_at: &str) -> bool {
+/// Core stores both halves of the pair verbatim (it judges only
+/// that the status is in the floor-plan vocabulary, and freshness),
+/// so an inconsistent pair wedged the row and announced it:
+/// occupied with no sale is unopenable, and a free status carrying
+/// a link is shown available yet held. A present-but-blank/padded/
+/// control link wedged it the same way, to a sale no terminal
+/// holds. The uplink producer already refuses to publish every
+/// one of those shapes (`table_status_uplink`, same pair rule),
+/// and core's doors never mint them (occupied is reached only
+/// through assign, which links the sale), so no legitimate frame
+/// carries one. An unknown status refuses whole here too, before
+/// the store, rather than reaching core as an apply failure. The
+/// consistent pairs -- occupied with its sale, each free status
+/// without one -- still apply, like the lease arms held-cart gate.
+pub(crate) fn table_status_may_apply(
+    status: &str,
+    active_sale_id: Option<&str>,
+    occurred_at: &str,
+) -> bool {
     table_status_stamp_may_apply(occurred_at)
+        && kasirmu_core::TableStatus::from_str(status).is_some()
+        && (status == "occupied") == active_sale_id.is_some()
         && foundation::identity::validate_optional_identity_exact("active_sale_id", active_sale_id)
             .is_ok()
 }

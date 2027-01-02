@@ -255,6 +255,22 @@ fn validated_stored_customer_name(
             format!("customer {customer_id} carries a stored name of only invisible characters"),
         ));
     }
+    // A control-bearing stored name is garbled identity
+    // material the trim cannot repair (it strips only the
+    // edges): an interior ESC is a printer command when
+    // the name is forwarded to a printed customer
+    // document and an interior newline forges an extra
+    // line beside the balances below, exactly the class
+    // the inventory stored-name door refuses. Refuse by
+    // field name without echoing the stored value;
+    // interior plain space and non-ASCII letters stay
+    // legitimate.
+    if name.chars().any(char::is_control) {
+        return Err(CrmError::validation(
+            "name",
+            format!("customer {customer_id} carries a stored name containing control characters"),
+        ));
+    }
     if name.chars().count() > 255 {
         return Err(CrmError::validation(
             "name",
@@ -511,6 +527,17 @@ impl<'a> CrmRepository<'a> {
             return Err(CrmError::validation(
                 "name",
                 "customer name must not contain only invisible characters",
+            ));
+        }
+        // A control-bearing name plants the garbled identity the
+        // read door refuses above: trimming strips only the edges,
+        // so an interior ESC (a printer command when forwarded to
+        // a printed customer document) or newline (a forged extra
+        // line beside the balance) would persist verbatim.
+        if name.chars().any(char::is_control) {
+            return Err(CrmError::validation(
+                "name",
+                "customer name must not contain control characters",
             ));
         }
         if name.chars().count() > 255 {

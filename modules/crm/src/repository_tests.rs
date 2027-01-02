@@ -2082,3 +2082,66 @@ fn get_customer_refuses_live_row_beside_erased_twin() {
     let single = repo.get_customer("cust-single-live").unwrap().unwrap();
     assert_eq!(single.loyalty_points, 700);
 }
+
+/// A control-bearing customer name must not plant or project: the name
+/// is the display identity rendered beside the loyalty balance in
+/// every list and search result and forwarded to printed customer
+/// documents, so an interior ESC is a printer command (ESC p kicks
+/// the cash drawer, the inventory stored-name twin's rationale) and
+/// an interior newline forges an extra line under a balance-bearing
+/// identity. Trimming only strips the edges, so interior tab, DEL,
+/// and C1 controls survive it. The id door already refuses control
+/// spellings and the inventory name door refuses this class; the
+/// customer name doors must not be looser. Interior plain space and
+/// non-ASCII letters stay a real name.
+#[test]
+fn control_bearing_customer_name_never_plants_or_projects_a_balance() {
+    let conn = fresh();
+    let repo = CrmRepository::new(&conn);
+    for (index, name) in [
+        "Sari\nDewi",
+        "Sari\u{1b}pDewi",
+        "Sari\tDewi",
+        "Sari\u{7f}Dewi",
+        "Sari\u{85}Dewi",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("cust-control-name-{index}");
+        let mut impostor = make_customer(&id, name);
+        impostor.loyalty_points = 900;
+        let tx = conn.unchecked_transaction().unwrap();
+        let err = repo.create_customer_tx(&tx, &impostor).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "name"),
+            "expected Validation on name for create {name:?}, got {err:?}"
+        );
+        drop(tx);
+    }
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM customers", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0, "no control-bearing name may plant a row");
+
+    conn.execute(
+        "INSERT INTO customers (id, name, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at)
+         VALUES ('cust-stored-control-name', ?1, 900, 12345, 'IDR', '', '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z')",
+        rusqlite::params!["Sari\u{1b}pDewi"],
+    )
+    .unwrap();
+    let err = repo.get_customer("cust-stored-control-name").unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "name"),
+        "expected Validation on name for stored control name, got {err:?}"
+    );
+
+    let legit = make_customer("cust-legit-name", "Sari Déwi O'Neil");
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &legit).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        repo.get_customer("cust-legit-name").unwrap().unwrap().name,
+        "Sari Déwi O'Neil"
+    );
+}

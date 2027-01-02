@@ -1,8 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { requiredLocalized } from '@/components';
 import { Button } from '@/components/Button';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Localized, useLocalization } from '@fluent/react';
+import { getReservationDetails, mergeReservationDetailsFromCartData } from './tableReservationDetails';
+import { parseHeldCartRecord } from './parseHeldCartRecord';
+import { getTableStatusLabel } from './resolveTableStatusLabel';
+import { getJoinedTableLabel } from './tableJoinedLabel';
+import { useSectionListState } from './useSectionListState';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useOptionalSettings } from '@/contexts/SettingsContext';
 import { useOptionalToast, type ToastContextValue } from '@/components/Toast';
@@ -20,10 +25,9 @@ import {
   type HeldCartRow,
   type HeldCartFull,
 } from '@/api/sales';
-import { getSettingScoped, setSettingScoped } from '@/api/settings';
+import { getSettingScoped } from '@/api/settings';
 import {
   listTablesScoped,
-  listSectionsScoped,
   updateTableStatusScoped,
   releaseTableScoped,
   createTableScoped,
@@ -56,13 +60,8 @@ export interface TableReservationModalState {
   notes: string;
 }
 
-export interface ReservationDetails {
-  guestName: string;
-  phone?: string | undefined;
-  partySize?: number | undefined;
-  time?: string | undefined;
-  notes?: string | undefined;
-}
+export type { ReservationDetails } from './tableReservationDetails';
+import type { ReservationDetails } from './tableReservationDetails';
 
 /** Vector Grid icon for empty floor plan state */
 // skipcq: JS-0067 -- ES module scope, not the global scope
@@ -75,39 +74,6 @@ function GridIcon() {
       <rect x="3" y="14" width="7" height="7" rx="1" />
     </svg>
   );
-}
-
-/** TBL-07: finite status enum → localized Fluent message id. Unknown values fall back to a safe localized label. */
-const STATUS_LABEL_IDS: Record<string, string> = {
-  available: 'tables-available',
-  occupied: 'tables-occupied',
-  reserved: 'tables-reserved',
-  cleaning: 'tables-cleaning',
-};
-
-/**
- * Parse a held cart's stored record, or `null` when it is not one.
- *
- * `cart_data` is written as a JSON object by every screen that parks a tab.
- * Anything else -- unparseable text, a JSON array, a bare scalar -- is a
- * record this screen cannot read, NOT an empty tab. The move/merge/seat
- * handlers below replace the stored record and then delete the original, so
- * treating an unreadable record as `{}` held an empty cart at the stored
- * total and destroyed the only copy of the lines: money remained, the items
- * it was for did not. Those handlers refuse on `null` before any write,
- * the same contract the seat handler already had for a failed read
- * (RESERVATION-SEAT-READ-FAILS-OPEN-01).
- */
-// skipcq: JS-0067 -- ES module scope, not the global scope
-function parseHeldCartRecord(cartData: string): Record<string, unknown> | null {
-  try {
-    const value: unknown = JSON.parse(cartData);
-    return value !== null && typeof value === 'object' && !Array.isArray(value)
-      ? (value as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
 }
 
 export interface TableManagementScreenProps {
@@ -1637,22 +1603,6 @@ function DetailBillActions(props: DetailBillActionsProps) {
   );
 }
 
-/** Reservation details from the held cart's record, falling back field by
- *  field to what the bill label already named. */
-// skipcq: JS-0067 -- ES module scope, not the global scope
-function mergeReservationDetails(
-  data: { customerName?: string; phone?: string; partySize?: number; reservationTime?: string; notes?: string },
-  initial: ReservationDetails | null,
-): ReservationDetails {
-  return {
-    guestName: data.customerName || initial?.guestName || 'Guest',
-    phone: data.phone || initial?.phone,
-    partySize: typeof data.partySize === 'number' ? data.partySize : initial?.partySize,
-    time: data.reservationTime || initial?.time,
-    notes: data.notes || initial?.notes,
-  };
-}
-
 interface TableStatusTagProps {
   t: Table;
   bill: HeldCartRow | undefined;
@@ -2461,23 +2411,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const numLocale = numLocaleOf(l10n);
   const [tables, setTables] = useState<Table[]>([]);
   const [tablePool, setTablePool] = useState<Table[]>([]);
-  const [sections, setSections] = useState<string[]>([]);
-  /** Mirror of `sections` for the two handlers that must COMPUTE the next array
-   *  and then await a write carrying it.
-   *
-   *  A functional `setSections(prev => …)` reads like the safe way to get the
-   *  live list, but its result is not available on the same pass: React runs the
-   *  updater eagerly only when the fiber has no pending lanes, and both callers
-   *  queue state first — `confirmDeleteSection` runs from the consent dialog,
-   *  which sets `pendingSectionDelete` and `deletingSection` immediately before
-   *  it. MEASURED 2026-12-26: deleting a section wrote `[]` to
-   *  `restaurant.table_sections`, dropping every section from the setting (the
-   *  plan still looked right only because the delete re-reads the table list
-   *  afterwards). The ref is assigned during render, so it always names the
-   *  array the operator is looking at.
-   */
-  const sectionsRef = useRef<string[]>([]);
-  sectionsRef.current = sections;
+  const { sections, setSections, sectionsRef, sectionListWriteSeqRef, persistSectionList, addSection } = useSectionListState(sessionToken);
   const [openBills, setOpenBills] = useState<HeldCartRow[]>([]);
   /** The open-bill/tab read failed, so `openBills` is NOT authoritative.
    *
@@ -2523,64 +2457,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
    *  Keyed so a deliberate rename of another section mid-flight is not
    *  swallowed; released in `finally` so a refused rename can be retried. */
   const renamingSectionRef = useRef<Set<string>>(new Set());
-  /** In-flight section adds, keyed by the trimmed name. The add form has
-   *  no busy/disabled state and the input clears only after the settings
-   *  write resolves, so a double tap re-ran the add: before a re-render
-   *  both submits persisted (and toasted) the same list, and after the
-   *  optimistic re-render the second tap hit the duplicate-name branch and
-   *  cleared the input -- so a then-refused write rolled the section back
-   *  with the retry text already gone. Keyed so adding a different
-   *  section mid-flight is not swallowed; released in `finally` so a
-   *  refused add can be retried. */
-  const addingSectionRef = useRef<Set<string>>(new Set());
-  /** Serialises the whole-array `restaurant.table_sections` writes.
-   *
-   *  Add/rename/delete each persist the ENTIRE section list, computed from
-   *  the live mirror at mutation time, and nothing stopped two mutations
-   *  being in flight at once (the keyed guards above deliberately allow a
-   *  different section mid-flight). Unserialised, whichever write landed
-   *  LAST at the backend won regardless of order: add Patio (slow), then
-   *  Teras (fast), and Patio's earlier snapshot overwrote Teras's — Teras
-   *  stayed on screen, toasted as added, and vanished on reload. The same
-   *  shape resurrects a deleted section when a rename's earlier snapshot
-   *  lands after the delete's. Chaining the writes makes them land in
-   *  mutation order, and every snapshot already includes every earlier
-   *  mutation (each is computed from the live mirror), so the last write
-   *  to land is the newest list. The token and snapshot are captured at
-   *  enqueue time, so a queued write still belongs to the session that
-   *  made the mutation even if the operator switches store meanwhile.
-   *  A refused write does not poison the chain: the stored tail swallows
-   *  the rejection (the awaiting handler still sees it), so later writes
-   *  proceed. When a later snapshot was queued behind a refused write it
-   *  still names the rolled-back section, so the add/rename/delete
-   *  rollbacks enqueue a corrective write in that case — and only that
-   *  case, which
-   *  `sectionListWriteSeqRef` lets them tell: a handler captures
-   *  `seq + 1` before persisting, and a higher seq at refusal time means
-   *  a later write is queued behind it. With nothing queued behind, the
-   *  refused write changed nothing in the setting and no corrective
-   *  write is owed. An idle chain issues immediately, as the handlers
-   *  did before serialisation. */
-  const sectionListWriteChainRef = useRef<Promise<void> | null>(null);
-  const sectionListWriteSeqRef = useRef(0);
-  const persistSectionList = useCallback(
-    (token: string, updated: string[]): Promise<void> => {
-      sectionListWriteSeqRef.current += 1;
-      const write = () =>
-        setSettingScoped(token, 'restaurant.table_sections', JSON.stringify(updated));
-      const chain = sectionListWriteChainRef.current;
-      const run = chain ? chain.then(write) : write();
-      const tail = run.catch(() => undefined);
-      sectionListWriteChainRef.current = tail;
-      void tail.then(() => {
-        if (sectionListWriteChainRef.current === tail) {
-          sectionListWriteChainRef.current = null;
-        }
-      });
-      return run;
-    },
-    [],
-  );
+  // Section list writes are serialized by useSectionListState.
   const [arrangeMode, setArrangeMode] = useState(false);
   const [draggingTableId, setDraggingTableId] = useState<string | null>(null);
   const [showManageSections, setShowManageSections] = useState(false);
@@ -2656,20 +2533,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const getTableReservation = useCallback(
     (tableName: string): ReservationDetails | null => {
       const bill = getTableBill(tableName);
-      if (!bill) return null;
-      if (bill.label.includes('Res:') || bill.label.toLowerCase().includes('reservation')) {
-        const guest = bill.customer_name || bill.label.split('Res:')[1]?.trim() || 'Guest';
-        const timeMatch = bill.label.match(/\((\d{1,2}:\d{2})\)/);
-        const partyMatch = bill.label.match(/\[(\d+)p\]/);
-        return {
-          guestName: guest.split('(')[0]?.split('[')[0]?.trim() || guest,
-          phone: undefined,
-          partySize: partyMatch ? parseInt(partyMatch[1]!, 10) : undefined,
-          time: timeMatch ? timeMatch[1] : undefined,
-          notes: undefined,
-        };
-      }
-      return null;
+      return getReservationDetails(bill);
     },
     [getTableBill],
   );
@@ -2694,11 +2558,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       resPromise
         .then((full) => {
           if (cancelled || !full || !full.cart_data) return;
-          try {
-            setSelectedReservation(mergeReservationDetails(JSON.parse(full.cart_data), initial));
-          } catch {
-            // keep initial
-          }
+          setSelectedReservation(mergeReservationDetailsFromCartData(full.cart_data, initial));
         })
         .catch(() => {
           // keep initial
@@ -2711,74 +2571,17 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
   // Match table with active joined table(s) if merged
   const getTableJoined = useCallback(
-    (tableName: string): string | null => {
-      const bill = getTableBill(tableName);
-      if (!bill) return null;
-      const str = (bill.customer_name || '') + ' ' + (bill.label || '');
-      const match = str.match(/\[\+T([^\]]+)\]/);
-      return match ? match[1] ?? null : null;
-    },
+    (tableName: string): string | null => getJoinedTableLabel(getTableBill(tableName)),
     [getTableBill],
   );
 
   // TBL-07: localized label for a raw status value, with unknown fallback.
   const statusLabel = useCallback(
-    (status: string) => l10n.getString(STATUS_LABEL_IDS[status] ?? 'tables-status-unknown'),
+    (status: string) => getTableStatusLabel(l10n, status),
     [l10n],
   );
 
-  // Sequence guard for the sections load, same shape as loadSeqRef (TBL-02):
-  // loadSections re-runs on every session-token change, so a store/cashier
-  // switch starts a second load while the first is in flight, and a slower
-  // earlier answer landing last would resurrect the previous session
-  // sections -- whose chips filter the new session tables, and which
-  // handleAddSection would then persist into the new session
-  // restaurant.table_sections setting. The catch arm is guarded too: a
-  // superseded failure must not collapse a good list to [Main].
-  const sectionsSeqRef = useRef(0);
-
-  // TBL-09: sections are stable metadata loaded independently of the table
-  // page, so selecting a section never makes the other filters disappear and
-  // empty sections stay representable. Non-fatal — the floor plan still works
-  // if section loading fails.
-  const loadSections = useCallback(async () => {
-    if (!sessionToken) return;
-    const seq = ++sectionsSeqRef.current;
-    try {
-      const [data, customRaw] = await Promise.all([
-        listSectionsScoped(sessionToken).catch(() => []),
-        getSettingScoped(sessionToken, 'restaurant.table_sections').catch(() => null),
-      ]);
-      const dbSections = asArray<string>(data);
-      let customSections: string[] = [];
-      if (customRaw) {
-        try {
-          const parsed = JSON.parse(customRaw);
-          if (Array.isArray(parsed)) {
-            // Trim, do not just judge blankness: every writer stores the
-            // trimmed name, so a padded entry kept verbatim is a duplicate
-            // chip matching no table row, and the add-section duplicate
-            // guard (comparing trimmed input) would let it be added again.
-            customSections = parsed
-              .filter((s): s is string => typeof s === 'string')
-              .map((s) => s.trim())
-              .filter((s) => s.length > 0);
-          }
-        } catch {
-          // ignore invalid json in custom sections
-        }
-      }
-      if (seq !== sectionsSeqRef.current) return;
-      const combined = Array.from(new Set(['Main', ...customSections, ...dbSections]));
-      setSections(combined);
-    } catch {
-      if (seq === sectionsSeqRef.current) setSections(['Main']);
-    }
-  }, [sessionToken]);
-
-  useEffect(() => {
-    void loadSections();
-  }, [loadSections]);
+  // Section loading is owned by useSectionListState.
 
   useEffect(() => {
     if (!sessionToken) return;
@@ -3020,7 +2823,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       savePendingRef.current = false;
       setTableModalSaving(false);
     }
-  }, [tableModal, sessionToken, tables, sections, l10n, addToast]);
+  }, [tableModal, sessionToken, tables, sections, l10n, addToast, setSections]);
 
   const handleDeleteTable = useCallback(async (tableId: string) => {
     if (!sessionToken) {
@@ -3105,18 +2908,24 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const visibleTables = visibleTablesOf(tables, section);
   const showEmpty = !loading && !error && visibleTables.length === 0;
   const activeTableList = tablePool.length > 0 ? tablePool : tables;
-  const allTotal = activeTableList.length;
-  const allOccupied = activeTableList.filter((t) => t.status === 'occupied').length;
-
+  const { allTotal, allOccupied, sectionCounts } = useMemo(() => {
+    let occupied = 0;
+    const countsBySection = new Map<string, { total: number; occupied: number }>();
+    for (const table of activeTableList) {
+      const key = table.section || 'Main';
+      const counts = countsBySection.get(key) ?? { total: 0, occupied: 0 };
+      counts.total += 1;
+      if (table.status === 'occupied') {
+        occupied += 1;
+        counts.occupied += 1;
+      }
+      countsBySection.set(key, counts);
+    }
+    return { allTotal: activeTableList.length, allOccupied: occupied, sectionCounts: countsBySection };
+  }, [activeTableList]);
   const getSectionCounts = useCallback(
-    (secName: string) => {
-      const inSection = activeTableList.filter((t) => (t.section || 'Main') === secName);
-      return {
-        total: inSection.length,
-        occupied: inSection.filter((t) => t.status === 'occupied').length,
-      };
-    },
-    [activeTableList],
+    (secName: string) => sectionCounts.get(secName) ?? { total: 0, occupied: 0 },
+    [sectionCounts],
   );
 
   const handlePrintBillForTable = useCallback(async (t: Table) => {
@@ -3937,62 +3746,28 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       e.preventDefault();
       const trimmed = newSectionInput.trim();
       if (!trimmed || !sessionToken) return;
-      // Re-entry guard BEFORE the duplicate check: the optimistic entry
-      // below makes an in-flight add look like a duplicate, and that
-      // branch clears the input the operator retries with on a refusal.
-      // See addingSectionRef.
-      if (addingSectionRef.current.has(trimmed)) return;
-      if (sectionsRef.current.includes(trimmed)) {
-        setSection(trimmed);
-        setNewSectionInput('');
+      // No duplicate pre-check here: the optimistic list contains a pending
+      // add, so only addSection can tell a genuine duplicate from a second
+      // tap on an add still in flight (see useSectionListState).
+      const result = await addSection(trimmed);
+      if (result.status === 'in-flight') {
+        // The pending add owns the outcome; keep the input as retry text.
         return;
       }
-      addingSectionRef.current.add(trimmed);
-      // From the live mirror, not the render closure, like rename/delete:
-      // a section list change that landed after this render must not be
-      // dropped from the persisted array.
-      const updated = Array.from(new Set([...sectionsRef.current, trimmed]));
-      setSections(updated);
-      const writeSeq = sectionListWriteSeqRef.current + 1;
-      try {
-        await persistSectionList(sessionToken, updated);
-        addToast({
-          message: l10n.getString('tables-toast-section-added', { section: trimmed }),
-          type: 'success',
-        });
+      if (result.status === 'duplicate') {
         setSection(trimmed);
         setNewSectionInput('');
-      } catch (err) {
-        // TAKE THE SECTION BACK OUT. It was added optimistically above, so a
-        // refused write left a phantom section in local state — and the
-        // retry the kept input text invites then hit the duplicate-name
-        // branch, selecting the section WITHOUT ever persisting it. Filter
-        // functionally rather than restoring the pre-await array, so a
-        // section added while this write was in flight survives the rollback.
-        setSections((prev) => prev.filter((s) => s !== trimmed));
-        // A later mutation may already have queued a snapshot naming this
-        // section; without a corrective write that snapshot lands after
-        // the rollback and the refused section survives in the setting
-        // while absent from the screen. Computed from the live mirror
-        // minus the refused name (the functional rollback above may not
-        // have rendered yet), queued behind everything already in flight.
-        // Best-effort: the original refusal is the error reported below.
-        if (sectionListWriteSeqRef.current > writeSeq) {
-          await persistSectionList(
-            sessionToken,
-            sectionsRef.current.filter((s) => s !== trimmed),
-          ).catch(() => undefined);
-        }
-        addToast({
-          message: l10nErrorMessage(err, l10n, 'tables-action-error'),
-          type: 'error',
-        });
-      } finally {
-        addingSectionRef.current.delete(trimmed);
+      } else if (result.status === 'added') {
+        addToast({ message: l10n.getString('tables-toast-section-added', { section: trimmed }), type: 'success' });
+        setSection(trimmed);
+        setNewSectionInput('');
+      } else {
+        addToast({ message: l10nErrorMessage(result.error, l10n, 'tables-action-error'), type: 'error' });
       }
     },
-    [newSectionInput, sessionToken, addToast, l10n, persistSectionList],
+    [newSectionInput, sessionToken, addSection, addToast, l10n],
   );
+
 
   const handleRenameSection = useCallback(
     async (oldName: string, newName: string) => {
@@ -4128,7 +3903,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     // `sections` is deliberately ABSENT: both handlers now read the live array
     // through the updater, never the render closure, so depending on it would only
     // re-create the callbacks (and re-arm the very staleness this guards against).
-    [sessionToken, tables, section, loadTables, addToast, l10n, persistSectionList],
+    [sessionToken, tables, section, loadTables, addToast, l10n, persistSectionList, sectionsRef, sectionListWriteSeqRef, setSections],
   );
 
   // CONSENT IS THE DESIGNED DIALOG, NOT AN OS ONE.
@@ -4264,7 +4039,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     // `sections` is deliberately ABSENT: both handlers now read the live array
     // through the updater, never the render closure, so depending on it would only
     // re-create the callbacks (and re-arm the very staleness this guards against).
-    [sessionToken, tables, section, loadTables, addToast, l10n, persistSectionList],
+    [sessionToken, tables, section, loadTables, addToast, l10n, persistSectionList, sectionsRef, sectionListWriteSeqRef, setSections],
   );
 
   // The REQUEST half. It asks; it does not delete. Kept as its own callback so every

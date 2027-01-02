@@ -681,6 +681,45 @@ fn line_bump_with_blank_or_garbled_carried_identity_publishes_nothing() {
     }
 }
 
+/// The bump target is judged like the table status beside it: core's
+/// line writer mints only the `KdsStatus` vocabulary and every peer's
+/// receive door refuses anything else, so a row carrying an unknown,
+/// blank, padded, or garbled `item_status` -- a legacy or
+/// discovery-ingested row no door reconciled -- publishes nothing
+/// rather than a frame every peer refuses while the local bump
+/// answers Ok. Every vocabulary status still publishes verbatim,
+/// including the same-state spellings the writer answers Ok for.
+#[test]
+fn line_bump_with_unknown_to_status_publishes_nothing() {
+    for status in ["pending", "preparing", "ready", "served", "cancelled"] {
+        let mut item = line_item();
+        item.item_status = status.to_string();
+        let json = kds_line_bumped_uplink(
+            &item,
+            Some("sale-1".to_string()),
+            Some("tablet-7".to_string()),
+            "2026-12-30T05:05:01Z".to_string(),
+        )
+        .unwrap_or_else(|| panic!("to_status {status} must publish an uplink frame"));
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["to_status"], status);
+    }
+    for status in ["", "   ", " ready ", "READY", "done", "ready\u{7}"] {
+        let mut item = line_item();
+        item.item_status = status.to_string();
+        assert!(
+            kds_line_bumped_uplink(
+                &item,
+                Some("sale-1".to_string()),
+                Some("tablet-7".to_string()),
+                "2026-12-30T05:05:01Z".to_string(),
+            )
+            .is_none(),
+            "to_status {status:?} must publish no uplink frame"
+        );
+    }
+}
+
 /// The ready frame's informational fields get the same believability
 /// judgement every other KDS door applies: a non-positive
 /// `display_number` (daily counter from 1, or `None` legacy) and a

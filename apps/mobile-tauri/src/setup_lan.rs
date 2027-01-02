@@ -284,23 +284,26 @@ async fn apply_table_event<R: tauri::Runtime>(
             // `tabs:changed` that forced a pointless reload
             // of the floor plan and the open bills. The
             // decision lives in `lan_table_status`.
-            // A garbled stamp or sale link refuses
-            // whole before the store: core's text-order fallback would
-            // apply it, store it as `updated_at`, and
+            // A garbled stamp, an unknown status, or
+            // an inconsistent (status, sale link) pair
+            // refuses whole before the store: core's
+            // text-order fallback would apply the
+            // stamp, store it as `updated_at`, and
             // wedge the floor plan against every later
-            // legitimate transition, and core stores
-            // the sale link verbatim, wedging the row
-            // to a sale no terminal holds. The
-            // decision lives
-            // in `lan_table_status`.
+            // legitimate transition, and it stores the
+            // pair verbatim, wedging the row
+            // occupied-yet-unopenable or
+            // free-yet-owned. The decision lives in
+            // `lan_table_status`.
             let outcome = if !table_status_may_apply(
+                &sc.table.status,
                 sc.table.active_sale_id.as_deref(),
                 &sc.occurred_at,
             ) {
                 tracing::warn!(
                     table_id = %sc.table.id,
                     occurred_at = %sc.occurred_at,
-                    "refusing a replicated table status transition with a garbled stamp or sale link"
+                    "refusing a replicated table status transition with a garbled stamp or inconsistent status pair"
                 );
                 TableStatusOutcome::NotApplied
             } else {

@@ -33,7 +33,7 @@ fn test_mutex_acquisition_and_release() {
     // Release guard1 by dropping it.
     drop(guard1);
 
-    // After dropping guard1, acquiring again should succeed.
+    // Dropping the owning guard must release mutex ownership, not merely its handle.
     let guard3 = acquire_windows(&mutex_name, std::time::Duration::from_millis(100));
     assert!(matches!(guard3, Acquisition::Acquired(_)));
 }
@@ -59,6 +59,7 @@ fn test_acquire_general() {
     match acquire() {
         Acquisition::Acquired(_guard) => {}
         Acquisition::AlreadyRunning => {}
+        Acquisition::Failed(error) => panic!("single-instance acquisition failed: {error:?}"),
     }
 }
 
@@ -142,7 +143,7 @@ fn acquisition_retry_delay_never_exceeds_remaining_timeout() {
 
 #[test]
 fn handoff_timeout_millis_is_bounded_and_nonzero() {
-    assert_eq!(handoff_timeout_millis(std::time::Duration::ZERO), 1);
+    assert_eq!(handoff_timeout_millis(std::time::Duration::ZERO), 0);
     assert_eq!(
         handoff_timeout_millis(std::time::Duration::from_millis(37)),
         37

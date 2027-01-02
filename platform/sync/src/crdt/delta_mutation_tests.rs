@@ -334,3 +334,56 @@ fn identity_less_deltas_order_by_content_not_by_side() {
     assert_eq!(forward.applied.len(), 2, "both anonymous deltas apply");
     assert_eq!(forward.applied[0].sku, "SKU-A");
 }
+#[test]
+fn delta_wire_rejects_malformed_terminal_id_like_its_clock() {
+    for terminal_id in ["term id", "term\tpg", "term\u{7}pg"] {
+        let payload = json!({
+            "movement_id": "m1",
+            "sku": "SKU-A",
+            "quantity": 1,
+            "terminal_id": terminal_id,
+            "clock": { "counter": 1, "terminal_id": "t1" }
+        });
+        assert!(
+            DeltaMutation::try_from_json(&payload).is_err(),
+            "malformed terminal identity {terminal_id:?} must be rejected"
+        );
+    }
+}
+
+#[test]
+#[should_panic(expected = "delta terminal identity must match its clock")]
+fn delta_constructor_rejects_terminal_id_mismatch_with_clock() {
+    let delta = delta("m1", "SKU-A", 1, 1, "t1");
+    let _ = DeltaMutation::new(
+        delta.movement_id,
+        delta.sku,
+        delta.quantity,
+        "t2",
+        delta.clock,
+    );
+}
+
+#[test]
+fn delta_wire_rejects_terminal_id_mismatch_with_clock() {
+    let payload = json!({
+        "movement_id": "m1",
+        "sku": "SKU-A",
+        "quantity": 1,
+        "terminal_id": "t2",
+        "clock": { "counter": 1, "terminal_id": "t1" }
+    });
+    assert!(DeltaMutation::try_from_json(&payload).is_err());
+}
+
+#[test]
+fn direct_serde_rejects_terminal_id_mismatch_with_clock() {
+    let payload = json!({
+        "movement_id": "m1",
+        "sku": "SKU-A",
+        "quantity": 1,
+        "terminal_id": "t2",
+        "clock": { "counter": 1, "terminal_id": "t1" }
+    });
+    assert!(serde_json::from_value::<DeltaMutation>(payload).is_err());
+}

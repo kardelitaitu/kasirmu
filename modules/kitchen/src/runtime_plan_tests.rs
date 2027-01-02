@@ -379,3 +379,44 @@ fn ticket_route_to_non_hardware_target_is_not_a_chit_endpoint() {
         "no chit job for a non-hardware target"
     );
 }
+
+#[test]
+fn build_chit_jobs_prints_once_per_order_and_printer_across_instances() {
+    // Two KDS instances routed to the same hardware printer each
+    // built a job for the same ticket, so one auto-print batch put
+    // two identical chits on that printer. The chit carries no
+    // station or instance label, so the second copy is not a
+    // per-station copy a cook can tell apart -- it reads as a second
+    // order to cook. One job per (order, printer): a distinct
+    // printer and a distinct order still each get their chit.
+    let plan = serde_json::json!({"routes": [
+        {"source_instance_id":"kds-main","target_instance_id":"printer-shared","from_port_id":"ticket-out","to_port_id":"ticket-in","relationship_type":"ticket-routing"},
+        {"source_instance_id":"kds-expo","target_instance_id":"printer-shared","from_port_id":"ticket-out","to_port_id":"ticket-in","relationship_type":"ticket-routing"},
+        {"source_instance_id":"kds-expo","target_instance_id":"printer-bar","from_port_id":"ticket-out","to_port_id":"ticket-in","relationship_type":"ticket-routing"}
+    ]});
+    let jobs = build_kds_chit_jobs(
+        &[job_order("order-1"), job_order("order-2")],
+        &["kds-main".into(), "kds-expo".into()],
+        &plan,
+    );
+    let summary: Vec<(&str, &str, &str)> = jobs
+        .iter()
+        .map(|j| {
+            (
+                j.order_id.as_str(),
+                j.kds_instance_id.as_str(),
+                j.hardware_instance_id.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("order-1", "kds-main", "printer-shared"),
+            ("order-1", "kds-expo", "printer-bar"),
+            ("order-2", "kds-main", "printer-shared"),
+            ("order-2", "kds-expo", "printer-bar"),
+        ],
+        "shared printer gets one chit per order, not one per routed instance"
+    );
+}

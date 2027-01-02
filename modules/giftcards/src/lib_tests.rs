@@ -2633,3 +2633,189 @@ fn sale_store_scope_admits_agreement_on_blank_store_identity() {
         "denomination still refuses behind the blank store agreement"
     );
 }
+
+#[test]
+fn unchallenged_denomination_still_refuses_at_redeem_and_top_up_doors() {
+    // Parity pin for the caller-currency-absent cell of the
+    // denomination doors: `None` means the caller could not name
+    // its currency, not that the stored denomination is waived.
+    // The agreed-garbage pin above always presents the garbage
+    // code from both sides, and the replay/due pin covers the two
+    // doors that take a bare denomination string; neither reaches
+    // a redemption or top-up whose caller passes no currency at
+    // all against a corrupt/synced stored row. A door that treats
+    // an absent caller currency as agreement (or skips the check
+    // when unchallenged) would move stored value in a
+    // denomination with no defined minor-unit exponent exactly
+    // when nobody is watching it -- and the frozen top-up cell is
+    // the reactivation path, so the same gap would also resurrect
+    // a frozen garbage-denomination card to active. Lower-case
+    // and padded stored codes refuse rather than canonicalising,
+    // because the issue door mints canonical and anything else is
+    // a corrupt row.
+    for noncanonical in ["", "ID", "garbage!", "idr", " IDR", "IDR "] {
+        assert_eq!(
+            refusal_field(models::refuse_currency_mismatch(None, noncanonical)),
+            "currency",
+            "unchallenged non-canonical denomination {noncanonical:?} must refuse"
+        );
+        let mut card = gift_card(5_000, "active", None);
+        card.currency = noncanonical.into();
+        assert_eq!(
+            refusal_field(models::validate_card_for_redemption(&card, 100, None)),
+            "currency",
+            "redemption with no caller currency against {noncanonical:?} must refuse"
+        );
+        assert_eq!(
+            refusal_field(models::validate_card_for_top_up(&card, None)),
+            "currency",
+            "top-up with no caller currency against {noncanonical:?} must refuse"
+        );
+        let mut frozen = gift_card(5_000, "frozen", None);
+        frozen.currency = noncanonical.into();
+        assert_eq!(
+            refusal_field(models::validate_card_for_top_up(&frozen, None)),
+            "currency",
+            "frozen top-up with no caller currency against {noncanonical:?} must refuse"
+        );
+    }
+
+    // A blank caller currency is not agreement either: against a
+    // canonical stored denomination it refuses as a mismatch
+    // naming the blank caller, on both money doors, rather than
+    // reading as "no currency named" and falling through to the
+    // unchallenged path.
+    let funded = gift_card(5_000, "active", None);
+    assert_eq!(
+        models::validate_card_for_redemption(&funded, 100, Some("")).unwrap_err(),
+        GiftCardRefusal::CurrencyMismatch("IDR".into(), String::new()),
+        "blank caller currency mismatches a canonical card at redemption"
+    );
+    assert_eq!(
+        models::validate_card_for_top_up(&funded, Some("")).unwrap_err(),
+        GiftCardRefusal::CurrencyMismatch("IDR".into(), String::new()),
+        "blank caller currency mismatches a canonical card at top-up"
+    );
+
+    // Controls: an absent caller currency against a canonical
+    // stored denomination passes every door, frozen top-up
+    // included, so the refusals above are specifically the stored
+    // denomination's validity, not the absent caller.
+    assert!(models::refuse_currency_mismatch(None, "IDR").is_ok());
+    assert!(models::validate_card_for_redemption(&funded, 100, None).is_ok());
+    assert!(models::validate_card_for_top_up(&funded, None).is_ok());
+    let frozen = gift_card(5_000, "frozen", None);
+    assert!(models::validate_card_for_top_up(&frozen, None).is_ok());
+}
+
+#[test]
+fn issue_door_admits_control_and_invisible_bearing_card_numbers() {
+    // Hazard pin, not a contract: the issue door judges the card
+    // number by `trim().is_empty()` alone, so a bearer credential
+    // made only of invisible or control characters mints stored
+    // value, and a visible number carrying an invisible or control
+    // character mints a second, visually identical card beside the
+    // plain spelling (core stores the trimmed spelling verbatim
+    // and the UNIQUE constraint is exact, so the two spellings are
+    // distinct rows). Since PIN removal the number is the sole
+    // bearer credential: an invisible-only number is effectively a
+    // blank credential anyone can present, an interior newline or
+    // tab makes the number practically untypeable at redemption
+    // (lookup is exact and untrimmed), and an ESC-bearing number
+    // carries terminal/printer escape material into every surface
+    // that echoes it. The barcode twin refuses control characters
+    // outright, and foundation already has the identity
+    // classifiers for exactly this shape
+    // (`classify_identity_allowing_whitespace`, `is_blank_identity`);
+    // the durable fix runs the trimmed card number through them in
+    // `validate_issue_input`, refusing `Validation` on
+    // `card_number`, and the Ok assertions below flip deliberately
+    // when it lands.
+    let base = IssueGiftCardInput {
+        card_number: "GC-1".into(),
+        initial_amount_minor: 5_000,
+        currency: "IDR".into(),
+        issued_to: None,
+        created_by: "staff-1".into(),
+        expiry_date: None,
+    };
+    let with = |mutate: &dyn Fn(&mut IssueGiftCardInput)| {
+        let mut input = base.clone();
+        mutate(&mut input);
+        models::validate_issue_input(&input)
+    };
+
+    for card_number in [
+        // Invisible-only and control-only: effectively blank
+        // bearer credentials that `trim()` cannot see.
+        "\u{200b}",
+        "\u{1b}",
+        // Interior control material in a visible number.
+        "GC\u{1b}[31m-1",
+        "GC\n-1",
+        "GC\t-1",
+        // Edge control: `trim()` strips whitespace, not ESC, so
+        // core stores this spelling with the ESC attached.
+        "\u{1b}GC-1",
+    ] {
+        assert_eq!(
+            with(&|i| i.card_number = card_number.into()).unwrap(),
+            "IDR",
+            "hazard: card number {card_number:?} issues stored value"
+        );
+    }
+
+    // The invisible-bearing twin of a plain number is a different
+    // string, so both spellings issue as distinct cards that an
+    // operator cannot tell apart on screen or paper.
+    assert_ne!("GC\u{200b}-1", "GC-1");
+    assert_eq!(
+        with(&|i| i.card_number = "GC\u{200b}-1".into()).unwrap(),
+        "IDR",
+        "hazard: invisible-bearing twin of GC-1 issues beside it"
+    );
+
+    // Controls: the door is not blanket Ok -- a whitespace-only
+    // number still refuses on `card_number`, and the plain and
+    // edge-padded spellings issue (core trims edge padding before
+    // storing, so padding alone mints no twin).
+    assert_eq!(
+        refusal_field(with(&|i| i.card_number = "  ".into())),
+        "card_number",
+        "whitespace-only card number refuses"
+    );
+    assert_eq!(with(&|_| {}).unwrap(), "IDR", "plain number issues");
+    assert_eq!(
+        with(&|i| i.card_number = " GC-1 ".into()).unwrap(),
+        "IDR",
+        "edge-padded number issues; core trims it before storing"
+    );
+
+    // Door order: no card-number refusal hides later in the order
+    // either -- with a control-bearing number, the neighbouring
+    // doors still report their own faults first and last.
+    assert_eq!(
+        refusal_field(with(&|i| {
+            i.card_number = "GC\u{1b}-1".into();
+            i.initial_amount_minor = 0;
+        })),
+        "initial_amount_minor",
+        "amount is reported before the control-bearing number"
+    );
+    assert_eq!(
+        refusal_field(with(&|i| {
+            i.card_number = "GC\u{1b}-1".into();
+            i.currency = "ID".into();
+        })),
+        "currency",
+        "currency is reported after the control-bearing number passes"
+    );
+    assert_eq!(
+        refusal_field(with(&|i| {
+            i.card_number = "GC\u{1b}-1".into();
+            i.created_by = "  ".into();
+        })),
+        "created_by",
+        "created_by is reported after the control-bearing number passes"
+    );
+}

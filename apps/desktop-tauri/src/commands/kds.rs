@@ -113,9 +113,25 @@ fn carried_optional_identity(value: &Option<String>) -> Option<Option<String>> {
 
 /// Build the status frame for a committed transition, or `None`
 /// when a carried identity is blank/garbled (see
-/// [`carried_identity`]). The caller only asks for
-/// ready/preparing/pending; ready gets its own event, the other
-/// two are recalls.
+/// [`carried_identity`]) or the resulting status has no frame:
+/// ready gets its own event, preparing/pending are recalls, and
+/// every other spelling (served/cancelled, which publish nothing
+/// by contract, or an unknown/blank/padded legacy spelling)
+/// publishes nothing rather than a recall carrying it as
+/// `recall_to` -- a frame every gated peer refuses whole, and an
+/// ungated peer would cancel or serve a live ticket on. The seam
+/// judges itself, like the mobile status uplink, instead of
+/// relying on the caller to pre-filter. The ready frame's
+/// informational fields get the believability judgement the placed/discovered doors apply:
+/// a non-positive `display_number` (daily counter from 1, or
+/// `None` legacy) and a blank, garbled, pre-floor, or far-future
+/// `ready_at` publish as absent rather than verbatim -- shapes
+/// every other KDS door refuses as implausible must not leave
+/// this producer for a consumer to trust -- while the transition
+/// itself still reaches peers, who apply it by ticket identity.
+/// A believable stamp publishes in the canonical spelling peers
+/// store and compare as text, not an offset spelling that sorts
+/// on the wrong side.
 fn kds_status_event(
     order: &KdsOrder,
     stations: Option<Vec<String>>,
@@ -125,18 +141,21 @@ fn kds_status_event(
     let kds_order_id = carried_identity(&order.id)?;
     let sale_id = carried_identity(&order.sale_id)?;
     let stations = carried_stations(stations)?;
-    Some(if order.status == "ready" {
-        KdsSyncEvent::OrderReady(KdsOrderReady {
+    Some(match order.status.as_str() {
+        "ready" => KdsSyncEvent::OrderReady(KdsOrderReady {
             kds_order_id,
             sale_id,
             stations,
-            display_number: order.display_number,
-            ready_at: order.ready_at.clone(),
+            display_number: order.display_number.filter(|n| *n >= 1),
+            ready_at: order
+                .ready_at
+                .as_deref()
+                .filter(|stamp| !stamp.trim().is_empty())
+                .and_then(|stamp| foundation::timestamp::bounded_stamp(stamp).ok()),
             bumped_by,
             occurred_at,
-        })
-    } else {
-        KdsSyncEvent::Recalled(KdsOrderRecalled {
+        }),
+        "preparing" | "pending" => KdsSyncEvent::Recalled(KdsOrderRecalled {
             kds_order_id,
             sale_id,
             line_item_id: None,
@@ -144,7 +163,8 @@ fn kds_status_event(
             recall_to: order.status.clone(),
             reason: None,
             occurred_at,
-        })
+        }),
+        _ => return None,
     })
 }
 
@@ -155,8 +175,13 @@ fn kds_status_event(
 /// ingest does. So does every other shape peer ingest refuses
 /// whole -- no lines (a failed line read reached here as an empty
 /// vec), impossible quantities, one line id or position carried
-/// twice, a negative position, a non-positive display number, or
-/// an unbelievable line stamp -- because publishing such a frame
+/// twice, a negative position, a non-positive display number, an
+/// unbelievable line stamp, a whitespace-only/padded/ASCII-
+/// lowercase `ticket_prefix` (stamped trimmed/ASCII-uppercased,
+/// blank as the empty sentinel), or a blank `table_number`
+/// (copied from the bound tables row, or `None` for takeaway;
+/// padded names publish verbatim, as table doors store them
+/// untrimmed) -- because publishing such a frame
 /// reported success here while the ticket never landed there.
 /// Believable line stamps publish in the canonical spelling peer
 /// ingest stores, like the trimmed identities above.
@@ -166,7 +191,15 @@ fn kds_placed_event(
     mut items: Vec<kasirmu_core::KdsLineItem>,
     occurred_at: String,
 ) -> Option<KdsSyncEvent> {
-    if items.is_empty() || order.display_number.is_some_and(|n| n < 1) {
+    if items.is_empty()
+        || order.display_number.is_some_and(|n| n < 1)
+        || order.ticket_prefix.trim() != order.ticket_prefix
+        || order.ticket_prefix.to_ascii_uppercase() != order.ticket_prefix
+        || order
+            .table_number
+            .as_deref()
+            .is_some_and(|table| table.trim().is_empty())
+    {
         return None;
     }
     let kds_order_id = carried_identity(&order.id)?;

@@ -695,7 +695,13 @@ pub fn enforce_role_assignment_policy(
 /// inflated the guard past the sole effective Owner), an
 /// unreadable assignment proves no Owner, trashed accounts are
 /// excluded by `list_users`, inactive ones by the `is_active`
-/// read. An empty result is meaningful to the caller: with no
+/// read. An id carried by more than one live row proves no Owner
+/// either: duplicates mean the table was rebuilt/restored outside
+/// the writers (the repository doors refuse the same rows as an
+/// ambiguous identity), and counting rows instead of accounts let
+/// a duplicated sole Owner inflate the guard past itself — the
+/// demote/deactivate write updates by id, both rows at once. An
+/// empty result is meaningful to the caller: with no
 /// effective Owner left, owner-spelled accounts are the recovery
 /// path and stay protected.
 fn effective_active_owner_ids(store: &Store<'_>) -> Result<Vec<String>, StaffPolicyError> {
@@ -706,9 +712,25 @@ fn effective_active_owner_ids(store: &Store<'_>) -> Result<Vec<String>, StaffPol
         return Ok(Vec::new());
     }
     let (assignments, unreadable) = store.list_assignments_map_with_corrupt()?;
+    let users = store.list_users()?;
+    let ambiguous_ids: std::collections::HashSet<String> = {
+        let mut rows_per_id: std::collections::HashMap<&str, usize> =
+            std::collections::HashMap::new();
+        for user in &users {
+            *rows_per_id.entry(user.id.as_str()).or_default() += 1;
+        }
+        rows_per_id
+            .into_iter()
+            .filter(|(_, rows)| *rows > 1)
+            .map(|(id, _)| id.to_string())
+            .collect()
+    };
     let mut ids = Vec::new();
-    for user in store.list_users()? {
-        if !user.is_active || unreadable.iter().any(|id| id == &user.id) {
+    for user in users {
+        if !user.is_active
+            || ambiguous_ids.contains(&user.id)
+            || unreadable.iter().any(|id| id == &user.id)
+        {
             continue;
         }
         let effective = match assignments.get(&user.id) {
@@ -870,18 +892,26 @@ pub fn caller_staff_reach(
         Ok(Some(reach)) => {
             // The assignment alone is not reach: its holder must be a
             // known user and its role — the caller's effective role —
-            // must be live. A trashed or missing role grants nothing
-            // at the authorize root, and the ceiling, assignment
-            // policy and org-global exemption already read it through
-            // the live door; restricted reach returning the row
-            // anyway left the scope policy administering accounts for
-            // a caller holding no grants at all. An assignment naming
+            // must be live with readable grants. A trashed or missing
+            // role grants nothing at the authorize root, and the
+            // ceiling, assignment policy and org-global exemption
+            // already read it through the live door; restricted reach
+            // returning the row anyway left the scope policy
+            // administering accounts for a caller holding no grants
+            // at all. A live role whose stored grants cannot be read
+            // is the same unprovable caller — it authorizes nothing
+            // today and revives whole when the row is repaired, so
+            // every other grant-deciding door refuses it rather than
+            // reading it as empty. A readable empty grant set is
+            // proven empty and keeps its reach; the permission gate
+            // decides what its holder may do. An assignment naming
             // no user proves no holder either. Checked after the
             // verdict so a faulted assignment table still surfaces
             // as Core for an unknown caller, never as out-of-scope.
-            if store.get_user(caller_user_id)?.is_none()
-                || store.get_live_role(&reach.role_id)?.is_none()
-            {
+            let role_provable = store
+                .get_live_role(&reach.role_id)?
+                .is_some_and(|role| stored_role_grants(&role).is_some());
+            if store.get_user(caller_user_id)?.is_none() || !role_provable {
                 return Err(staff_scope_refusal());
             }
             Ok(Some(reach))

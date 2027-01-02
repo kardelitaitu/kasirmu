@@ -477,8 +477,15 @@ fn line_resident_elsewhere(db: &rusqlite::Connection, line_id: &str, owner_id: &
 }
 
 /// Whether a discovery-snapshot ticket can describe a real ticket: a
-/// positive header count, every line naming this ticket (ingest would
-/// otherwise move a foreign line off its real ticket), no two lines
+/// positive header count, a non-blank `items_summary` (both core
+/// doors that mint one -- ticket creation and the summary-only item
+/// update -- refuse a trim-empty summary, and the fanout derives it
+/// from the lines; ingest upserts it verbatim, so a blank one put a
+/// counted ticket naming no dishes on the board and a refresh
+/// carrying one blanked a resident ticket's stored summary; padding
+/// is not judged, the core doors store a padded summary verbatim),
+/// every line naming this ticket (ingest would otherwise move a
+/// foreign line off its real ticket), no two lines
 /// sharing one id (ingest upserts by id, so a repeat would collapse
 /// to one stored row under a header counting both), and, for
 /// structured lines, each quantity at least 1 with a sum that fits
@@ -529,6 +536,7 @@ pub(crate) fn discovered_ticket_plausible(order: &KdsOrder, lines: &[KdsLineItem
     let mut line_ids = std::collections::HashSet::with_capacity(lines.len());
     let mut line_positions = std::collections::HashSet::with_capacity(lines.len());
     order.item_count >= 1
+        && !order.items_summary.trim().is_empty()
         && foundation::timestamp::bounded_stamp(&order.received_at).is_ok()
         && [
             order.started_at.as_deref(),

@@ -2579,3 +2579,64 @@ fn menu_engineering_nets_refund_whose_sku_spelling_is_padded() {
     assert_eq!(result.rows[0].total_revenue_minor, 1000);
     assert_eq!(result.rows[0].total_margin_minor, 700);
 }
+
+/// SQLite `TRIM(x)` strips spaces only, but the refund doors compare
+/// Rust-`trim()`ed SKUs, which also strip tabs and newlines. A refund
+/// stored as `\tREF-WS\n` is therefore the same product as the sale
+/// line's `REF-WS` at the door, yet space-only trimming in the report
+/// left it un-netted: the returned unit stayed counted as sold at full
+/// revenue and margin. The mirror case (tab/newline-padded sale-line
+/// SKU, unpadded refund) is the same identity rule from the other side.
+#[test]
+fn menu_engineering_nets_refund_whose_sku_is_tab_newline_padded() {
+    // Tab/newline-padded refund SKU against an unpadded sale line.
+    let conn = fresh();
+    seed_product(&conn, "REF-WS", 1000, 300);
+    let sale_id = complete_sale(&conn, "REF-WS", 2, 1000);
+    seed_refund(
+        &conn,
+        "rf-ws",
+        &sale_id,
+        &line_id_of(&conn, &sale_id),
+        "\tREF-WS\n",
+        1,
+        1000,
+    );
+    let result = query_menu_engineering(&conn, "2000-01-01", "2099-12-31").unwrap();
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(result.rows[0].sku, "REF-WS");
+    assert_eq!(
+        result.rows[0].total_volume, 1,
+        "2 sold minus 1 refunded under a tab/newline-padded SKU spelling"
+    );
+    assert_eq!(result.rows[0].total_revenue_minor, 1000);
+    assert_eq!(result.rows[0].total_margin_minor, 700);
+
+    // Tab/newline-padded sale-line SKU against an unpadded refund.
+    let conn = fresh();
+    seed_product(&conn, "SALE-WS", 1000, 300);
+    let sale_id = complete_sale(&conn, "SALE-WS", 2, 1000);
+    conn.execute(
+        "UPDATE sale_lines SET sku = ?1 WHERE sale_id = ?2",
+        params!["\r\nSALE-WS\t", sale_id],
+    )
+    .unwrap();
+    seed_refund(
+        &conn,
+        "rf-sale-ws",
+        &sale_id,
+        &line_id_of(&conn, &sale_id),
+        "SALE-WS",
+        1,
+        1000,
+    );
+    let result = query_menu_engineering(&conn, "2000-01-01", "2099-12-31").unwrap();
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(result.rows[0].sku, "SALE-WS");
+    assert_eq!(
+        result.rows[0].total_volume, 1,
+        "2 sold under a tab/newline-padded SKU spelling minus 1 refunded"
+    );
+    assert_eq!(result.rows[0].total_revenue_minor, 1000);
+    assert_eq!(result.rows[0].total_margin_minor, 700);
+}

@@ -598,7 +598,7 @@ pub async fn snapshot_workspace_rows(
     for id in ids {
         let row = db
             .query_row(
-                "SELECT id, name, description, colour, purpose_key, status FROM workspace_instances WHERE id = ?1",
+                "SELECT id, name, description, colour, purpose_key, status FROM workspace_instances WHERE id = ?1 COLLATE BINARY",
                 rusqlite::params![id],
                 |row| {
                     Ok(WorkspaceApplySnapshot {
@@ -655,9 +655,11 @@ pub async fn compensate_workspace_diff(
         // an orphan is the safe side of that trade.
         tx.execute(
             "DELETE FROM workspace_instances
-             WHERE id = ?1 AND type_key = ?2 AND location_id = ?3
-               AND name = ?4 AND description = ?5 AND colour IS ?6
-               AND purpose_key = ?7 AND status = 'active'
+             WHERE id = ?1 COLLATE BINARY AND type_key = ?2 COLLATE BINARY
+               AND location_id = ?3 COLLATE BINARY
+               AND name = ?4 COLLATE BINARY AND description = ?5 COLLATE BINARY
+               AND colour IS ?6 COLLATE BINARY
+               AND purpose_key = ?7 COLLATE BINARY AND status = 'active'
                AND bound_location_id IS NULL",
             rusqlite::params![
                 creation.id,
@@ -680,7 +682,7 @@ pub async fn compensate_workspace_diff(
             "UPDATE workspace_instances
              SET name = ?2, purpose_key = ?3,
                  status = ?4, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-             WHERE id = ?1",
+             WHERE id = ?1 COLLATE BINARY",
             rusqlite::params![
                 snapshot.id,
                 snapshot.name,
@@ -736,8 +738,18 @@ pub fn validate_semantic_ownership_in(
     // unidentified branch publish unchecked.
     let profile_id = semantic_branch_profile_id(nodes, wires).unwrap_or_default();
     for conn in registries {
+        // Exact profile identity, not the column's declared
+        // collation (the revision doors pin the same way): under a
+        // rebuilt/restored `COLLATE NOCASE` locations table, a
+        // case-variant profile spelling would be vouched for by a
+        // distinct stored profile and Apply would publish routing
+        // for a branch profile that does not exactly exist. The
+        // workspace snapshot/compensation predicates above carry
+        // the same pin: compensation deletes and rewrites by id,
+        // so a loose match there destroys a workspace the journal
+        // never named.
         let exists: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM locations WHERE id = ?1)",
+            "SELECT EXISTS(SELECT 1 FROM locations WHERE id = ?1 COLLATE BINARY)",
             rusqlite::params![profile_id],
             |row| row.get(0),
         )?;

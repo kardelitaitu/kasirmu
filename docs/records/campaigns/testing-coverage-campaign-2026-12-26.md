@@ -21363,3 +21363,45 @@ Open objectives: continue improving test coverage.
 ## Round 123 — mobile image LRU duplicate restoration
 
 Added lru_restore_skips_a_hash_tracked_again_while_delete_was_pending to apps/mobile-tauri/src/image_download_tests.rs. The case proves that a failed eviction restored after the same hash was touched does not duplicate the entry or resurrect the stale size: the tracker stays at two entries and 70 bytes, and no eviction is triggered. Focused test passed 1/1. A clean same-filter pair (image_download::tests) held the denominator at 516 lines and moved coverage from 466/516 (90.31%, 55 tests) to 467/516 (90.50%, 56 tests). Reports: /Volumes/External/kasirmu-tmp/pair123-lru/before.json and after.json.
+
+## Mobile promotions application wrappers reach bridge success (round 126)
+
+Added `apply_and_list_promotion_wrappers_reach_the_success_path` to `apps/mobile-tauri/src/commands/promotions_tests.rs`. The test creates a real owner promotion, seeds a pending sale in the session store, applies the promotion through the registered command wrapper, and reads the resulting application through `get_sale_promotions_scoped`. Focused run passed (1/1).
+
+A clean same-filter pair over `commands::promotions::tests` passed 8 tests before and 9 after. `apps/mobile-tauri/src/commands/promotions.rs` moved from 61/89 (68.54%) to 72/89 (80.90%), identical denominator, +11 covered lines. Reports: `/Volumes/External/kasirmu-tmp/promo126-before.json` and `/Volumes/External/kasirmu-tmp/promo126-after.json`.
+
+## Mobile browser URL validation refusal (round 127)
+
+Added `open_in_browser_refuses_a_non_https_url_before_native_opener` to `apps/mobile-tauri/src/commands/browser_tests.rs`. The focused test passed and proves URL validation rejects an HTTP URL before native opener access. A clean same-filter pair over `commands::browser::tests` passed 2 tests before and 3 after; `apps/mobile-tauri/src/commands/browser.rs` moved from 8/37 (21.62%) to 15/37 (40.54%), identical denominator, +7 covered lines. Reports: `/Volumes/External/kasirmu-tmp/browser127-before.json` and `/Volumes/External/kasirmu-tmp/browser127-after.json`.
+
+## Mobile offline retry rejects a poisoned store lock (round 128)
+
+Added `retry_refuses_a_poisoned_store_lock_before_pushing` to `apps/mobile-tauri/src/commands/offline_tests.rs`. A worker thread poisons the store mutex; the retry command returns `AppError::Internal` naming the store DB lock before reaching the HTTP phase. Focused test passed. Clean same-filter pair for `commands::offline::tests` passed 31 tests before and 32 after; `apps/mobile-tauri/src/commands/offline.rs` moved from 225/251 (89.64%) to 226/251 (90.04%), same denominator, +1 line. Reports: `/Volumes/External/kasirmu-tmp/offline128-before.json` and `/Volumes/External/kasirmu-tmp/offline128-after.json`.
+
+## Round 130 — store-scope database open failure (2027-01-02, mobile)
+
+Added `resolve_scope_reports_a_store_database_open_failure` to `apps/mobile-tauri/src/state_tests.rs`. The fixture points `StoreDatabaseManager` at a regular file, inserts a valid session, and verifies `resolve_scope` surfaces the failed store open as `AppError::Internal` with the `opening store db` context. Focused test passed.
+
+Clean archive pair filtered to `state::tests`: 64 tests passed before and 65 after; `apps/mobile-tauri/src/state.rs` moved from 307/363 (84.57%) to 308/363 (84.85%), same denominator, +1 covered line. Reports: `/Volumes/External/kasirmu-tmp/state129-before.json` and `/Volumes/External/kasirmu-tmp/state129-after.json`.
+
+The desktop-link absent-name fallback experiment was discarded after its same-filter pair held at 175/229 on both sides; the existing pairing test still passes.
+
+## Round 130 — image cache aborts on unreadable catalog (2027-01-02, mobile)
+
+Added `run_cycle_aborts_housekeeping_when_referenced_images_cannot_be_read` to `apps/mobile-tauri/src/image_download_tests.rs`. The fixture drops `product_images`, puts an over-budget cache file on disk, and verifies a failed reference read leaves the LRU unseeded, applies no partial cache state, and does not evict the file. Focused test passed.
+
+Clean archive pair filtered to `image_download::tests`: 56 tests passed before and 57 after; `apps/mobile-tauri/src/image_download.rs` moved from 467/516 (90.50%) to 468/516 (90.70%), same denominator, +1 covered line. Reports: `/Volumes/External/kasirmu-tmp/image130-before.json` and `/Volumes/External/kasirmu-tmp/image130-after.json`.
+
+## Round 131 — authenticated browser lookup reports a missing SKU (2027-01-02, mobile)
+
+Added `open_product_images_reports_a_missing_sku_after_authentication` to `apps/mobile-tauri/src/commands/browser_tests.rs`. An owner session resolves successfully and passes the products-read gate; a missing SKU then returns the core not-found error before any native opener is needed. Focused test passed.
+
+Clean archive pair filtered to `commands::browser::tests`: 3 tests passed before and 4 after; `apps/mobile-tauri/src/commands/browser.rs` moved from 15/37 (40.54%) to 23/37 (62.16%), same denominator, +8 covered lines. Reports: `/Volumes/External/kasirmu-tmp/browser131-before.json` and `/Volumes/External/kasirmu-tmp/browser131-after.json`.
+
+## Round 132 — terminal binding keyring failures (2027-01-02, mobile)
+
+Added `sign_binding_surfaces_keyring_read_failure` and `sign_binding_surfaces_keyring_write_failure_when_secret_is_absent` to `apps/mobile-tauri/src/commands/terminals_tests.rs`. A deterministic `Keyring` fixture injects both failures and the tests pin the user-facing `AppError::Internal` mappings.
+
+Focused tests: 2/2 passed. Clean same-filter pair (`commands::terminals::tests`) passed 54 tests before and 56 after; `terminals.rs` moved from 419/477 (87.84%) to 421/477 (88.26%), identical denominator, +2 covered lines. Reports: `/Volumes/External/kasirmu-tmp/term132-before.json` and `/Volumes/External/kasirmu-tmp/term132-after.json`.
+
+Open objectives: continue improving test coverage.

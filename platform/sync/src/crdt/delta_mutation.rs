@@ -32,6 +32,7 @@ NOT ADOPTED 2026-10-04, and the reason changed: the crdt_delta blob was NOT reti
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use foundation::identity::classify_identity;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -42,7 +43,7 @@ use super::lamport::LamportClock;
 ///
 /// Two deltas with the same `movement_id` are the *same* movement, not two
 /// movements — replaying one must not apply twice.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DeltaMutation {
     /// Stable identity of the movement. The idempotency key.
     pub movement_id: String,
@@ -56,6 +57,48 @@ pub struct DeltaMutation {
     pub clock: LamportClock,
 }
 
+#[derive(Deserialize)]
+struct DeltaMutationWire {
+    movement_id: String,
+    sku: String,
+    quantity: i64,
+    terminal_id: String,
+    clock: LamportClock,
+}
+
+impl<'de> Deserialize<'de> for DeltaMutation {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = DeltaMutationWire::deserialize(deserializer)?;
+        for (field, identity) in [
+            ("movement_id", wire.movement_id.as_str()),
+            ("sku", wire.sku.as_str()),
+        ] {
+            if identity.trim().is_empty() {
+                return Err(serde::de::Error::custom(format!(
+                    "{field} must not be empty"
+                )));
+            }
+        }
+        classify_identity(&wire.terminal_id)
+            .map_err(|_| serde::de::Error::custom("terminal_id is malformed"))?;
+        if wire.terminal_id != wire.clock.terminal_id() {
+            return Err(serde::de::Error::custom(
+                "terminal_id does not match clock.terminal_id",
+            ));
+        }
+        Ok(Self {
+            movement_id: wire.movement_id,
+            sku: wire.sku,
+            quantity: wire.quantity,
+            terminal_id: wire.terminal_id,
+            clock: wire.clock,
+        })
+    }
+}
+
 impl DeltaMutation {
     /// Build a delta from its parts.
     pub fn new(
@@ -65,11 +108,21 @@ impl DeltaMutation {
         terminal_id: impl Into<String>,
         clock: LamportClock,
     ) -> Self {
+        let terminal_id = terminal_id.into();
+        assert!(
+            classify_identity(&terminal_id).is_ok(),
+            "delta terminal identity must be valid"
+        );
+        assert_eq!(
+            terminal_id,
+            clock.terminal_id(),
+            "delta terminal identity must match its clock"
+        );
         Self {
             movement_id: movement_id.into(),
             sku: sku.into(),
             quantity,
-            terminal_id: terminal_id.into(),
+            terminal_id,
             clock,
         }
     }
@@ -100,6 +153,12 @@ impl DeltaMutation {
             if identity.trim().is_empty() {
                 return Err(DeltaError::EmptyIdentity(field));
             }
+            if field == "terminal_id" && classify_identity(identity).is_err() {
+                return Err(DeltaError::MalformedIdentity(field));
+            }
+        }
+        if delta.terminal_id != delta.clock.terminal_id() {
+            return Err(DeltaError::TerminalClockMismatch);
         }
         Ok(delta)
     }
@@ -141,6 +200,12 @@ pub enum DeltaError {
     /// An identity field (`movement_id`, `sku`) was empty.
     #[error("invalid delta payload: {0} must not be empty")]
     EmptyIdentity(&'static str),
+    /// An identity contains whitespace or control characters.
+    #[error("invalid delta payload: {0} is malformed")]
+    MalformedIdentity(&'static str),
+    /// The delta and its Lamport clock name different terminals.
+    #[error("invalid delta payload: terminal_id does not match clock.terminal_id")]
+    TerminalClockMismatch,
 }
 
 /// Merge local and remote deltas into one deterministic, idempotent set.

@@ -23,6 +23,7 @@ NOT WIRED 2026-10-04: the daemon's mutation path does not tick this clock — it
 
 use std::cmp::Ordering;
 
+use foundation::identity::classify_identity;
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
@@ -51,21 +52,8 @@ impl<'de> Deserialize<'de> for LamportClock {
         D: serde::Deserializer<'de>,
     {
         let wire = LamportClockWire::deserialize(deserializer)?;
-        if wire.terminal_id.trim().is_empty() {
-            return Err(serde::de::Error::custom(
-                "lamport terminal identity must not be blank",
-            ));
-        }
-        if wire.terminal_id.chars().any(char::is_control) {
-            return Err(serde::de::Error::custom(
-                "lamport terminal identity must not contain control characters",
-            ));
-        }
-        if wire.terminal_id.chars().any(char::is_whitespace) {
-            return Err(serde::de::Error::custom(
-                "lamport terminal identity must not contain whitespace",
-            ));
-        }
+        classify_identity(&wire.terminal_id)
+            .map_err(|_| serde::de::Error::custom("lamport terminal identity is malformed"))?;
         Ok(Self {
             counter: wire.counter,
             terminal_id: wire.terminal_id,
@@ -76,17 +64,27 @@ impl<'de> Deserialize<'de> for LamportClock {
 impl LamportClock {
     /// A fresh clock for `terminal_id`, starting at counter `0`.
     pub fn new(terminal_id: impl Into<String>) -> Self {
+        let terminal_id = terminal_id.into();
+        assert!(
+            classify_identity(&terminal_id).is_ok(),
+            "Lamport terminal identity must be non-empty and contain no whitespace/control characters"
+        );
         Self {
             counter: 0,
-            terminal_id: terminal_id.into(),
+            terminal_id,
         }
     }
 
     /// Rebuild a clock from a persisted counter.
     pub fn with_counter(counter: Counter, terminal_id: impl Into<String>) -> Self {
+        let terminal_id = terminal_id.into();
+        assert!(
+            classify_identity(&terminal_id).is_ok(),
+            "Lamport terminal identity must be non-empty and contain no whitespace/control characters"
+        );
         Self {
             counter,
-            terminal_id: terminal_id.into(),
+            terminal_id,
         }
     }
 

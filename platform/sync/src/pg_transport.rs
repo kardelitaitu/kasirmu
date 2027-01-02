@@ -813,7 +813,11 @@ impl PgTransport {
     /// origin in the row is never treated as this terminal.
     #[must_use]
     pub fn with_terminal_id(mut self, terminal_id: Option<String>) -> Self {
-        self.terminal_id = terminal_id;
+        // Keep the direct PostgreSQL identity channel in parity with HTTP
+        // vector stamping: blank, padded, and control-bearing identities
+        // name no producer terminal and must not become a self-origin filter.
+        self.terminal_id =
+            terminal_id.filter(|id| foundation::identity::classify_identity(id).is_ok());
         self
     }
 

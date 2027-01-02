@@ -317,9 +317,17 @@ impl RateSyncDaemon {
             let conn = db_clone.lock().unwrap_or_else(|e| e.into_inner());
             let enabled =
                 kasirmu_core::settings::Settings::is_rate_sync_enabled(&conn).unwrap_or(false);
-            let minutes = kasirmu_core::settings::Settings::get_rate_sync_interval(&conn)
-                .ok()
-                .and_then(|raw| raw.parse::<u64>().ok());
+            // Read the persisted row directly so the daemon's defensive clamp
+            // handles out-of-range values instead of the typed accessor rejecting
+            // them before they reach it.
+            let minutes = match platform_core::settings::Settings::get(
+                &conn,
+                platform_core::settings::keys::RATE_SYNC_INTERVAL,
+            ) {
+                Ok(Some(raw)) => raw.trim().parse::<u64>().ok(),
+                Ok(None) => Some(DEFAULT_SYNC_INTERVAL_MINUTES),
+                Err(_) => None,
+            };
             (enabled, minutes)
         })
         .await
@@ -630,10 +638,17 @@ impl RateSyncDaemon {
 
     /// Gracefully stop the background rate sync daemon.
     pub async fn stop(&self) {
-        self.stopping.store(true, Ordering::Release);
         let _start_guard = self.start_gate.lock().await;
         let tx = self.shutdown_tx.lock().await.take();
-        if let Some(tx) = tx {
+        let Some(tx) = tx else {
+            // An idle stop must be a true no-op. Leaving `stopping` set here
+            // makes every later start spin forever waiting for a worker that
+            // does not exist.
+            self.stopping.store(false, Ordering::Release);
+            return;
+        };
+        self.stopping.store(true, Ordering::Release);
+        {
             // Register before signalling so an immediate worker exit cannot be missed.
             let worker_done = self.worker_done.notified();
             let _ = tx.send(true);

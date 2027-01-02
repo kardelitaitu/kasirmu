@@ -20,6 +20,7 @@ type I64Getter = fn(&Connection) -> Result<i64, PlatformError>;
 type I64Setter = fn(&Connection, i64) -> Result<(), PlatformError>;
 type SecretGetter = fn(&Connection) -> Result<Option<String>, PlatformError>;
 type SecretSetter = fn(&Connection, &str) -> Result<(), PlatformError>;
+type StringGetter = fn(&Connection) -> Result<String, PlatformError>;
 
 /// Insert or replace a settings row directly, bypassing every write
 /// door — exactly what a pre-existing on-disk row looks like.
@@ -301,7 +302,7 @@ fn typed_credit_reminder_setter_refuses_negative_and_keeps_prior_value() {
     assert_eq!(Settings::get_credit_reminder_interval(&conn).unwrap(), 0);
 }
 
-// ── Booleans: only the exact string "1" is true ─────────────────────
+// ── Booleans: exact wire tokens, malformed persisted values refuse ───
 
 const BOOLS: [(&str, BoolGetter, BoolSetter, bool); 8] = [
     (
@@ -365,24 +366,8 @@ fn pc2_typed_booleans_only_exact_one_is_true() {
         );
         seed(&conn, key, "1");
         assert!(get(&conn).unwrap(), "{key}: exact \"1\" is true");
-        // No truthy parsing, no trimming: every other stored value is
-        // false, including the ones a hand-edited row plausibly holds.
-        // `pg_sync.require_tls` is the exception: garbage there errors
-        // (pinned separately below), so only "0" joins this loop for it.
-        let others: &[&str] = if key == keys::PG_SYNC_REQUIRE_TLS {
-            &["0"]
-        } else {
-            &[
-                "0", "true", "TRUE", "yes", " 1", "1 ", "01", "", "2", "garbage",
-            ]
-        };
-        for other in others {
-            seed(&conn, key, other);
-            assert!(
-                !get(&conn).unwrap(),
-                "{key}: stored {other:?} must read as false"
-            );
-        }
+        seed(&conn, key, "0");
+        assert!(!get(&conn).unwrap(), "{key}: exact \"0\" is false");
     }
 }
 
@@ -427,12 +412,16 @@ fn pc2_typed_pg_sync_require_tls_garbage_refuses() {
             "stored {garbage:?} must refuse, not drop the TLS requirement"
         );
     }
-    // The receipt tax line is the mirror asymmetry: absent means ON,
-    // but a garbage row turns it OFF.
-    let conn = fresh();
-    assert!(Settings::get_receipt_show_tax(&conn).unwrap());
-    seed(&conn, keys::RECEIPT_SHOW_TAX, "garbage");
-    assert!(!Settings::get_receipt_show_tax(&conn).unwrap());
+    // Every closed boolean rejects persisted values outside its two wire tokens.
+    // In particular, malformed receipt tax data must not silently suppress tax.
+    for (key, get, _set, _) in BOOLS {
+        let conn = fresh();
+        seed(&conn, key, "garbage");
+        assert!(
+            get(&conn).is_err(),
+            "{key}: malformed stored boolean must refuse, not silently become false"
+        );
+    }
 }
 
 // ── Redis TTL: parse failure is an error, classified by value ───────
@@ -475,15 +464,21 @@ fn pc2_typed_redis_ttl_unparseable_values_error_with_the_value() {
 
 #[test]
 fn pc2_typed_redis_ttl_absurd_values_refuse_instead_of_caching_forever() {
-    // Admitted-numerics residual of the typed-settings gate: this key
-    // is not in `validated_value`, so a package/generic write plants
-    // any u64 and the getter honoured it verbatim. The TTL is the
-    // only bound on stale product-price/inventory cache entries
-    // (sync-applied changes never invalidate Redis), so an absurd
-    // value caches money/stock effectively forever. One day stays
-    // honoured (pinned above); beyond it the getter refuses like an
-    // unparseable value, and the desktop caller falls back to 300s.
+    // The TTL bounds stale product-price/inventory cache entries, so
+    // values beyond a day are invalid both when read from legacy rows
+    // and at the typed setter.
     let conn = fresh();
+    Settings::set_redis_cache_ttl(&conn, 300).unwrap();
+    for absurd in [86401, u64::MAX] {
+        let err = Settings::set_redis_cache_ttl(&conn, absurd)
+            .expect_err("absurd TTL must be refused before storage");
+        assert!(
+            matches!(err, PlatformError::Validation { field, .. } if field == keys::REDIS_CACHE_TTL),
+            "refusal names the setting key, got {err:?}"
+        );
+        assert_eq!(raw(&conn, keys::REDIS_CACHE_TTL).as_deref(), Some("300"));
+        assert_eq!(Settings::get_redis_cache_ttl(&conn).unwrap(), 300);
+    }
     for absurd in ["86401", "18446744073709551615"] {
         seed(&conn, keys::REDIS_CACHE_TTL, absurd);
         let err = Settings::get_redis_cache_ttl(&conn)
@@ -725,6 +720,24 @@ fn set_default_currency_rolls_back_new_key_when_legacy_cleanup_fails() {
         raw(&conn, keys::OLD_DEFAULT_CURRENCY).as_deref(),
         Some("USD")
     );
+}
+
+#[test]
+fn persisted_rate_sync_interval_is_validated_on_read() {
+    let conn = fresh();
+    seed(&conn, keys::RATE_SYNC_INTERVAL, "0");
+    assert!(Settings::get_rate_sync_interval(&conn).is_err());
+    seed(&conn, keys::RATE_SYNC_INTERVAL, "not-a-number");
+    assert!(Settings::get_rate_sync_interval(&conn).is_err());
+}
+
+#[test]
+fn persisted_rate_sync_base_currency_is_validated_on_read() {
+    let conn = fresh();
+    seed(&conn, keys::RATE_SYNC_BASE_CURRENCY, "not-a-currency");
+    assert!(Settings::get_rate_sync_base_currency(&conn).is_err());
+    seed(&conn, keys::RATE_SYNC_BASE_CURRENCY, " idr ");
+    assert_eq!(Settings::get_rate_sync_base_currency(&conn).unwrap(), "IDR");
 }
 
 #[test]
@@ -1028,6 +1041,60 @@ fn pc2_typed_stored_weak_lan_passphrase_still_reads_back() {
         Settings::lan_psk_state(&conn),
         super::LanPskState::Set("hunter2".to_string())
     );
+}
+
+#[test]
+fn typed_currency_choice_readers_refuse_malformed_persisted_values() {
+    let cases: [(&str, StringGetter); 4] = [
+        (keys::CURRENCY_FORMAT, Settings::get_currency_format),
+        (
+            keys::CURRENCY_SYMBOL_POSITION,
+            Settings::get_currency_symbol_position,
+        ),
+        (
+            keys::CURRENCY_DECIMAL_SEPARATOR,
+            Settings::get_currency_decimal_separator,
+        ),
+        (
+            keys::CURRENCY_THOUSANDS_SEPARATOR,
+            Settings::get_currency_thousands_separator,
+        ),
+    ];
+
+    for (key, get) in cases {
+        let conn = fresh();
+        seed(&conn, key, "bogus");
+        let result = get(&conn);
+        assert!(
+            matches!(result, Err(PlatformError::Validation { field, .. }) if field == key),
+            "{key}: malformed persisted choice must be refused, got {result:?}"
+        );
+    }
+}
+
+#[test]
+fn typed_closed_choice_readers_refuse_malformed_persisted_values() {
+    let cases: [(&str, StringGetter); 7] = [
+        (
+            keys::RECEIPT_DECIMAL_SEP,
+            Settings::get_receipt_decimal_separator,
+        ),
+        (keys::RECEIPT_PAPER_WIDTH, Settings::get_receipt_paper_width),
+        (keys::TAX_ROUNDING_MODE, Settings::get_tax_rounding_mode),
+        (keys::PRINTER_CONNECTION, Settings::get_printer_connection),
+        (keys::PRINTER_PAPER_SIZE, Settings::get_printer_paper_size),
+        (keys::SCANNER_INPUT_MODE, Settings::get_scanner_input_mode),
+        (keys::CURRENCY_FORMAT, Settings::get_currency_format),
+    ];
+    for (key, get) in cases {
+        let conn = fresh();
+        seed(&conn, key, "bogus");
+        let result = get(&conn);
+        assert!(
+            matches!(result, Err(PlatformError::Validation { field, .. }) if field == key),
+            "{key}: got {result:?}"
+        );
+    }
 }
 
 #[test]

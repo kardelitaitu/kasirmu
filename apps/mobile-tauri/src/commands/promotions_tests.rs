@@ -254,6 +254,62 @@ async fn scoped_promotion_write_path_actually_writes_for_an_owner() {
     );
 }
 
+/// A real sale lets the registered application doors reach the bridge success
+/// path, including the per-sale listing that was previously only exercised in
+/// kasirmu-bridge tests.
+#[tokio::test]
+async fn apply_and_list_promotion_wrappers_reach_the_success_path() {
+    use kasirmu_core::{Cart, CartLine, Currency, Money, Sale, Sku};
+
+    let (app, _temp) = promotions_app(&[("owner-token", "user-owner")]);
+    let created = create_promotion_scoped(
+        "owner-token".into(),
+        create_args("Tablet Sale"),
+        app.state(),
+    )
+    .await
+    .expect("owner can create a promotion");
+
+    let usd: Currency = "USD".parse().unwrap();
+    let mut cart = Cart::new(usd);
+    cart.add_line(CartLine::new(
+        Sku::new("COFFEE"),
+        1,
+        Money {
+            minor_units: 1_000,
+            currency: usd,
+        },
+    ))
+    .unwrap();
+    let sale = Sale::from_cart(&cart).unwrap();
+    let state = app.state::<AppState>();
+    let store = state
+        .inner()
+        .db_manager
+        .open_store("store-promotions")
+        .unwrap();
+    Store::new(&store.lock().unwrap())
+        .create_sale(&sale)
+        .unwrap();
+
+    let applied = apply_promotion_scoped(
+        "owner-token".into(),
+        sale.id.clone(),
+        created.id.clone(),
+        app.state(),
+    )
+    .await
+    .expect("a live sale accepts the promotion");
+    assert_eq!(applied.sale_id, sale.id);
+    assert_eq!(applied.promotion_id, created.id);
+
+    let listed = get_sale_promotions_scoped("owner-token".into(), sale.id, app.state())
+        .await
+        .expect("the sale application list succeeds");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, applied.id);
+}
+
 // ── R10 gate-ORDER (BR-X4): the gate runs BEFORE the store is opened ──────
 
 /// With an UNOPENABLE store, an unauthorised caller is refused by the GATE, not

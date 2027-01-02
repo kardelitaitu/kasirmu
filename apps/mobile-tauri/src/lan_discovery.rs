@@ -183,14 +183,19 @@ impl<E> DiscoveredTablesOutcome<E> {
 /// Whether one discovery-snapshot table row may reach the store.
 ///
 /// Core's snapshot apply judges only name, capacity, geometry, and
-/// status: it stores `active_sale_id` verbatim and, for a blank `id`,
-/// mints a fresh UUID -- so a garbled row wedged the floor plan to a
-/// sale no terminal holds, and every reconnect snapshot carrying a
-/// blank id created another phantom table. The live table-status
-/// arm already refuses the garbled sale link whole
-/// (`table_status_may_apply`); the snapshot is the same wire from
+/// status: it stores the (status, `active_sale_id`) pair verbatim
+/// and, for a blank `id`, mints a fresh UUID -- so a garbled row
+/// wedged the floor plan to a sale no terminal holds, an occupied
+/// row with no sale wedged it occupied-yet-unopenable, a free
+/// status carrying a link wedged it free-yet-owned, and every
+/// reconnect snapshot carrying a blank id created another phantom
+/// table. The live table-status arm already refuses the garbled
+/// sale link and the inconsistent pair whole
+/// (`table_status_may_apply`, same pair rule), and core's doors
+/// never mint either shape; the snapshot is the same wire from
 /// the same peer, so its rows are judged the same way here, before
-/// the store. An absent sale link (a free table) stays legitimate.
+/// the store. The consistent pairs -- occupied with its sale,
+/// each free status without one -- stay legitimate.
 ///
 /// The stamps are judged the same way the desktop producer judges
 /// them before publishing (`table_discovery_plausible`): core stores
@@ -214,6 +219,7 @@ pub(crate) fn discovered_table_may_apply(table: &kasirmu_core::Table) -> bool {
     !table.name.trim().is_empty()
         && table.capacity >= 0
         && kasirmu_core::TableStatus::from_str(&table.status).is_some()
+        && (table.status == "occupied") == table.active_sale_id.is_some()
         && [table.pos_x, table.pos_y, table.width, table.height]
             .iter()
             .all(|value| value.is_finite() && (0.0..=100.0).contains(value))

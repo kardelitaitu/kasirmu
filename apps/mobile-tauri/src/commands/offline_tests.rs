@@ -1285,6 +1285,24 @@ async fn deleting_and_requeueing_answer_from_the_store() {
 }
 
 #[tokio::test]
+async fn retry_refuses_a_poisoned_store_lock_before_pushing() {
+    let (app, _dir) = offline_state();
+    let state = app.state::<crate::state::AppState>();
+    let conn = store_conn(&state);
+    let poisoned = std::thread::spawn(move || {
+        let _guard = conn.lock().unwrap();
+        panic!("poison the offline store lock");
+    });
+    assert!(poisoned.join().is_err());
+
+    let result = retry_offline_sync_scoped(OFFLINE_TOKEN.into(), state.clone()).await;
+    assert!(
+        matches!(&result, Err(AppError::Internal(message)) if message.contains("store db lock")),
+        "a poisoned store lock must fail closed before the HTTP push: got {result:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_retry_with_no_cloud_configuration_leaves_the_items_pending() {
     let (app, _dir) = offline_state();
     let state = app.state::<crate::state::AppState>();

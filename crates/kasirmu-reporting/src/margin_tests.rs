@@ -557,3 +557,95 @@ fn margin_query_legacy_line_prefers_the_sales_own_tenant_product() {
     );
     assert_eq!(rows[0].margin_minor, 100);
 }
+
+/// SKU identity is trimmed equality at the sale/refund doors (Rust
+/// `trim()`), and menu engineering already resolves its legacy product
+/// join on the trimmed SKU. The margin query joined on the raw stored
+/// spelling, so a legacy line (no product_id/cost snapshot) stored as
+/// ` LEG-PAD ` found no product and booked cost 0 — the whole line
+/// total read as profit. Tab/newline padding is the same identity
+/// (bare SQLite `TRIM(x)` strips spaces only), the tenant-scoped
+/// subquery must still win over another tenant's same-SKU product,
+/// and the unscoped fallback must still resolve when the sale's
+/// tenant holds no such product.
+#[test]
+fn margin_query_legacy_line_resolves_product_under_padded_sku() {
+    // Space-padded legacy line resolves its product's cost and name.
+    let conn = fresh();
+    seed_product(&conn, "LEG-PAD", 1000, 300);
+    conn.execute(
+        "UPDATE products SET name = 'Pad Tea' WHERE sku = 'LEG-PAD'",
+        [],
+    )
+    .unwrap();
+    let sale_id = complete_sale(&conn, &[("LEG-PAD", 2, 1000)]);
+    conn.execute(
+        "UPDATE sale_lines SET product_name = NULL, cost_minor = NULL, \
+         product_id = NULL, sku = ' LEG-PAD ' WHERE sale_id = ?1",
+        params![sale_id],
+    )
+    .unwrap();
+    let rows = query_sale_lines_with_margin(&conn, &sale_id).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name, "Pad Tea");
+    assert_eq!(
+        rows[0].unit_cost_minor, 300,
+        "padded legacy SKU must not book cost 0"
+    );
+    assert_eq!(rows[0].margin_minor, 1400);
+
+    // Tab/newline-padded legacy line, sale tenant t2: the tenant-scoped
+    // resolution wins over t1's cheaper same-SKU product.
+    let conn = fresh();
+    seed_product(&conn, "LEG-PAD2", 1000, 300);
+    let sale_id = complete_sale(&conn, &[("LEG-PAD2", 1, 1000)]);
+    conn.execute(
+        "UPDATE sales SET tenant_id = 't2' WHERE id = ?1",
+        params![sale_id],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE sale_lines SET product_name = NULL, cost_minor = NULL, \
+         product_id = NULL, sku = ?1 WHERE sale_id = ?2",
+        params!["\tLEG-PAD2\n", sale_id],
+    )
+    .unwrap();
+    conn.execute("DELETE FROM products WHERE sku = 'LEG-PAD2'", [])
+        .unwrap();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, tenant_id, cost_minor) \
+         VALUES ('a-tenant', 'LEG-PAD2', 'Alpha', 1000, 'USD', 't1', 300), \
+                ('z-tenant', 'LEG-PAD2', 'Zeta', 1000, 'USD', 't2', 900)",
+        [],
+    )
+    .unwrap();
+    let rows = query_sale_lines_with_margin(&conn, &sale_id).unwrap();
+    assert_eq!(rows.len(), 1, "one sale line, one row");
+    assert_eq!(rows[0].name, "Zeta", "the sale tenant's product");
+    assert_eq!(rows[0].unit_cost_minor, 900);
+    assert_eq!(rows[0].margin_minor, 100);
+
+    // Padded legacy line whose sale tenant holds no such product: the
+    // unscoped fallback still resolves the one product that exists.
+    let conn = fresh();
+    seed_product(&conn, "LEG-PAD3", 1000, 300);
+    let sale_id = complete_sale(&conn, &[("LEG-PAD3", 1, 1000)]);
+    conn.execute(
+        "UPDATE sales SET tenant_id = 'no-such-tenant' WHERE id = ?1",
+        params![sale_id],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE sale_lines SET product_name = NULL, cost_minor = NULL, \
+         product_id = NULL, sku = ?1 WHERE sale_id = ?2",
+        params!["\r\nLEG-PAD3\t", sale_id],
+    )
+    .unwrap();
+    let rows = query_sale_lines_with_margin(&conn, &sale_id).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].unit_cost_minor, 300,
+        "fallback resolution must trim too"
+    );
+    assert_eq!(rows[0].margin_minor, 700);
+}

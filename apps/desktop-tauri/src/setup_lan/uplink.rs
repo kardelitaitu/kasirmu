@@ -120,9 +120,9 @@ pub(crate) fn uplink_handler_from<R: tauri::Runtime>(
 /// Apply one uplink frame from a peer to the open stores and the UI.
 ///
 /// A frame is re-broadcast to the other peers FIRST, except the table-lease
-/// and table-claim frames, a garbled-stamp table-status frame, a KDS
-/// recall this terminal refuses whole, and a CRDT batch mixing two
-/// stamped tenants: those wait for their verdict below, because re-broadcasting first announced refused acquires and foreign
+/// and table-claim frames, a garbled-stamp or implausible-pair
+/// table-status frame, a KDS recall this terminal refuses whole,
+/// and a CRDT batch mixing two stamped tenants: those wait for their verdict below, because re-broadcasting first announced refused acquires and foreign
 /// releases to every peer, and a peer whose replica had not seen the holder
 /// accepted the refused terminal as holder. An implausible claim likewise
 /// propagated as a handover request naming no table and no requester, a
@@ -419,6 +419,21 @@ fn apply_uplink_table_status(
             "refusing a replicated table status transition with a garbled stamp"
         );
     }
+    // The (status, active_sale_id) pair must be one a
+    // producer can mint: core's remote apply judges
+    // only the status vocabulary and writes both
+    // fields verbatim, so occupied with no sale
+    // wedged the floor plan occupied-yet-unopenable
+    // and a free status carrying a link wedged it
+    // free-yet-owned. See the helper below.
+    let pair_plausible = table_status_pair_plausible(&change.table);
+    if !pair_plausible {
+        tracing::warn!(
+            table_id = %change.table.id,
+            status = %change.table.status,
+            "refusing a replicated table status transition with an unknown or inconsistent sale pair"
+        );
+    }
     let mut holders = Vec::new();
     for store_id in ctx.db_manager.open_store_ids() {
         let holder = ctx.db_manager.open_store(&store_id).ok().and_then(|conn| {
@@ -452,6 +467,7 @@ fn apply_uplink_table_status(
         );
         outcomes.push(TableStatusStoreOutcome::NotApplied);
     } else if stamp_parseable
+        && pair_plausible
         && let Some(store_id) = holders.first()
         && let Ok(conn) = ctx.db_manager.open_store(store_id)
         && let Ok(db) = conn.lock()
@@ -486,13 +502,17 @@ fn apply_uplink_table_status(
 
 /// Whether an uplink frame's peer re-broadcast must wait for its
 /// verdict: the lease tracker for a table-lease transition, the
-/// plausibility gate for a table-claim request, the stamp gate for
-/// a table-status transition, the plausibility gates for a KDS
-/// recall, and a CRDT batch mixing two stamped tenants. A status
-/// frame whose stamp does not parse is refused whole by the receive arm (no producer mints a non-RFC-3339
+/// plausibility gate for a table-claim request, the stamp and
+/// sale-pair gates for a table-status transition, and the
+/// plausibility gates for a KDS recall, and a CRDT batch mixing
+/// two stamped tenants. A status
+/// frame whose stamp does not parse is refused
+/// whole by the receive arm (no producer mints a non-RFC-3339
 /// stamp, and a text-order freshness rule would let it wedge a
-/// peer's floor plan), as is a recall whose target status no
-/// producer emits (cancelled/served publish nothing, ready has its
+/// peer's floor plan), as is a status frame whose (status, sale
+/// link) pair no producer mints (core writes the pair verbatim, so
+/// forwarding it wedges a peer's floor plan the same way), and a
+/// recall whose target status no producer emits (cancelled/served publish nothing, ready has its
 /// own event, so an older peer without the gate would cancel or
 /// serve a live ticket) or whose stamp is unbelievable (a
 /// far-future stamp defeats the stale-recall guard and un-serves a
@@ -549,6 +569,7 @@ pub(crate) fn uplink_rebroadcast_deferred(raw_msg: &str) -> bool {
         ) => true,
         Ok(crate::lan_server::TableSyncEvent::StatusChanged(change)) => {
             foundation::timestamp::parse_stamp(&change.occurred_at).is_none()
+                || !table_status_pair_plausible(&change.table)
         }
         Err(_) => false,
     }
@@ -654,6 +675,27 @@ pub(crate) fn kds_event_should_announce(
     outcomes
         .into_iter()
         .any(|outcome| outcome == KdsStoreOutcome::Applied)
+}
+
+/// Whether a replicated table-status (status, active_sale_id) pair
+/// is one a legitimate producer can mint: a status in the
+/// floor-plan vocabulary, occupied exactly when a sale is linked,
+/// and a present link in the exact identity shape downstream
+/// matching keys on. Core's doors never mint any other shape
+/// (occupied is reached only through assign, which links the sale;
+/// leaving occupied with a link is refused, freeing is release's
+/// job), and core's remote apply writes the pair verbatim judging
+/// only the vocabulary -- so an inconsistent pair applied here
+/// wedged the floor plan occupied-yet-unopenable or
+/// free-yet-owned, and a blank or padded link named no sale a peer
+/// holds. The mobile producer refuses to publish the same shapes;
+/// this is the receive-side twin, refusing whole rather than
+/// inventing a repaired pair no transition committed.
+fn table_status_pair_plausible(table: &kasirmu_core::Table) -> bool {
+    kasirmu_core::TableStatus::from_str(&table.status).is_some()
+        && (table.status == "occupied") == table.active_sale_id.is_some()
+        && validate_optional_identity_exact("active_sale_id", table.active_sale_id.as_deref())
+            .is_ok()
 }
 
 /// Whether a replicated table-claim request may be announced to
