@@ -1637,3 +1637,34 @@ async fn authorize_endpoint_padded_bound_store_names_no_branch() {
         "unrestricted editor must still reach a padded-bound endpoint to clean it up"
     );
 }
+
+/// The LAN twin of the diverged-loopback pin above: a running LAN
+/// listener whose bound port diverged from the configured LAN port
+/// (port 0 / restart race) must join the refusal set on its own --
+/// a LAN-only till could otherwise register a webhook aimed at its
+/// own LAN surface, and deleting the LAN arm passed every test
+/// that only ever installed a loopback handle.
+#[test]
+fn own_ports_includes_a_running_lan_port_that_diverged_from_the_setting() {
+    let configured = [3100, 3101, 9180];
+    assert_eq!(
+        assemble_own_ports(configured, None, Some(49152)),
+        vec![3100, 3101, 9180, 49152],
+        "a running LAN bound port must join the refused set"
+    );
+    assert_eq!(
+        assemble_own_ports(configured, Some(49151), Some(49152)),
+        vec![3100, 3101, 9180, 49151, 49152],
+        "both running handles contribute their bound ports"
+    );
+    assert_eq!(
+        assemble_own_ports(configured, None, Some(3101)),
+        vec![3100, 3101, 9180],
+        "a LAN bound port equal to the configured LAN port is not duplicated"
+    );
+    assert_eq!(
+        assemble_own_ports(configured, None, None),
+        vec![3100, 3101, 9180],
+        "no running handle contributes nothing"
+    );
+}
