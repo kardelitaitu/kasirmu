@@ -52,8 +52,8 @@ deprecated in this crate and do not add to them here.
 
 ## Lifecycle
 
-Implements `foundation::contracts::Module`. The lifecycle hooks are currently **stubs** — each logs and returns `Ok(())` — `on_load` at `modules/loyalty/src/lib.rs:109`, `on_start` at
-`modules/loyalty/src/lib.rs:118`, `on_stop` at `modules/loyalty/src/lib.rs:126`; the earn handler is wired in `platform/startup`, not here (see *Currently Owns*):
+Implements `foundation::contracts::Module`. The lifecycle hooks are currently **stubs** — each logs and returns `Ok(())` — `on_load` at `modules/loyalty/src/lib.rs:111`, `on_start` at
+`modules/loyalty/src/lib.rs:120`, `on_stop` at `modules/loyalty/src/lib.rs:128`; the earn handler is wired in `platform/startup`, not here (see *Currently Owns*):
 
 1. **`on_load`** — logs "validating configuration" (a future phase will check the `crm` dependency and validate tier seed data)
 2. **`on_start`** — logs "ready to process loyalty operations" (a future phase will start the point-expiry checker and cache tier definitions)
