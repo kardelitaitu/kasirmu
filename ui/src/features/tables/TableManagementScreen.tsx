@@ -22,6 +22,7 @@ import { getReservationDetails, mergeReservationDetailsFromCartData } from './ta
 import { parseHeldCartRecord } from './parseHeldCartRecord';
 import { getTableStatusLabel } from './resolveTableStatusLabel';
 import { useSectionListState } from './useSectionListState';
+import type { TableModalState, TableReservationModalState } from './tableModalState';
 import { useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useOptionalSettings } from '@/contexts/SettingsContext';
@@ -57,22 +58,7 @@ import { mergePriceConflict, MERGE_PRICE_CONFLICT_IDS, readHeldCartPriceSettings
 import { cartChargeAmounts, discountedTotal } from '@/features/sales/cartTotals';
 import './TableManagementScreen.css';
 
-export interface TableModalState {
-  id?: string;
-  name: string;
-  capacity: number;
-  section: string;
-  shape: string;
-}
-
-export interface TableReservationModalState {
-  table: Table;
-  guestName: string;
-  phone: string;
-  partySize: number;
-  time: string;
-  notes: string;
-}
+export type { TableModalState, TableReservationModalState } from './tableModalState';
 
 export type { ReservationDetails } from './tableReservationDetails';
 import type { ReservationDetails } from './tableReservationDetails';
