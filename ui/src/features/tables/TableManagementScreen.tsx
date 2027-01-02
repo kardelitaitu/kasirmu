@@ -13,7 +13,6 @@ import {
   rollbackRenamedSection,
 } from './sectionListOperations';
 import { geometryForNewTable, geometryForTableEdit, tablePositionForIndex } from './tableModalGeometry';
-import { availableMoveDestinations, mergeDestinations } from './tableTransferCandidates';
 import { tableStatusMutation } from './tableStatusMutation';
 import { tablesForSection } from './tableVisibility';
 import { activeTables } from './tablePoolSelection';
@@ -58,6 +57,7 @@ import { useTableRefresh } from './useTableRefresh';
 import { useTableDetailPanel } from './useTableDetailPanel';
 import { useTableEditorModal } from './useTableEditorModal';
 import { useTableReservationModal } from './useTableReservationModal';
+import { useTableTransferModals } from './useTableTransferModals';
 import type { TableModalState, TableReservationModalState } from './tableModalState';
 import { useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -478,6 +478,14 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const showEmpty = !loading && !error && visibleTables.length === 0;
   const activeTableList = activeTables(tablePool, tables);
   const { allTotal, allOccupied, getSectionCounts } = useTableSectionCounts(activeTableList);
+  const { openMoveTable: handleOpenMoveTable, openMergeTable: handleOpenMergeTable } = useTableTransferModals({
+    activeTables: activeTableList,
+    getTableBill,
+    setSelectedDestTableId,
+    setMoveTableModal,
+    setSelectedMergeDestTableId,
+    setMergeTableModal,
+  });
 
   const handlePrintBillForTable = useCallback(async (t: Table) => {
     const activeBill = getTableBill(t.name);
@@ -565,13 +573,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     // The printed date line reads the store offset and the operator locale.
   }, [getTableBill, sessionToken, addToast, l10n, storeCurrency, storeTz, numLocale]);
 
-  const handleOpenMoveTable = useCallback((t: Table) => {
-    const available = availableMoveDestinations(activeTableList, t.id);
-    setSelectedDestTableId(available[0]?.id ?? '');
-    setMoveTableModal(t);
-  }, [activeTableList]);
-
-  const handleConfirmMoveTable = useCallback(async () => {
+    const handleConfirmMoveTable = useCallback(async () => {
     if (!sessionToken) {
       // Reported, not dropped: the Move dialog would otherwise sit there mute.
       addToast({ message: requiredLocalized(l10n, 'pos-toast-auth-required'), type: 'warning' });
@@ -683,13 +685,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     }
   }, [moveTableModal, selectedDestTableId, sessionToken, activeTableList, getTableBill, loadTables, addToast, l10n, closeDetail, storeCurrency]);
 
-  const handleOpenMergeTable = useCallback((t: Table) => {
-    const candidates = mergeDestinations(activeTableList, t.id, (tableName) => Boolean(getTableBill(tableName)));
-    setSelectedMergeDestTableId(candidates[0]?.id ?? '');
-    setMergeTableModal(t);
-  }, [activeTableList, getTableBill]);
-
-  const handleConfirmMergeTable = useCallback(async () => {
+    const handleConfirmMergeTable = useCallback(async () => {
     if (!sessionToken) {
       // Reported, not dropped. See handleConfirmMoveTable above.
       addToast({ message: requiredLocalized(l10n, 'pos-toast-auth-required'), type: 'warning' });
