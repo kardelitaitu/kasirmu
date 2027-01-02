@@ -2840,7 +2840,7 @@
     "Offline Mode",
     "Cloud sync plans"
    ],
-   "keywords": "account active automatically balance cadangan cart cash cashier check close control credit date day debit dmg inventory journal karyawan mapping open opname pajak payout pengguna penjualan pin pos post refused report sale screen server settings sinkronisasi src staff stock stok store tax tenant tender toko v0 v1",
+   "keywords": "account active automatically balance cadangan cart cash cashier check close credit date day debit dialog dmg inventory journal karyawan mapping open opname pajak payout pengguna penjualan pin pos post refused report sale screen server settings sinkronisasi src staff stock stok store tax tenant tender toko v0 v1",
    "audited": "2026-10-19"
   },
   {
@@ -2924,7 +2924,7 @@
     "Retired by a rename, with no unscoped twin (3 names)",
     "Defined but in no handler (0 names)"
    ],
-   "keywords": "account active adr amplop any apps bindings blank both bound caller cancel cannot cashier check control count create delete desktop device dinamis directly door envelope every gate jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas name never nothing opname order padded pajak pause payment pelanggan pembayaran pengguna penjualan permission permissiondenied persisted port produk quota rather read refused refuses registered requires resolved resume retur row sale scoped session set shells sinkronisasi specta src status still stock stok store stored table tauri ticket token toko trashed update user validation variant whole write",
+   "keywords": "account active adr amplop any apps bindings blank both bound caller cancel cannot cashier check control count create delete desktop device dinamis directly door envelope every gate jeda karyawan kategori key kuota langganan lanjutkan licence line lisensi live local lokasi loyalitas name never nothing opname order padded pajak pause pelanggan pengguna penjualan permission permissiondenied persisted port produk quota rather read refuse refused refuses requires resolved resume retur role row sale scoped session set shells sinkronisasi specta spelling src status still stock stok store stored table ticket token toko trashed update user validation variant whole write",
    "audited": "2026-10-11"
   },
   {
@@ -3616,7 +3616,7 @@
    "path": "docs/guides/user/user-guide.md",
    "class": "claims",
    "title": "User Guide — kasir.mu",
-   "lines": 122,
+   "lines": 123,
    "headings": [
     "User Guide — kasir.mu",
     "Login",
@@ -4198,7 +4198,7 @@
     "What this does not do yet",
     "Related code"
    ],
-   "keywords": "accepted addr apply apps back cannot client closed desktop device empty handshake identity list logs loopback open pairing pass passphrase pending pinned read refused row sealed server src static still store tauri toko v1",
+   "keywords": "apps back cannot client closed desktop device empty handshake host identity list logs loopback never open pairing pass passphrase pending pinned read refused row sealed server src static still store stored tauri toko v1 v4",
    "audited": "2026-12-26"
   },
   {
@@ -4338,7 +4338,7 @@
     "11.9 Aftermath",
     "12. Re-verification, 2026-12-09 — scope, and one enumeration repaired"
    ],
-   "keywords": "above account action against already amplop answers api applies back because bootstrap bridge build cadangan call candidate carries cashier client cloud code column commands copy core count crates database day default dev device dir directory docker drops edit either email empty envelope event exactly false github holds host image init instead itself jeda job json kasirmu keep lanjutkan licence license limiter line lisensi local longer means missing mobile must name names needs non none note nothing open origin paddle pairing password path pause pembayaran pending permission platform production push rather read records recovery refuses registered registration release reports restart resume scripts section server session set settings shell since sinkronisasi smtp sql src stale state status stays still store stored table tauri terminal tests three toko total trigger true ttl unset until v0 v02 v1 v2 value verify wal warning web window without workflow yml",
+   "keywords": "above account action against already amplop answers api applies back because bootstrap bridge build cadangan call candidate carries cashier client cloud code column commands copy core count crates database day default dev device directory docker drops edit either email empty envelope event exactly false github holds host image init instead itself jeda job json kasirmu keep lanjutkan licence license limiter line lisensi local longer means missing mobile must name names needs non none note nothing open origin paddle pairing password path pause pembayaran pending permission platform production push rather read records recovery refuses registered registration release reports restart resume scripts section server session set settings shell sidecars since sinkronisasi smtp sql src stale state status stays still store stored table tauri terminal tests three toko total trigger true ttl unset until v0 v02 v1 v2 value verify wal warning web window without workflow yml",
    "audited": "2026-12-17"
   },
   {
@@ -4362,7 +4362,7 @@
     "Step 3: Database Compatibility Check & Restore",
     "Step 4: Launch and Re-Verify v0.0.42"
    ],
-   "keywords": "amplop any app boot build candidate cashier core data dmg envelope exist exits file install installer json karyawan kasir lock migrations msi nsis path pos rather request run schema settings src staff store tauri toko update updater v2 windows without",
+   "keywords": "amplop any app boot both build candidate cashier core data dmg envelope exist exits file install installer json karyawan kasir lock migrations nsis path pos rather request run schema settings src staff store tauri toko update updater v2 windows without",
    "audited": "2026-12-18"
   },
   {
@@ -16442,7 +16442,7 @@
    "path": "docs/records/campaigns/testing-coverage-campaign-2026-12-26.md",
    "class": "records",
    "title": "Testing lane — the coverage campaign of 2026-12-25/26",
-   "lines": 21408,
+   "lines": 21435,
    "headings": [
     "Testing lane — the coverage campaign of 2026-12-25/26",
     "2026-12-26 — Testing lane: grader defects, four red pins, UI ratchet, seven floors, and a red HEAD repaired",
@@ -16935,7 +16935,11 @@
     "Round 130 — store-scope database open failure (2027-01-02, mobile)",
     "Round 130 — image cache aborts on unreadable catalog (2027-01-02, mobile)",
     "Round 131 — authenticated browser lookup reports a missing SKU (2027-01-02, mobile)",
-    "Round 132 — terminal binding keyring failures (2027-01-02, mobile)"
+    "Round 132 — terminal binding keyring failures (2027-01-02, mobile)",
+    "Round 133 — terminal binding wrapper propagates keyring failures (2027-01-02, mobile)",
+    "Round 134 — updater records database write failures (2027-01-02, mobile)",
+    "Round 135 — healthy session sweep takes the non-poisoned lock path (2027-01-02, mobile)",
+    "Round 137 — unusable boot lock refuses before restore (2027-01-02, mobile)"
    ],
    "keywords": "amplop cabang cadangan case diskon envelope gudang harga jeda json karyawan kasir kategori kuota langganan lanjutkan licence lisensi lokasi loyalitas opname outlet pajak passed pause pelanggan pembayaran pencabutan penjualan printing produk retur return sinkronisasi src still stok struk tauri tmp toko v1 v2"
   },

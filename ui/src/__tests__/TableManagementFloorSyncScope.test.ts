@@ -33,8 +33,11 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
+// The listeners moved into useTableRealtimeSync with the tables extraction;
+// the guard follows the subscription, and the hook's dependency array is
+// where re-subscribing on a load-function change is now decided.
 const SRC = readFileSync(
-  resolve(__dirname, '../features/tables/TableManagementScreen.tsx'),
+  resolve(__dirname, '../features/tables/useTableRealtimeSync.ts'),
   'utf-8',
 );
 

@@ -72,10 +72,87 @@ fn load_returns_none_for_missing_file() {
     assert!(TerminalProfile::load(&path).unwrap().is_none());
 }
 
+#[cfg(unix)]
+#[test]
+fn save_refuses_symlinked_profile_directory() {
+    use std::os::unix::fs::symlink;
+
+    let dir = temp_dir();
+    let external = temp_dir();
+    let profiles = dir.path().join("terminal_profiles");
+    symlink(external.path(), &profiles).unwrap();
+    let path = TerminalProfile::profile_path(dir.path(), "linked-parent");
+
+    let result = TerminalProfile::default().save(&path);
+
+    assert!(
+        result.is_err(),
+        "profile save must refuse a symlinked parent directory"
+    );
+    assert!(!external.path().join("linked-parent.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn save_refuses_symlinked_profile_base_directory() {
+    use std::os::unix::fs::symlink;
+
+    let dir = temp_dir();
+    let external = temp_dir();
+    let base = dir.path().join("app-data");
+    symlink(external.path(), &base).unwrap();
+    let path = TerminalProfile::profile_path(&base, "linked-base");
+
+    let result = TerminalProfile::default().save(&path);
+
+    assert!(
+        result.is_err(),
+        "profile save must refuse a symlinked base directory"
+    );
+    assert!(
+        !external
+            .path()
+            .join("terminal_profiles/linked-base.json")
+            .exists()
+    );
+}
+
+#[test]
+fn load_refuses_symlinked_profile_path() {
+    use std::os::unix::fs::symlink;
+
+    let dir = temp_dir();
+    let target = dir.path().join("outside.json");
+    let path = TerminalProfile::profile_path(dir.path(), "linked");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    TerminalProfile::default().save(&target).unwrap();
+    symlink(&target, &path).unwrap();
+
+    let result = TerminalProfile::load(&path);
+    assert!(
+        result.is_err(),
+        "symlinked terminal profiles must be refused"
+    );
+    assert!(path.is_symlink(), "refused symlink must remain untouched");
+}
+
 #[test]
 fn profile_path_uses_terminal_id() {
     let path = TerminalProfile::profile_path(Path::new("/data"), "reg-42");
     assert_eq!(path, PathBuf::from("/data/terminal_profiles/reg-42.json"));
+}
+
+#[test]
+fn profile_path_keeps_traversal_ids_inside_profile_directory() {
+    let dir = temp_dir();
+    let base = dir.path();
+    let path = TerminalProfile::profile_path(base, "../outside");
+    TerminalProfile::default().save(&path).unwrap();
+    assert!(
+        !base.join("outside.json").exists(),
+        "terminal profile path escaped its directory: {}",
+        path.display()
+    );
 }
 
 #[test]

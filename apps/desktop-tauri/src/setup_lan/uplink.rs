@@ -61,7 +61,7 @@ pub(crate) struct UplinkContext<'a> {
     /// Re-broadcast a frame to the other connected peers.
     pub(crate) broadcast: &'a dyn Fn(String),
     /// Emit a named UI event with a JSON payload.
-    pub(crate) emit: &'a dyn Fn(&str, serde_json::Value),
+    pub(crate) emit: &'a dyn Fn(&'static str, serde_json::Value),
     /// Announce that the KDS board changed.
     pub(crate) emit_kds_changed: &'a dyn Fn(),
 }
@@ -89,20 +89,8 @@ pub(crate) fn uplink_handler_from<R: tauri::Runtime>(
         .and_then(|state| state.bridge_ctx().emitter.clone());
     std::sync::Arc::new(move |raw_msg: String| {
         let emit_kds_changed = || crate::ipc_specta::emit_kds_orders_changed(emitter.as_ref());
-        let emit = |name: &str, payload: serde_json::Value| {
-            // The EventSink seam takes a &'static str; the frame arms
-            // above emit exactly these names, so name them statically
-            // rather than leaking or forking the seam.
-            let event: &'static str = match name {
-                "sync:crdt-delta-received" => "sync:crdt-delta-received",
-                "tables:lock-acquired" => "tables:lock-acquired",
-                "tables:lock-released" => "tables:lock-released",
-                "tables:claim-requested" => "tables:claim-requested",
-                "tables:status-changed" => "tables:status-changed",
-                "tabs:changed" => "tabs:changed",
-                _ => return,
-            };
-            emit_via(emitter.as_ref(), event, payload);
+        let emit = |name: &'static str, payload: serde_json::Value| {
+            emit_via(emitter.as_ref(), name, payload);
         };
         let broadcast = |msg: String| forwarder_handle.broadcast(msg);
         let ctx = UplinkContext {

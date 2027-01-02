@@ -2534,3 +2534,187 @@ fn set_stamps_after_the_write_lock_wait_not_before_it() {
     drop(rival); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The API token-revocation record (`auth.token_revocations`,
+/// kasirmu-api's `revocation::SETTINGS_KEY`) is application-owned
+/// security state in the settings table: a global cutoff, per-terminal
+/// cutoffs, and a jti denylist, consulted on every authenticated
+/// request. No canonical predicate the mirror asks names it — it is
+/// not a credential, not manager-owned, not device identity, not a
+/// peer hazard — so the unpermissioned mirror admitted overwriting
+/// it, and an empty value parses as an empty record on the reader:
+/// one write un-revokes every token, including a revoke-all issued
+/// for a compromised signing secret. The exact name (folded, like
+/// the audit-sweep marker) must refuse on write; the seeded record
+/// must survive byte-for-byte, reads stay open (jtis and terminal
+/// ids are not credentials), and merely similar ordinary keys write.
+#[test]
+fn set_refuses_token_revocation_record_but_get_still_reads_it() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    let record = "{\"global_cutoff\":1700000000,\"terminals\":{},\"denied\":{}}";
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+        rusqlite::params!["auth.token_revocations", record],
+    )
+    .unwrap();
+
+    for key in ["auth.token_revocations", "AUTH.TOKEN_REVOCATIONS"] {
+        for value in ["", "{\"global_cutoff\":0,\"terminals\":{},\"denied\":{}}"] {
+            let err = repo
+                .set(key, value)
+                .expect_err("revocation record must refuse on the mirror write door");
+            assert!(
+                matches!(err, SettingsError::Validation { field: "key", .. }),
+                "expected key-field validation refusal for {key}, got {err:?}"
+            );
+            assert!(
+                !format!("{err}").contains("1700000000"),
+                "refusal must not echo the stored record: {err}"
+            );
+        }
+    }
+
+    assert_eq!(
+        repo.get("auth.token_revocations").unwrap().as_deref(),
+        Some(record),
+        "the seeded revocation record survives every refused overwrite"
+    );
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 1, "no variant row may land through the mirror");
+
+    repo.set("auth.token_revocations_note", "ordinary").unwrap();
+    assert_eq!(
+        repo.get("auth.token_revocations_note").unwrap().as_deref(),
+        Some("ordinary")
+    );
+}
+
+/// Audit-owned security state in the settings table must refuse on
+/// the mirror write door, like the token-revocation record above:
+/// `audit.chain.anchor` is the hash-chain re-anchor point chain
+/// verification starts from, `audit.chain.head.v1` is the keyed head
+/// checkpoint, and `audit.rate_limit.*` holds the limiter window,
+/// count, dropped total, and gap marker. No canonical predicate the
+/// mirror asks names them (not credentials, not manager-owned apart
+/// from the sweep marker, not device identity, not peer hazards),
+/// so one unpermissioned write could re-anchor or decapitate chain
+/// verification, saturate the limiter to drop non-security audit
+/// writes, or falsify the dropped/gap accounting. Exact names
+/// folded, seeded rows survive, reads stay open (hashes and counters
+/// are not credentials), and merely similar ordinary keys write.
+#[test]
+fn set_refuses_audit_owned_security_state_but_get_still_reads_it() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    let seeded = [
+        ("audit.chain.anchor", "anchor-hash"),
+        ("audit.chain.head.v1", "head-checkpoint"),
+        ("audit.rate_limit.count", "7"),
+        ("audit.rate_limit.window_start", "1700000000"),
+        ("audit.rate_limit.dropped_total", "3"),
+        ("audit.rate_limit.gap_window", "1700000000"),
+    ];
+    for (key, value) in seeded {
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+            rusqlite::params![key, value],
+        )
+        .unwrap();
+    }
+
+    for (key, _) in seeded {
+        for spelling in [key.to_owned(), key.to_ascii_uppercase()] {
+            let err = repo
+                .set(&spelling, "999999")
+                .expect_err("audit-owned security state must refuse on the mirror write door");
+            assert!(
+                matches!(err, SettingsError::Validation { field: "key", .. }),
+                "expected key-field validation refusal for {spelling}, got {err:?}"
+            );
+        }
+    }
+
+    for (key, value) in seeded {
+        assert_eq!(
+            repo.get(key).unwrap().as_deref(),
+            Some(value),
+            "the seeded {key} row survives every refused overwrite"
+        );
+    }
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 6, "no variant row may land through the mirror");
+
+    repo.set("audit.chain.anchor_note", "ordinary").unwrap();
+    assert_eq!(
+        repo.get("audit.chain.anchor_note").unwrap().as_deref(),
+        Some("ordinary")
+    );
+}
+
+/// Feature-flag rows (`feature.<kebab-name>` = "1") must refuse on
+/// the mirror write door: the dedicated feature doors gate toggles
+/// behind `settings:edit`, run disable safety guards (orphaned KDS
+/// tickets, unreconciled shifts), cascade dependencies on enable,
+/// and drive kernel module lifecycle — none of which this
+/// unpermissioned mirror does. No canonical predicate the mirror
+/// asks names the family (not credentials, not manager-owned, not
+/// device identity, not peer hazards), so one write here could
+/// disable tax-engine/card-payment/inventory mid-shift or enable
+/// a feature without its dependencies, and the stored registry is
+/// loaded verbatim at startup with no dependency validation.
+/// Folded prefix, seeded rows survive, reads stay open (flags are
+/// not credentials), and merely similar ordinary keys write.
+#[test]
+fn set_refuses_feature_flag_rows_but_get_still_reads_them() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    let seeded = [
+        ("feature.tax-engine", "1"),
+        ("feature.card-payment", "1"),
+        ("feature.table-management", "1"),
+    ];
+    for (key, value) in seeded {
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+            rusqlite::params![key, value],
+        )
+        .unwrap();
+    }
+
+    for (key, _) in seeded {
+        for spelling in [key.to_owned(), key.to_ascii_uppercase()] {
+            for value in ["0", "1"] {
+                let err = repo
+                    .set(&spelling, value)
+                    .expect_err("feature-flag rows must refuse on the mirror write door");
+                assert!(
+                    matches!(err, SettingsError::Validation { field: "key", .. }),
+                    "expected key-field validation refusal for {spelling}, got {err:?}"
+                );
+            }
+        }
+    }
+
+    for (key, value) in seeded {
+        assert_eq!(
+            repo.get(key).unwrap().as_deref(),
+            Some(value),
+            "the seeded {key} row survives every refused overwrite"
+        );
+    }
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 3, "no variant row may land through the mirror");
+
+    repo.set("features.tax-engine", "ordinary").unwrap();
+    assert_eq!(
+        repo.get("features.tax-engine").unwrap().as_deref(),
+        Some("ordinary")
+    );
+}

@@ -2145,3 +2145,241 @@ fn control_bearing_customer_name_never_plants_or_projects_a_balance() {
         "Sari Déwi O'Neil"
     );
 }
+
+/// Affinity is the twin of the collation loosening pinned above: a
+/// rebuilt/restored table declaring `id` with NUMERIC affinity stores
+/// '001234' as the integer 1234 and applies that affinity to the
+/// presented text, so numeric-variant spellings ('1234', '+1234',
+/// '1234.0') compare equal to the row. No spelling may resolve the
+/// balance: the stored id is not text, so every matching spelling —
+/// the planted one included — refuses as stored corruption naming
+/// `id`, the classification every other non-text stored field gets,
+/// rather than projecting points under a spelling that was never
+/// established as text. The create door keeps the same affinity
+/// match in its erased-id check on purpose: a numeric variant of an
+/// erased id refuses as erased instead of planting a second row the
+/// column cannot tell from the tombstone, and a variant of a live id
+/// meets the primary-key conflict, so neither plants a duplicate. A
+/// text id on the same rebuilt schema still resolves exactly, so the
+/// refusal is the affinity, not the schema.
+#[test]
+fn numeric_affinity_id_never_resolves_or_plants_a_balance() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE customers;
+         CREATE TABLE customers (
+             id NUMERIC PRIMARY KEY, name TEXT NOT NULL,
+             email TEXT, phone TEXT,
+             loyalty_points INTEGER NOT NULL DEFAULT 0,
+             total_spent_minor INTEGER NOT NULL DEFAULT 0,
+             currency TEXT NOT NULL DEFAULT 'USD',
+             notes TEXT NOT NULL DEFAULT '',
+             created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+             erased_at TEXT
+         );
+         INSERT INTO customers
+             (id, name, loyalty_points, total_spent_minor, currency, created_at, updated_at)
+         VALUES
+             ('001234', 'Numeric', 900, 12345, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z'),
+             ('cust-text', 'Text', 700, 54321, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    let stored_type: String = conn
+        .query_row(
+            "SELECT typeof(id) FROM customers WHERE name = 'Numeric'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored_type, "integer", "fixture must really store a number");
+    let repo = CrmRepository::new(&conn);
+
+    for spelling in ["001234", "1234", "+1234", "1234.0"] {
+        let err = repo.get_customer(spelling).unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "id"),
+            "numeric spelling {spelling:?} must refuse on id, never resolve \
+             the balance, got {err:?}"
+        );
+    }
+    let exact = repo.get_customer("cust-text").unwrap().unwrap();
+    assert_eq!(exact.loyalty_points, 700);
+    assert_eq!(exact.total_spent_minor, 54321);
+
+    let tx = conn.unchecked_transaction().unwrap();
+    let err = repo
+        .create_customer_tx(&tx, &make_customer("1234", "Variant"))
+        .unwrap_err();
+    assert!(
+        matches!(&err, CrmError::Namespace(inner) if format!("{inner:?}").contains("UNIQUE")),
+        "numeric variant of a live id meets the storage conflict, got {err:?}"
+    );
+    drop(tx);
+
+    conn.execute(
+        "UPDATE customers SET erased_at = '2025-06-01T00:00:00.000Z' WHERE name = 'Numeric'",
+        [],
+    )
+    .unwrap();
+    for spelling in ["001234", "1234"] {
+        let tx = conn.unchecked_transaction().unwrap();
+        let err = repo
+            .create_customer_tx(&tx, &make_customer(spelling, "Reuse"))
+            .unwrap_err();
+        assert!(
+            matches!(err, CrmError::Validation { field, .. } if field == "id"),
+            "numeric spelling {spelling:?} of an erased id must refuse as \
+             erased, got {err:?}"
+        );
+        drop(tx);
+    }
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM customers", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 2, "no numeric variant may plant a row");
+}
+
+/// Creating over a live row must not plant a duplicate identity when
+/// the rebuilt/restored table lost its primary key: the erased-id
+/// check passes a live row, so the insert used to succeed and plant a
+/// second balance-bearing row under one id — after which the read
+/// door refuses the identity as ambiguous, so the caller was told
+/// the create succeeded for a customer no door can then resolve, and
+/// whichever balance a first-row reader picks may be the impostor's.
+/// The primary key is the usual reporter of a live duplicate, so the
+/// refusal keeps that storage-conflict classification; a fresh id on
+/// the same rebuilt schema still plants.
+#[test]
+fn create_over_live_row_never_plants_duplicate_identity() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE customers;
+         CREATE TABLE customers (
+             id TEXT, name TEXT NOT NULL,
+             email TEXT, phone TEXT,
+             loyalty_points INTEGER NOT NULL DEFAULT 0,
+             total_spent_minor INTEGER NOT NULL DEFAULT 0,
+             currency TEXT NOT NULL DEFAULT 'USD',
+             notes TEXT NOT NULL DEFAULT '',
+             created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+             erased_at TEXT
+         );
+         INSERT INTO customers
+             (id, name, loyalty_points, total_spent_minor, currency,
+              created_at, updated_at, erased_at)
+         VALUES
+             ('cust-live', 'Sari', 900, 12345, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL),
+             ('cust-dup', 'Bima', 500, 777, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL),
+             ('cust-dup', 'Bima', 0, 0, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL);",
+    )
+    .unwrap();
+    let repo = CrmRepository::new(&conn);
+
+    for (id, expected_rows) in [("cust-live", 1), ("cust-dup", 2)] {
+        let mut impostor = make_customer(id, "Impostor");
+        impostor.loyalty_points = 999_999;
+        impostor.total_spent_minor = 999_999;
+        let tx = conn.unchecked_transaction().unwrap();
+        let err = repo.create_customer_tx(&tx, &impostor).unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                CrmError::Namespace(kasirmu_core::db::namespaced::NamespaceError::Db(message))
+                    if message.contains("UNIQUE")
+            ),
+            "{id}: a live duplicate must refuse as a storage conflict, got {err:?}"
+        );
+        drop(tx);
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM customers WHERE id = ?1",
+                rusqlite::params![id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, expected_rows, "{id}: refused create plants no row");
+    }
+    let original = repo.get_customer("cust-live").unwrap().unwrap();
+    assert_eq!(original.name, "Sari");
+    assert_eq!(original.loyalty_points, 900);
+    assert_eq!(original.total_spent_minor, 12345);
+
+    let tx = conn.unchecked_transaction().unwrap();
+    repo.create_customer_tx(&tx, &make_customer("cust-new", "Dewi"))
+        .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(repo.get_customer("cust-new").unwrap().unwrap().name, "Dewi");
+}
+
+/// The multiplicity verdict must not depend on scan order beyond the
+/// first two matching rows: `get_customer` read at most two rows, so
+/// two erased rows scanned ahead of a live third read absent — while
+/// the same live-plus-erased identity in any other order refuses, and
+/// the create door refuses the id as erased. A caller distinguishing
+/// absent (plantable) from erased (retired permanently) was told the
+/// wrong one by row order alone. Any erased row beside a live one
+/// retires the identity however many tombstones precede it; erased
+/// rows alone still read absent, and a single live row on the same
+/// rebuilt schema still resolves.
+#[test]
+fn get_customer_refuses_live_row_behind_two_erased_twins() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE customers;
+         CREATE TABLE customers (
+             id TEXT, name TEXT NOT NULL,
+             email TEXT, phone TEXT,
+             loyalty_points INTEGER NOT NULL DEFAULT 0,
+             total_spent_minor INTEGER NOT NULL DEFAULT 0,
+             currency TEXT NOT NULL DEFAULT 'USD',
+             notes TEXT NOT NULL DEFAULT '',
+             created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+             erased_at TEXT
+         );
+         INSERT INTO customers
+             (id, name, loyalty_points, total_spent_minor, currency,
+              created_at, updated_at, erased_at)
+         VALUES
+             ('cust-two-erased-first', 'Erased customer', 0, 0, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z',
+              '2025-06-01T00:00:00.000Z'),
+             ('cust-two-erased-first', 'Erased customer', 0, 0, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z',
+              '2025-06-02T00:00:00.000Z'),
+             ('cust-two-erased-first', 'Sari', 900, 12345, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL),
+             ('cust-erased-only', 'Erased customer', 0, 0, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z',
+              '2025-06-01T00:00:00.000Z'),
+             ('cust-erased-only', 'Erased customer', 0, 0, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z',
+              '2025-06-02T00:00:00.000Z'),
+             ('cust-erased-only', 'Erased customer', 0, 0, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z',
+              '2025-06-03T00:00:00.000Z'),
+             ('cust-single-live', 'Dewi', 700, 54321, 'IDR',
+              '2025-01-01T00:00:00.000Z', '2025-01-01T00:00:00.000Z', NULL);",
+    )
+    .unwrap();
+    let repo = CrmRepository::new(&conn);
+
+    let err = repo.get_customer("cust-two-erased-first").unwrap_err();
+    assert!(
+        matches!(err, CrmError::Validation { field, .. } if field == "id"),
+        "a live row behind two erased twins must refuse as erased, got {err:?}"
+    );
+    assert!(
+        repo.get_customer("cust-erased-only").unwrap().is_none(),
+        "erased rows alone still read absent"
+    );
+    let single = repo.get_customer("cust-single-live").unwrap().unwrap();
+    assert_eq!(single.loyalty_points, 700);
+}

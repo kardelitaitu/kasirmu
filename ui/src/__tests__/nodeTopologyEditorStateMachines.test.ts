@@ -373,8 +373,8 @@ describe('topologyHoverReducer', () => {
     const stale: TopologyHoverState = { nodeId: 'n-deleted', wireId: null };
     const next = topologyHoverReducer(stale, {
       type: 'prune',
-      validNodeIds: new Set(['n-1', 'n-2']),
-      validWireIds: new Set(['w-1']),
+      danglingNodeId: 'n-deleted',
+      danglingWireId: null,
     });
     expect(next).toEqual({ nodeId: null, wireId: null });
   });
@@ -383,8 +383,8 @@ describe('topologyHoverReducer', () => {
     const stale: TopologyHoverState = { nodeId: null, wireId: 'w-deleted' };
     const next = topologyHoverReducer(stale, {
       type: 'prune',
-      validNodeIds: new Set(['n-1']),
-      validWireIds: new Set(['w-1']),
+      danglingNodeId: null,
+      danglingWireId: 'w-deleted',
     });
     expect(next).toEqual({ nodeId: null, wireId: null });
   });
@@ -393,10 +393,24 @@ describe('topologyHoverReducer', () => {
     const live: TopologyHoverState = { nodeId: 'n-1', wireId: 'w-1' };
     const next = topologyHoverReducer(live, {
       type: 'prune',
-      validNodeIds: new Set(['n-1', 'n-2']),
-      validWireIds: new Set(['w-1']),
+      danglingNodeId: null,
+      danglingWireId: null,
     });
     expect(next).toEqual({ nodeId: 'n-1', wireId: 'w-1' });
+  });
+
+  it('a stale prune keeps a hover made after its snapshot', () => {
+    // The dispatching effect's snapshot had 'n-deleted' hovered and gone;
+    // the pointer has since moved to a live wire. Naming only the
+    // dangling id keeps the fresh hover (the selection twin of this race
+    // dropped a fresh wire selection in the PR202 UI run).
+    const fresh: TopologyHoverState = { nodeId: null, wireId: 'w-fresh' };
+    const next = topologyHoverReducer(fresh, {
+      type: 'prune',
+      danglingNodeId: 'n-deleted',
+      danglingWireId: null,
+    });
+    expect(next).toEqual({ nodeId: null, wireId: 'w-fresh' });
   });
 });
 
@@ -425,7 +439,7 @@ describe('useTopologyEditorHover', () => {
     const { result } = renderHook(() => useTopologyEditorHover());
     act(() => result.current.hoverNode('n-deleted'));
     act(() =>
-      result.current.pruneHover(new Set(['n-1']), new Set(['w-1'])),
+      result.current.pruneHover('n-deleted', null),
     );
     expect(result.current.nodeId).toBeNull();
   });
@@ -714,8 +728,8 @@ describe('topologySelectionReducer', () => {
     };
     const next = topologySelectionReducer(base, {
       type: 'prune',
-      validNodeIds: new Set(['alive']),
-      validWireId: null,
+      danglingNodeIds: new Set(['gone']),
+      danglingWireId: 'dead-wire',
     });
     expect(next.nodeIds).toEqual(new Set(['alive']));
     expect(next.nodeId).toBeNull();
@@ -730,12 +744,32 @@ describe('topologySelectionReducer', () => {
     };
     const next = topologySelectionReducer(base, {
       type: 'prune',
-      validNodeIds: new Set(['alive']),
-      validWireId: 'ok-wire',
+      danglingNodeIds: new Set(['gone']),
+      danglingWireId: null,
     });
     expect(next.nodeIds).toEqual(new Set(['alive']));
     expect(next.nodeId).toBe('alive');
     expect(next.wireId).toBe('ok-wire');
+  });
+
+  it('a stale prune keeps a wire selected after its snapshot', () => {
+    // Regression (PR202 UI sole fail, bend handle null at the reload
+    // test): the load commit painted the bent wire, the test clicked it
+    // before the prune effect's passive flush, and the stale valid-set
+    // prune (no wire selected in its snapshot) cleared the fresh
+    // selection while the direction cycle landed. Naming only dangling
+    // ids makes that dispatch a no-op for the fresh selection.
+    const fresh: TopologySelectionState = {
+      nodeId: null,
+      nodeIds: new Set(),
+      wireId: 'w-fresh',
+    };
+    const next = topologySelectionReducer(fresh, {
+      type: 'prune',
+      danglingNodeIds: new Set(),
+      danglingWireId: null,
+    });
+    expect(next.wireId).toBe('w-fresh');
   });
 });
 

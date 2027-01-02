@@ -126,17 +126,31 @@ impl PluginRegistry {
 ///
 /// Deliberately a non-cryptographic fingerprint, not a digest: its only job is
 /// to detect that the bytes changed, never to authenticate them (signature
-/// verification is out of scope for this step). Plugins are unhashed at rest,
-/// so a fingerprint that is only ever compared in-process is sufficient, and
-/// keeping it dependency-free matters more than its collision resistance.
-/// Callers must therefore pass a deterministically ordered registry —
-/// [`load_plugins`] returns directory-iteration order, and
-/// `PluginManager::new` sorts by id before hashing.
+/// verification is out of scope for this step). Keeping it dependency-free
+/// matters more than its collision resistance.
+///
+/// It is canonical over everything that is not behaviour, because the
+/// manager logs it for comparison across restarts: plugins are hashed in
+/// id order (registry order is directory-iteration order; the manager
+/// id-sorts before executing hooks), and each script is named by its
+/// plugin-relative path — the same name the signature digest covers —
+/// never its canonical absolute path, which embeds the install location
+/// and would read a moved-but-identical set as changed. Script order
+/// within a plugin is NOT canonicalised: scripts execute into one shared
+/// environment in declaration order, so reordering them is behaviour.
 pub fn hash_plugin_set(registry: &PluginRegistry) -> u64 {
     use std::hash::{Hash, Hasher};
 
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    for plugin in &registry.plugins {
+    let mut plugins: Vec<&LoadedPlugin> = registry.plugins.iter().collect();
+    plugins.sort_by(|a, b| {
+        a.manifest
+            .plugin
+            .name
+            .cmp(&b.manifest.plugin.name)
+            .then_with(|| a.manifest.plugin.version.cmp(&b.manifest.plugin.version))
+    });
+    for plugin in plugins {
         plugin.manifest.plugin.name.hash(&mut hasher);
         plugin.manifest.plugin.version.hash(&mut hasher);
 
@@ -153,7 +167,7 @@ pub fn hash_plugin_set(registry: &PluginRegistry) -> u64 {
         granted.hash(&mut hasher);
 
         for script in &plugin.scripts {
-            script.path.hash(&mut hasher);
+            script.relative_path.hash(&mut hasher);
             // The in-memory buffer, never a re-read: the fingerprint
             // identifies the bytes this runtime verified and executes,
             // so a later on-disk swap cannot make the recorded hash

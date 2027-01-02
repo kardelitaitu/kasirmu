@@ -1133,8 +1133,9 @@ fn get_product_refuses_a_stored_image_hash_outside_the_hash16_grammar() {
 /// verbatim (a miss silently falls through to the default tax
 /// rate and drops KDS category routing), and supplier lookup keys
 /// on `default_supplier_id` verbatim. Both columns are FKs, so a
-/// blank, padded, or control-bearing spelling can only arrive via
-/// a restored/imported row written with FKs off — but this door
+/// blank, padded, control-bearing, or invisible-only spelling
+/// can only arrive via a restored/imported row written with FKs
+/// off — but this door
 /// forwarded it as a sellable product whose category tax and
 /// supplier silently resolve to nothing. Refuse by field name
 /// without echoing the stored value; absent (NULL) and canonical
@@ -1151,7 +1152,14 @@ fn get_product_refuses_noncanonical_stored_reference_ids() {
     let repo = InventoryRepository::new(&conn);
 
     for field in ["category_id", "default_supplier_id"] {
-        for bad in ["", "   ", " ref-9 ", "ref\u{7}9"] {
+        for bad in [
+            "",
+            "   ",
+            " ref-9 ",
+            "ref\u{7}9",
+            "\u{200b}",
+            "\u{feff}\u{00ad}",
+        ] {
             conn.execute(
                 &format!("UPDATE products SET {field} = ?1 WHERE id = 'p-ref'"),
                 rusqlite::params![bad],
@@ -1189,6 +1197,20 @@ fn get_product_refuses_noncanonical_stored_reference_ids() {
         .expect("canonical reference ids must still read back");
     assert_eq!(p.category_id.as_deref(), Some("cat 9"));
     assert_eq!(p.default_supplier_id.as_deref(), Some("sup-9"));
+
+    // A visible character alongside format characters is a real,
+    // byte-exact reference and still reads back verbatim.
+    conn.execute(
+        "UPDATE products SET category_id = ?1, default_supplier_id = ?2 WHERE id = 'p-ref'",
+        rusqlite::params!["cat\u{200b}9", "sup\u{2060}9"],
+    )
+    .unwrap();
+    let p = repo
+        .get_product("p-ref")
+        .unwrap()
+        .expect("visible-plus-format reference ids must still read back");
+    assert_eq!(p.category_id.as_deref(), Some("cat\u{200b}9"));
+    assert_eq!(p.default_supplier_id.as_deref(), Some("sup\u{2060}9"));
 
     conn.execute(
         "UPDATE products SET category_id = NULL, default_supplier_id = NULL WHERE id = 'p-ref'",
@@ -1294,4 +1316,175 @@ fn get_product_exact_match_ignores_column_collation() {
             assert_eq!(exact.price.minor_units, 1500);
         }
     }
+}
+
+/// Invisible-only identity guard, twin of the DTO mapper and the
+/// CRM/terminal/loyalty doors: format characters (zero-width
+/// space, BOM, soft hyphen, word joiner) are neither whitespace
+/// nor controls in Rust, so the trim/control id check and the
+/// `Sku`/`Barcode` constructors all pass a spelling built only
+/// from them. An invisible-only lookup id must refuse rather
+/// than resolve (or report absent for) a blank-rendering
+/// identity, and a stored invisible-only SKU/barcode must refuse
+/// rather than read back as a sellable product whose stock/tax
+/// identity renders blank and visually duplicates every other
+/// invisible-only spelling. A visible character alongside
+/// format characters stays a real, byte-exact identity.
+#[test]
+fn get_product_refuses_invisible_only_id_sku_and_barcode() {
+    let conn = fresh();
+    let repo = InventoryRepository::new(&conn);
+
+    for bad in ["\u{200b}", "\u{feff}", "\u{00ad}\u{2060}"] {
+        let err = repo
+            .get_product(bad)
+            .expect_err("an invisible-only lookup id must refuse, not read as absent");
+        assert!(
+            matches!(&err, InventoryError::Validation { field, .. } if *field == "id"),
+            "id={bad:?}: refusal must name id, got: {err:?}"
+        );
+    }
+
+    seed_product(&conn, "p-inv-sku", "\u{200b}", "Widget", 1500, "USD");
+    let err = repo
+        .get_product("p-inv-sku")
+        .expect_err("a stored invisible-only SKU must refuse");
+    assert!(
+        matches!(&err, InventoryError::Validation { field, .. } if *field == "sku"),
+        "refusal must name sku, got: {err:?}"
+    );
+
+    seed_product(&conn, "p-inv-bc", "INV-BC-1", "Widget", 1500, "USD");
+    conn.execute(
+        "UPDATE products SET barcode = ?1 WHERE id = 'p-inv-bc'",
+        rusqlite::params!["\u{feff}"],
+    )
+    .unwrap();
+    let err = repo
+        .get_product("p-inv-bc")
+        .expect_err("a stored invisible-only barcode must refuse, not read as absent");
+    assert!(
+        matches!(&err, InventoryError::Validation { field, .. } if *field == "barcode"),
+        "refusal must name barcode, got: {err:?}"
+    );
+
+    // A visible character alongside format characters is a real,
+    // byte-exact identity and resolves verbatim.
+    seed_product(
+        &conn,
+        "p\u{200b}vis",
+        "VIS\u{200b}-1",
+        "Widget",
+        1500,
+        "USD",
+    );
+    let p = repo
+        .get_product("p\u{200b}vis")
+        .unwrap()
+        .expect("an id with a visible character must still resolve");
+    assert_eq!(p.sku.as_str(), "VIS\u{200b}-1");
+}
+
+/// Invisible-only stored-name guard, twin of the DTO mapper:
+/// format characters are neither whitespace nor controls in
+/// Rust, so the trim-empty and control name checks pass a stored
+/// name built only from them. Forwarding it hands back a sellable
+/// product whose tile/receipt line renders blank -- the wrong
+/// item, price, and stock can be rung up under it. A visible
+/// character alongside format characters stays legitimate.
+#[test]
+fn get_product_refuses_invisible_only_stored_name() {
+    let conn = fresh();
+    let repo = InventoryRepository::new(&conn);
+
+    seed_product(
+        &conn,
+        "p-inv-name",
+        "INV-NAME-1",
+        "\u{200b}\u{feff}",
+        1500,
+        "USD",
+    );
+    let err = repo
+        .get_product("p-inv-name")
+        .expect_err("a stored invisible-only name must refuse");
+    assert!(
+        matches!(&err, InventoryError::Validation { field, .. } if *field == "name"),
+        "refusal must name name, got: {err:?}"
+    );
+
+    seed_product(
+        &conn,
+        "p-vis-name",
+        "VIS-NAME-1",
+        "Wid\u{200b}get",
+        1500,
+        "USD",
+    );
+    let p = repo
+        .get_product("p-vis-name")
+        .unwrap()
+        .expect("a name with a visible character must still resolve");
+    assert_eq!(p.name, "Wid\u{200b}get");
+}
+
+/// Control-bearing display fields laundered through the repository
+/// door, twin of the DTO guard: `brand`, `rack_location`, and
+/// `unit` are single-line display text stored in unconstrained
+/// TEXT columns. A restored/imported row (or a sync-pulled payload
+/// written verbatim) can carry an ESC or newline no single-line UI
+/// input mints, and forwarding it hands the caller a sellable
+/// product whose grid/rack/unit display is forged. Refuse by
+/// field name without echoing the stored value; `notes` is free
+/// text where newlines stay legitimate.
+#[test]
+fn get_product_refuses_control_bearing_stored_brand_rack_location_and_unit() {
+    let conn = fresh();
+    let repo = InventoryRepository::new(&conn);
+
+    for (field, bad) in [
+        ("brand", "Acme\u{1b}p"),
+        ("brand", "Acme\nForged"),
+        ("rack_location", "A-01\u{1b}p"),
+        ("rack_location", "A-01\nForged"),
+        ("unit", "pcs\u{7}"),
+        ("unit", "kg\nForged"),
+    ] {
+        let id = format!("p-ctl-{field}-{}", bad.len());
+        seed_product(
+            &conn,
+            &id,
+            &format!("CTL-{field}-{}", bad.len()),
+            "Widget",
+            1500,
+            "USD",
+        );
+        conn.execute(
+            &format!("UPDATE products SET {field} = ?1 WHERE id = ?2"),
+            rusqlite::params![bad, id],
+        )
+        .unwrap();
+        let err = repo
+            .get_product(&id)
+            .expect_err("a stored control-bearing display field must refuse");
+        assert!(
+            matches!(&err, InventoryError::Validation { field: f, .. } if *f == field),
+            "{field}={bad:?}: refusal must name {field}, got: {err:?}"
+        );
+    }
+
+    seed_product(&conn, "p-display-ok", "DISPLAY-OK-1", "Widget", 1500, "USD");
+    conn.execute(
+        "UPDATE products SET brand = 'Café', rack_location = 'A-01-03', unit = 'kg', notes = ?1 WHERE id = 'p-display-ok'",
+        rusqlite::params!["line one\nline two"],
+    )
+    .unwrap();
+    let p = repo
+        .get_product("p-display-ok")
+        .unwrap()
+        .expect("ordinary display fields and multiline notes must still resolve");
+    assert_eq!(p.brand.as_deref(), Some("Café"));
+    assert_eq!(p.rack_location.as_deref(), Some("A-01-03"));
+    assert_eq!(p.unit.as_deref(), Some("kg"));
+    assert_eq!(p.notes.as_deref(), Some("line one\nline two"));
 }

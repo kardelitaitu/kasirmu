@@ -1028,7 +1028,8 @@ fn map_dto_refuses_an_overlong_product_sku() {
 /// Noncanonical tax-assignment twin of the duplicate refusal above:
 /// every assignment write door resolves each id against active
 /// `tax_rates` by exact match (`ensure_active_tax_rate_ids`), so a
-/// blank, padded, or control-bearing `tax_rate_id` can only arrive
+/// blank, padded, control-bearing, or invisible-only
+/// `tax_rate_id` can only arrive
 /// through a restored/imported `product_taxes` table. It names no
 /// rate the sale-tax resolver can find — `get_tax_rate` exact-matches
 /// and the resolver silently skips a miss, falling through to the
@@ -1054,7 +1055,7 @@ fn map_dto_refuses_a_noncanonical_tax_rate_assignment() {
     .unwrap();
     let store = Store::new(&conn);
 
-    for stored_id in [" r-vat ", "", "r-vat\u{7}"] {
+    for stored_id in [" r-vat ", "", "r-vat\u{7}", "\u{200b}", "\u{feff}\u{00ad}"] {
         conn.execute_batch("DELETE FROM product_taxes;").unwrap();
         conn.execute(
             "INSERT INTO product_taxes (product_sku, tax_rate_id) VALUES ('LATTE', ?1)",
@@ -1231,8 +1232,9 @@ fn map_dto_refuses_a_noncanonical_product_id() {
 }
 
 /// Twin of the repository-door reference guard: a product whose
-/// `category_id` or `default_supplier_id` is blank, padded, or
-/// control-bearing names no stored category/supplier under the
+/// `category_id` or `default_supplier_id` is blank, padded,
+/// control-bearing, or invisible-only names no stored
+/// category/supplier under the
 /// exact-match lookups downstream — the category-tax resolver
 /// silently falls through to the default rate, KDS category
 /// routing misses, and supplier lookup resolves to nothing — yet
@@ -1247,7 +1249,14 @@ fn product_dto_refuses_noncanonical_reference_ids() {
     seed(&conn);
     let store = Store::new(&conn);
 
-    for bad in ["", "   ", " ref-9 ", "ref\u{7}9"] {
+    for bad in [
+        "",
+        "   ",
+        " ref-9 ",
+        "ref\u{7}9",
+        "\u{200b}",
+        "\u{feff}\u{00ad}",
+    ] {
         let mut pwd = store.get_product("LATTE").unwrap().unwrap();
         pwd.product.category_id = Some(bad.to_string());
         let err = map_pwd_to_dto(&store, Some(pwd.clone()))
@@ -1287,11 +1296,11 @@ fn product_dto_refuses_noncanonical_reference_ids() {
     // absent references stay absent.
     let mut pwd = store.get_product("LATTE").unwrap().unwrap();
     pwd.product.category_id = Some("cat 9".to_string());
-    pwd.product.default_supplier_id = Some("sup-9".to_string());
+    pwd.product.default_supplier_id = Some("sup\u{2060}9".to_string());
     let dto = map_pwd_to_dto(&store, Some(pwd))
         .unwrap()
         .expect("canonical reference ids must still map");
-    assert_eq!(dto.default_supplier_id.as_deref(), Some("sup-9"));
+    assert_eq!(dto.default_supplier_id.as_deref(), Some("sup\u{2060}9"));
 
     let mut pwd = store.get_product("LATTE").unwrap().unwrap();
     pwd.product.category_id = None;
@@ -1411,4 +1420,214 @@ fn map_dto_refuses_a_category_id_and_name_that_disagree() {
         .unwrap()
         .expect("an unlinked product must still map");
     assert_eq!(dto.category, None);
+}
+
+/// Invisible-only identity guard, twin of the CRM/terminal/loyalty
+/// doors: format characters (zero-width space, BOM, soft hyphen,
+/// word joiner) are neither whitespace nor controls in Rust, so
+/// `validate_identity_exact` and the `Sku`/`Barcode` constructors
+/// all pass a spelling built only from them. Forwarding one puts
+/// a sellable tile on the wire whose id/SKU/barcode renders blank
+/// -- visually identical to every other invisible-only spelling
+/// (the batch duplicate guard compares verbatim, so `\u{200b}`
+/// and `\u{feff}` SKUs coexist at different prices) while stock
+/// and tax resolve by the exact invisible spelling. Refuse by
+/// field name on both mapping paths; a visible character
+/// alongside format characters stays a real, byte-exact identity.
+#[test]
+fn map_dto_refuses_invisible_only_id_sku_and_barcode() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+
+    for bad in ["\u{200b}", "\u{feff}", "\u{00ad}\u{2060}"] {
+        let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+        pwd.product.id = bad.to_string();
+        let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+            .expect_err("an invisible-only product id must refuse, not reach the wire");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "id"),
+            "id={bad:?}: refusal must name id, got: {err:?}"
+        );
+        let err = map_products_to_dtos(&store, vec![pwd])
+            .expect_err("the batch mapper must refuse an invisible-only id too");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "id"),
+            "batch id={bad:?}: refusal must name id, got: {err:?}"
+        );
+
+        let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+        pwd.product.sku = foundation::Sku::new(bad);
+        let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+            .expect_err("an invisible-only SKU must refuse, not reach the wire");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "sku"),
+            "sku={bad:?}: refusal must name sku, got: {err:?}"
+        );
+        let err = map_products_to_dtos(&store, vec![pwd])
+            .expect_err("the batch mapper must refuse an invisible-only SKU too");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "sku"),
+            "batch sku={bad:?}: refusal must name sku, got: {err:?}"
+        );
+
+        let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+        pwd.product.barcode = Some(foundation::Barcode::new(bad).unwrap());
+        let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+            .expect_err("an invisible-only barcode must refuse, not reach the wire");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "barcode"),
+            "barcode={bad:?}: refusal must name barcode, got: {err:?}"
+        );
+        let err = map_products_to_dtos(&store, vec![pwd])
+            .expect_err("the batch mapper must refuse an invisible-only barcode too");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "barcode"),
+            "batch barcode={bad:?}: refusal must name barcode, got: {err:?}"
+        );
+    }
+
+    // A visible character alongside format characters is a real,
+    // byte-exact identity and maps verbatim.
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.id = "p\u{200b}1".to_string();
+    pwd.product.sku = foundation::Sku::new("LA\u{200b}TTE");
+    pwd.product.barcode = Some(foundation::Barcode::new("4901\u{200b}234").unwrap());
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("identities with a visible character must still map");
+    assert_eq!(dto.id, "p\u{200b}1");
+    assert_eq!(dto.sku, "LA\u{200b}TTE");
+    assert_eq!(dto.barcode.as_deref(), Some("4901\u{200b}234"));
+}
+
+/// Invisible-only name / category-name guard: format characters
+/// (zero-width space, BOM, soft hyphen, word joiner) are neither
+/// whitespace nor controls in Rust, so the trim-empty and control
+/// name checks pass a name built only from them, and the joined
+/// `category_name` had no content check at all beyond presence
+/// agreement with `category_id`. Forwarding either puts a sellable
+/// tile/receipt line (or its displayed category, while checkout
+/// charges tax by the category id) rendering blank -- the wrong
+/// item, price, and stock can be rung up under it -- and a
+/// control-bearing category name (ESC, newline) reaches the wire
+/// verbatim. Refuse by field name on both mapping paths; a
+/// visible character alongside format characters stays legitimate.
+#[test]
+fn map_dto_refuses_invisible_only_name_and_blank_or_control_category_name() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+
+    for bad in ["\u{200b}", "\u{feff}", "\u{00ad}\u{2060}"] {
+        let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+        pwd.product.name = bad.to_string();
+        let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+            .expect_err("an invisible-only product name must refuse, not reach the wire");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "name"),
+            "name={bad:?}: refusal must name name, got: {err:?}"
+        );
+        let err = map_products_to_dtos(&store, vec![pwd])
+            .expect_err("the batch mapper must refuse an invisible-only name too");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "name"),
+            "batch name={bad:?}: refusal must name name, got: {err:?}"
+        );
+    }
+
+    for bad in [
+        "\u{200b}",
+        "\u{feff}",
+        "   ",
+        "Drinks\u{1b}p",
+        "Drinks\nForged",
+    ] {
+        let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+        pwd.category_name = Some(bad.to_string());
+        let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+            .expect_err("a blank/invisible/control category name must refuse");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "category"),
+            "category={bad:?}: refusal must name category, got: {err:?}"
+        );
+        let err = map_products_to_dtos(&store, vec![pwd])
+            .expect_err("the batch mapper must refuse a bad category name too");
+        assert!(
+            matches!(&err, CoreError::Validation { field, .. } if *field == "category"),
+            "batch category={bad:?}: refusal must name category, got: {err:?}"
+        );
+    }
+
+    // Visible characters alongside format characters map verbatim.
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.name = "Lat\u{200b}te".to_string();
+    pwd.category_name = Some("Dri\u{200b}nks".to_string());
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("names with a visible character must still map");
+    assert_eq!(dto.name, "Lat\u{200b}te");
+    assert_eq!(dto.category.as_deref(), Some("Dri\u{200b}nks"));
+}
+
+/// Control-bearing display fields laundered through the DTO mapper:
+/// `brand`, `rack_location`, and `unit` are single-line display
+/// text (grid brand cell, rack code, unit of measure) forwarded to
+/// the wire verbatim, twin of the name/category-name guards above.
+/// No producer door mints a control character in them -- the UI
+/// inputs are single-line -- but a restored/imported row, a
+/// sync-pulled payload written verbatim, or a caller-constructed
+/// `ProductWithDetails` can carry an ESC or newline that forges
+/// grid rows and reaches display surfaces verbatim. Refuse by
+/// field name on both mapping paths without echoing the value.
+/// `notes` is free text where newlines are legitimate and stays
+/// forwarded verbatim; absent and ordinary values stay legitimate.
+#[test]
+fn map_dto_refuses_control_bearing_brand_rack_location_and_unit() {
+    let conn = fresh();
+    seed(&conn);
+    let store = Store::new(&conn);
+
+    for (field, bad) in [
+        ("brand", "Acme\u{1b}p"),
+        ("brand", "Acme\nForged"),
+        ("rack_location", "A-01\u{1b}p"),
+        ("rack_location", "A-01\nForged"),
+        ("unit", "pcs\u{7}"),
+        ("unit", "kg\nForged"),
+    ] {
+        let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+        match field {
+            "brand" => pwd.product.brand = Some(bad.to_string()),
+            "rack_location" => pwd.product.rack_location = Some(bad.to_string()),
+            _ => pwd.product.unit = Some(bad.to_string()),
+        }
+        let err = map_pwd_to_dto(&store, Some(pwd.clone()))
+            .expect_err("a control-bearing display field must refuse, not reach the wire");
+        assert!(
+            matches!(&err, CoreError::Validation { field: f, .. } if *f == field),
+            "{field}={bad:?}: refusal must name {field}, got: {err:?}"
+        );
+        let err = map_products_to_dtos(&store, vec![pwd])
+            .expect_err("the batch mapper must refuse a control-bearing display field too");
+        assert!(
+            matches!(&err, CoreError::Validation { field: f, .. } if *f == field),
+            "batch {field}={bad:?}: refusal must name {field}, got: {err:?}"
+        );
+    }
+
+    // Ordinary display text maps verbatim, and multiline notes --
+    // free text, not a single-line display field -- stay legitimate.
+    let mut pwd = store.get_product("LATTE").unwrap().unwrap();
+    pwd.product.brand = Some("Café".to_string());
+    pwd.product.rack_location = Some("A-01-03".to_string());
+    pwd.product.unit = Some("kg".to_string());
+    pwd.product.notes = Some("line one\nline two".to_string());
+    let dto = map_pwd_to_dto(&store, Some(pwd))
+        .unwrap()
+        .expect("ordinary display fields and multiline notes must still map");
+    assert_eq!(dto.brand.as_deref(), Some("Café"));
+    assert_eq!(dto.rack_location.as_deref(), Some("A-01-03"));
+    assert_eq!(dto.unit.as_deref(), Some("kg"));
+    assert_eq!(dto.notes.as_deref(), Some("line one\nline two"));
 }

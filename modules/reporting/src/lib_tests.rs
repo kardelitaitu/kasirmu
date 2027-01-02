@@ -785,3 +785,73 @@ fn reporting_crate_has_no_auto_discovered_or_dormant_code() {
         "lib.rs includes dormant code past the shell census"
     );
 }
+
+#[test]
+fn reporting_shell_impl_derive_and_fn_census_stays_closed() {
+    // The public-surface census pins `pub` lines, but behaviour can
+    // return to the shell without any new `pub` item: a `Drop` impl
+    // runs automatically when the kernel drops the module, a private
+    // helper called from a lifecycle hook is where a side effect
+    // would live, and a derive widens what holders of the shell type
+    // can do with it. All three together survived every earlier pin
+    // (mutation-proven: `#[derive(Debug, Clone)]`, a private
+    // `dormant_helper` called from `on_load`, and an `impl Drop`
+    // stayed 30/30 green). Census the derive, impl, and fn
+    // declarations of lib.rs exactly so any of those is a deliberate
+    // edit to this pin. A declaration split across lines still
+    // surfaces its first fragment (`impl`, `fn`, `#[derive(`), which
+    // matches no expected entry, so line-splitting does not escape.
+    let lib = include_str!("lib.rs");
+    let mut derives: Vec<&str> = Vec::new();
+    let mut impls: Vec<&str> = Vec::new();
+    let mut fns: Vec<&str> = Vec::new();
+    let mut in_block_comment = false;
+    for raw in lib.lines() {
+        let line = raw.trim();
+        if in_block_comment {
+            if line.contains("*/") {
+                in_block_comment = false;
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("/*") {
+            if !rest.contains("*/") {
+                in_block_comment = true;
+            }
+            continue;
+        }
+        if line.is_empty() || line.starts_with("//") {
+            continue;
+        }
+        if line.starts_with("#[derive") {
+            derives.push(line);
+        }
+        if line == "impl" || line.starts_with("impl ") || line.starts_with("impl<") {
+            impls.push(line);
+        }
+        if line.split_whitespace().any(|token| token == "fn") {
+            fns.push(line);
+        }
+    }
+    assert_eq!(derives, ["#[derive(Debug)]"]);
+    assert_eq!(
+        impls,
+        [
+            "impl ReportingModule {",
+            "impl Default for ReportingModule {",
+            "impl Module for ReportingModule {",
+        ]
+    );
+    assert_eq!(
+        fns,
+        [
+            "pub fn new() -> Self {",
+            "fn default() -> Self {",
+            "fn id(&self) -> &'static str {",
+            "fn dependencies(&self) -> &'static [&'static str] {",
+            "fn on_load(&mut self) -> ModuleResult {",
+            "fn on_start(&mut self) -> ModuleResult {",
+            "fn on_stop(&mut self) -> ModuleResult {",
+        ]
+    );
+}

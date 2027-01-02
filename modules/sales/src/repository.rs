@@ -584,8 +584,24 @@ impl<'a> SalesRepository<'a> {
     /// row per rate and sets `tax_amount` to their sum. Persisting
     /// a breakdown that sums elsewhere (or is malformed, or hides
     /// a negative compensating row) stores per-rate reporting
-    /// that contradicts the header tax. `None` stays the legacy
-    /// no-breakdown shape and is not judged here.
+    /// that contradicts the header tax. Allocation alone is not
+    /// enough: both producer arms (DB rate and Lua override)
+    /// stamp an integer `rate_bps` inside the authoring ceiling
+    /// and a boolean `is_inclusive`, so a row claiming a rate no
+    /// tax computation could have produced is refused too --
+    /// otherwise the stored audit trail reports a rate that was
+    /// never charged. The row must also name its rate: both
+    /// producer arms stamp `rate_id` on every row (the rate's id
+    /// string, or `null` for a Lua override), and the DB arm
+    /// stamps the first row's id into `tax_rate_id`, so a row
+    /// without a string-or-null `rate_id` allocates tax to no
+    /// rate a filing consumer can name, and a stamped
+    /// `tax_rate_id` disagreeing with the first row stores two
+    /// answers to which rate was charged first. The converse is
+    /// not judged: import nulls an unknown `tax_rate_id` for FK
+    /// reconciliation while keeping the breakdown as the
+    /// historical record. `None` stays the legacy no-breakdown
+    /// shape and is not judged here.
     fn validate_tax_breakdowns(sale: &Sale) -> Result<(), SalesError> {
         for line in &sale.lines {
             Self::validate_line_tax_breakdown(line)?;
@@ -607,11 +623,18 @@ impl<'a> SalesRepository<'a> {
         };
         let rows: Vec<serde_json::Value> = serde_json::from_str(breakdown)
             .map_err(|e| refuse(format!("is not a JSON array: {e}")))?;
-        let allocated = Self::sum_tax_breakdown_rows(line, &rows)?;
+        let (allocated, first_rate_id) = Self::sum_tax_breakdown_rows(line, &rows)?;
         if allocated != i128::from(line.tax_amount.minor_units) {
             return Err(refuse(format!(
                 "allocates {allocated} but the line tax is {}",
                 line.tax_amount.minor_units
+            )));
+        }
+        if let Some(stamped) = &line.tax_rate_id
+            && first_rate_id != Some(Some(stamped.as_str()))
+        {
+            return Err(refuse(format!(
+                "first row rate_id {first_rate_id:?} disagrees with the line tax_rate_id {stamped:?} the producer stamps from it"
             )));
         }
         Ok(())
@@ -619,10 +642,10 @@ impl<'a> SalesRepository<'a> {
 
     /// Sum a breakdown's `tax_minor` rows, refusing a row without
     /// an integer `tax_minor` or a negative compensating row.
-    fn sum_tax_breakdown_rows(
+    fn sum_tax_breakdown_rows<'r>(
         line: &SaleLine,
-        rows: &[serde_json::Value],
-    ) -> Result<i128, SalesError> {
+        rows: &'r [serde_json::Value],
+    ) -> Result<(i128, Option<Option<&'r str>>), SalesError> {
         let refuse = |reason: String| {
             SalesError::validation(
                 "tax_breakdown_json",
@@ -630,7 +653,18 @@ impl<'a> SalesRepository<'a> {
             )
         };
         let mut allocated: i128 = 0;
+        let mut first_rate_id: Option<Option<&str>> = None;
         for row in rows {
+            let rate_id = match row.get("rate_id") {
+                Some(serde_json::Value::Null) => None,
+                Some(serde_json::Value::String(id)) => Some(id.as_str()),
+                _ => {
+                    return Err(refuse("has a row without a string-or-null rate_id".into()));
+                }
+            };
+            if first_rate_id.is_none() {
+                first_rate_id = Some(rate_id);
+            }
             let tax_minor = row
                 .get("tax_minor")
                 .and_then(serde_json::Value::as_i64)
@@ -640,9 +674,27 @@ impl<'a> SalesRepository<'a> {
                     "has a negative tax_minor row ({tax_minor})"
                 )));
             }
+            let rate_bps = row
+                .get("rate_bps")
+                .and_then(serde_json::Value::as_i64)
+                .ok_or_else(|| refuse("has a row without an integer rate_bps".into()))?;
+            if !(0..=kasirmu_core::db::tax::MAX_TAX_RATE_BPS).contains(&rate_bps) {
+                return Err(refuse(format!(
+                    "has a rate_bps row ({rate_bps}) outside the authoring \
+                     ceiling 0..={}",
+                    kasirmu_core::db::tax::MAX_TAX_RATE_BPS
+                )));
+            }
+            if row
+                .get("is_inclusive")
+                .and_then(serde_json::Value::as_bool)
+                .is_none()
+            {
+                return Err(refuse("has a row without a boolean is_inclusive".into()));
+            }
             allocated += i128::from(tax_minor);
         }
-        Ok(allocated)
+        Ok((allocated, first_rate_id))
     }
 
     /// Modifier blob: a present, non-empty `modifiers_json` must

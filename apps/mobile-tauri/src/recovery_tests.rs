@@ -269,6 +269,26 @@ fn a_leftover_lock_file_from_a_crashed_boot_does_not_block() {
     assert_eq!(store_name(&db).as_deref(), Some("Backup Store"));
 }
 
+/// A non-file boot lock path is unusable and must refuse before reading or swapping.
+#[test]
+fn an_unusable_boot_lock_path_refuses_without_touching_the_request() {
+    let dir = scratch("unusable_lock");
+    let db = dir.path().join("kasir.db");
+    let candidate = dir.path().join("kasir.db.backup.db");
+    migrated_db(&db, "Tablet Store");
+    migrated_db(&candidate, "Backup Store");
+    write_request(&db, &candidate);
+    let before = std::fs::read(&db).expect("read live database");
+    std::fs::create_dir(lock_path_for(&db)).expect("occupy the lock path");
+
+    match consume_pending_restore(&db) {
+        Outcome::Refused { reason } => assert!(!reason.is_empty()),
+        other => panic!("expected Refused for unusable boot lock, got {other:?}"),
+    }
+    assert_eq!(std::fs::read(&db).expect("read live database"), before);
+    assert!(request_path_for(&db).is_file());
+}
+
 /// Consuming the same request twice is not a second restore.
 #[test]
 fn a_consumed_request_is_not_consumed_again() {
@@ -944,4 +964,124 @@ fn refuses_a_candidate_that_is_not_a_regular_file() {
         request_path_for(&db).is_file(),
         "the refused request stays in place for the operator"
     );
+}
+
+/// A FIFO (or a device, or a symlink to one) planted as a `-wal` or
+/// `-journal` sidecar reports length zero, so the pin check's
+/// non-empty test waved it through -- and the next read-only SQLite
+/// open of that database blocks on the FIFO forever: the store-name
+/// check and validation for the candidate, the through-WAL snapshot
+/// for the live database (after the request was already archived).
+/// That wedges the boot the non-regular-candidate refusal exists to
+/// protect, so a non-regular sidecar on either database must refuse
+/// before anything opens it and before the request is archived.
+/// Each case runs on a thread with a deadline so a regression fails
+/// this test instead of hanging the suite on the FIFO open.
+#[cfg(unix)]
+#[test]
+fn refuses_a_non_regular_wal_or_journal_sidecar() {
+    fn mkfifo(path: &Path) {
+        let status = std::process::Command::new("mkfifo")
+            .arg(path)
+            .status()
+            .expect("run mkfifo");
+        assert!(
+            status.success(),
+            "fixture must create a FIFO at {}",
+            path.display()
+        );
+    }
+    // (label, sidecar suffix, beside the candidate?, via a symlink?)
+    for (label, suffix, beside_candidate, via_symlink) in [
+        ("candidate_journal_fifo", "-journal", true, false),
+        ("live_journal_fifo", "-journal", false, true),
+        ("candidate_wal_fifo", "-wal", true, true),
+        ("live_wal_fifo", "-wal", false, false),
+    ] {
+        let dir = scratch(label);
+        let db = dir.path().join("kasir.db");
+        let candidate = dir.path().join("kasir.backup.db");
+        migrated_db(&db, "Live Store");
+        migrated_db(&candidate, "Backup Store");
+        write_request(&db, &candidate);
+        let live_before = std::fs::read(&db).expect("read live database");
+        // Planted after prepare, like the wal/journal cases above:
+        // the request helper itself opens the candidate.
+        let owner = if beside_candidate { &candidate } else { &db };
+        let sidecar = with_suffix(owner, suffix);
+        // Migrations leave checkpointed sidecars behind; clear them
+        // so the FIFO takes the sidecar's place, as on a backup
+        // copied without its wal index.
+        let _ = std::fs::remove_file(&sidecar);
+        let _ = std::fs::remove_file(with_suffix(owner, "-shm"));
+        if via_symlink {
+            let fifo = dir.path().join("planted.fifo");
+            mkfifo(&fifo);
+            std::os::unix::fs::symlink(&fifo, &sidecar).expect("symlink sidecar to FIFO");
+        } else {
+            mkfifo(&sidecar);
+        }
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let boot_db = db.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(consume_pending_restore(&boot_db));
+        });
+        let outcome = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap_or_else(|_| {
+            panic!("{label}: a non-regular {suffix} sidecar must refuse promptly, not wedge the boot")
+        });
+
+        match outcome {
+            Outcome::Refused { reason } => {
+                assert!(
+                    reason.contains(suffix),
+                    "{label}: refusal must name the {suffix} sidecar, got: {reason}"
+                );
+                assert!(
+                    reason.contains("not a regular file"),
+                    "{label}: refusal must name the non-regular sidecar, got: {reason}"
+                );
+            }
+            other => panic!("{label}: expected Refused, got {other:?}"),
+        }
+        assert_eq!(
+            std::fs::read(&db).expect("read live database"),
+            live_before,
+            "{label}: the live database must be byte-identical after the refusal"
+        );
+        assert!(
+            request_path_for(&db).is_file(),
+            "{label}: the refused request stays in place for the operator"
+        );
+    }
+}
+
+/// The sidecar refusal judges what the sidecar IS, following links
+/// like the candidate check: a sidecar symlinked to an empty regular
+/// file holds no pages and opens cleanly, so it must not refuse a
+/// hash-pinned candidate.
+#[cfg(unix)]
+#[test]
+fn a_sidecar_symlinked_to_a_regular_file_does_not_refuse() {
+    let dir = scratch("sidecar_symlink_regular");
+    let db = dir.path().join("kasir.db");
+    let candidate = dir.path().join("kasir.backup.db");
+    migrated_db(&db, "Live Store");
+    migrated_db(&candidate, "Backup Store");
+    write_request(&db, &candidate);
+    let empty = dir.path().join("empty-sidecar");
+    std::fs::write(&empty, b"").expect("write empty regular file");
+    let _ = std::fs::remove_file(with_suffix(&candidate, "-journal"));
+    let _ = std::fs::remove_file(with_suffix(&db, "-journal"));
+    std::os::unix::fs::symlink(&empty, with_suffix(&candidate, "-journal"))
+        .expect("symlink candidate journal to empty regular file");
+    std::os::unix::fs::symlink(&empty, with_suffix(&db, "-journal"))
+        .expect("symlink live journal to empty regular file");
+
+    let outcome = consume_pending_restore(&db);
+    assert!(
+        matches!(outcome, Outcome::Restored { .. }),
+        "a sidecar symlinked to a regular file must not refuse the restore, got {outcome:?}"
+    );
+    assert_eq!(store_name(&db).as_deref(), Some("Backup Store"));
 }

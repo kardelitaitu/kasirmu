@@ -131,7 +131,17 @@ fn carried_optional_identity(value: &Option<String>) -> Option<Option<String>> {
 /// itself still reaches peers, who apply it by ticket identity.
 /// A believable stamp publishes in the canonical spelling peers
 /// store and compare as text, not an offset spelling that sorts
-/// on the wrong side.
+/// on the wrong side. `bumped_by` is judged here too, like the
+/// line-bump builder: padding publishes trimmed and a blank or
+/// garbled claim absent, rather than verbatim into a frame the
+/// identity-binding gate refuses whole. So is `occurred_at`,
+/// with the required-stamp outcome: it has no absent spelling,
+/// recall peers refuse an unbelievable one whole (it is the
+/// stale-recall guard input) and ready replays order against
+/// the snapshot `generated_at` as text, so a blank, padded,
+/// garbled, pre-floor, or far-future stamp publishes nothing
+/// and a believable one publishes canonical, not an offset
+/// spelling that sorts on the wrong side.
 fn kds_status_event(
     order: &KdsOrder,
     stations: Option<Vec<String>>,
@@ -141,6 +151,7 @@ fn kds_status_event(
     let kds_order_id = carried_identity(&order.id)?;
     let sale_id = carried_identity(&order.sale_id)?;
     let stations = carried_stations(stations)?;
+    let occurred_at = foundation::timestamp::bounded_stamp(&occurred_at).ok()?;
     Some(match order.status.as_str() {
         "ready" => KdsSyncEvent::OrderReady(KdsOrderReady {
             kds_order_id,
@@ -152,7 +163,7 @@ fn kds_status_event(
                 .as_deref()
                 .filter(|stamp| !stamp.trim().is_empty())
                 .and_then(|stamp| foundation::timestamp::bounded_stamp(stamp).ok()),
-            bumped_by,
+            bumped_by: trimmed_identity_strict_control(bumped_by),
             occurred_at,
         }),
         "preparing" | "pending" => KdsSyncEvent::Recalled(KdsOrderRecalled {
@@ -178,7 +189,10 @@ fn kds_status_event(
 /// twice, a negative position, a non-positive display number, an
 /// unbelievable line stamp, a whitespace-only/padded/ASCII-
 /// lowercase `ticket_prefix` (stamped trimmed/ASCII-uppercased,
-/// blank as the empty sentinel), or a blank `table_number`
+/// blank as the empty sentinel), a line not in `pending`, a
+/// blank/padded/legacy-spelled (`drinks`) line `course`, a
+/// blank/padded/over-255-character line `display_name`, or a
+/// blank `table_number`
 /// (copied from the bound tables row, or `None` for takeaway;
 /// padded names publish verbatim, as table doors store them
 /// untrimmed) -- because publishing such a frame
@@ -214,6 +228,13 @@ fn kds_placed_event(
         item.kds_order_id = carried_identity(&item.kds_order_id)?;
         item.sku = carried_identity(&item.sku)?;
         if item.kds_order_id != kds_order_id
+            || item.item_status != "pending"
+            || item.course.as_deref().is_some_and(|course| {
+                course.trim().is_empty() || course.trim() != course || course == "drinks"
+            })
+            || item.display_name.trim().is_empty()
+            || item.display_name.trim() != item.display_name
+            || item.display_name.chars().count() > 255
             || item.qty < 1
             || item.line_position < 0
             || !line_ids.insert(item.id.clone())
@@ -253,7 +274,16 @@ fn kds_placed_event(
 
 /// Build the line-bump frame, or `None` when a carried identity is
 /// blank/garbled: an unattributable bump publishes nothing, the
-/// same rule as a missing parent order.
+/// same rule as a missing parent order. The bump target is judged
+/// like the mobile line-bump uplink: core line writer mints only
+/// the `KdsStatus` vocabulary and every peer receive door refuses
+/// anything else, so an unknown, blank, padded, or garbled
+/// `item_status` publishes nothing rather than a frame every peer
+/// refuses while the local bump answers Ok. `bumped_by` is judged
+/// here too, not only at the producer: peers bind the claimed
+/// bumper exactly, so padding publishes trimmed and a blank or
+/// garbled claim publishes absent (the bump still goes out
+/// unattributed) rather than verbatim into a refused frame.
 fn kds_line_bumped_event(
     item: &kasirmu_core::KdsLineItem,
     sale_id: &str,
@@ -261,13 +291,14 @@ fn kds_line_bumped_event(
     bumped_by: Option<String>,
     occurred_at: String,
 ) -> Option<KdsSyncEvent> {
+    kasirmu_core::KdsStatus::from_str(&item.item_status)?;
     Some(KdsSyncEvent::LineItemBumped(KdsLineItemBumped {
         kds_order_id: carried_identity(&item.kds_order_id)?,
         sale_id: carried_identity(sale_id)?,
         line_item_id: carried_identity(&item.id)?,
         stations: carried_stations(stations)?,
         to_status: item.item_status.clone(),
-        bumped_by,
+        bumped_by: trimmed_identity_strict_control(bumped_by),
         occurred_at,
     }))
 }

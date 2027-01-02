@@ -215,6 +215,27 @@ pub fn assignment_spec(args: &AssignmentArgs) -> Result<AssignmentSpec, StaffPol
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    // Trim removes edge whitespace only: a scope_id carrying an
+    // edge control (ESC suffix/prefix) or an invisible format
+    // character survives it and binds the assignment to a phantom
+    // location/entity -- covers_resource compares byte-exactly, so
+    // it covers nothing while the DTO renders the id as held, and
+    // an invisible-only id renders blank instead of reading absent
+    // like a blank one. Refuse the garbled spelling; never strip
+    // it into the identity it almost names (the bearing-core rule).
+    if scope_id.as_deref().is_some_and(|id| {
+        id.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '\u{00ad}' | '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}'
+                )
+        })
+    }) {
+        return Err(StaffPolicyError::Invalid(
+            "scope_id must not contain control or invisible characters".into(),
+        ));
+    }
     match (scope_type, scope_id.as_deref()) {
         (ScopeType::Organization, None) => {}
         (ScopeType::Organization, Some(_)) => {
@@ -248,13 +269,13 @@ pub fn assignment_spec(args: &AssignmentArgs) -> Result<AssignmentSpec, StaffPol
         branches: if branches_all {
             Vec::new()
         } else {
-            normalize_dimension_ids(&args.branch_ids)
+            normalize_dimension_ids(&args.branch_ids, "branch_ids")?
         },
         workspaces_all,
         workspaces: if workspaces_all {
             Vec::new()
         } else {
-            normalize_dimension_ids(&args.workspace_keys)
+            normalize_dimension_ids(&args.workspace_keys, "workspace_keys")?
         },
         scope_type,
         scope_id,
@@ -266,16 +287,38 @@ pub fn assignment_spec(args: &AssignmentArgs) -> Result<AssignmentSpec, StaffPol
 /// same reading `scope_id` gets above. Verbatim lists stored a
 /// padded/blank id as a scope row granting nothing (the DTO still
 /// rendered it as held), and a duplicate id aborted the staff write
-/// on the dimension tables' composite PK as a Db fault.
-fn normalize_dimension_ids(ids: &[String]) -> Vec<String> {
+/// on the dimension tables' composite PK as a Db fault. A garbled
+/// spelling — a control character trim cannot remove, or an
+/// invisible format character — refuses the whole spec instead of
+/// joining that phantom-row class: dropping it silently would
+/// narrow the grant the admin asked for without saying so, and
+/// stripping it would mint the identity it almost names.
+fn normalize_dimension_ids(
+    ids: &[String],
+    field: &'static str,
+) -> Result<Vec<String>, StaffPolicyError> {
     let mut out: Vec<String> = Vec::new();
     for id in ids {
         let id = id.trim();
-        if !id.is_empty() && !out.iter().any(|held| held == id) {
+        if id.is_empty() {
+            continue;
+        }
+        if id.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '\u{00ad}' | '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}'
+                )
+        }) {
+            return Err(StaffPolicyError::Invalid(format!(
+                "{field} must not contain control or invisible characters"
+            )));
+        }
+        if !out.iter().any(|held| held == id) {
             out.push(id.to_string());
         }
     }
-    out
+    Ok(out)
 }
 
 /// Build the authoring DTO from a domain role, adding the two facts the
@@ -355,6 +398,92 @@ fn stored_role_grants(role: &Role) -> Option<Vec<String>> {
     serde_json::from_str(&role.permissions).ok()
 }
 
+/// The grants a role must be JUDGED by on an assignment door: its
+/// stored grants, plus — for a builtin preset id — the preset grants
+/// the seeder will restore. Preset rows are seeder-owned:
+/// `seed_default_roles` upserts every preset id and overwrites its
+/// grants on startup (and from the UI), so a stored Owner/Admin row
+/// narrowed to `[]` (crafted, sync-applied or restored) is a delayed
+/// grant, not an empty one. Judging the stored row alone let a
+/// `staff:manage_roles` holder mint an Owner account while the
+/// preset read empty — the next seed handed it `*` — and let a
+/// grant-limited caller assign, or PIN-reset a holder of, a narrowed
+/// Admin preset the seeder then refilled: the same revival the
+/// trashed-role and unreadable-grants arms already refuse. The union
+/// keeps a stored row WIDER than its preset judged by what it
+/// actually grants today. `None` stays the unreadable verdict.
+fn judged_role_grants(role: &Role) -> Option<Vec<String>> {
+    let mut grants = stored_role_grants(role)?;
+    if let Some(preset) = platform_core::rbac::ROLE_PRESETS
+        .iter()
+        .find(|preset| preset.id == role.id)
+    {
+        for grant in preset.permissions {
+            if !grants.iter().any(|held| held == grant) {
+                grants.push((*grant).to_string());
+            }
+        }
+    }
+    Some(grants)
+}
+
+/// The judged grants of EVERY row carrying `role_id`, live or
+/// trashed: the union over duplicate rows, unreadable if any row
+/// is. The outer `None` is a missing id; the inner `None` is an
+/// id whose grants cannot be proven.
+///
+/// `Store::get_role` returns the first row a scan happens to
+/// surface, so judging that row alone let an empty first row hide
+/// a `*` (or unreadable) second row under the same id in a
+/// rebuilt/restored roles table without the primary key — the
+/// repository doors refuse such duplicates as an ambiguous
+/// identity and the last-owner count refuses to count them, but
+/// the assignment doors read the id as empty: a grant-limited
+/// caller could assign it, a `staff:manage_roles` holder could
+/// mint it past the Owner-only full-access arm, and its holder
+/// could be PIN-reset as if they held nothing. Every write lands
+/// by id, on all rows at once, and whichever row a later
+/// restore/rebuild surfaces first is the grant the holder ends
+/// up with, so the id is judged by the widest row it carries —
+/// the same delayed-grant verdict `judged_role_grants` gives a
+/// narrowed preset. A trashed row past the restorable window is
+/// in neither list; `get_role` still finds it, so it is judged
+/// alone rather than read as missing.
+fn judged_role_grants_for_id(
+    store: &Store<'_>,
+    role_id: &str,
+) -> Result<Option<Option<Vec<String>>>, StaffPolicyError> {
+    let mut rows: Vec<Role> = store
+        .list_roles()?
+        .into_iter()
+        .filter(|role| role.id == role_id)
+        .collect();
+    rows.extend(
+        store
+            .list_trashed_roles()?
+            .into_iter()
+            .map(|trashed| trashed.role)
+            .filter(|role| role.id == role_id),
+    );
+    if rows.is_empty() {
+        return Ok(store
+            .get_role(role_id)?
+            .map(|role| judged_role_grants(&role)));
+    }
+    let mut grants: Vec<String> = Vec::new();
+    for role in &rows {
+        let Some(row_grants) = judged_role_grants(role) else {
+            return Ok(Some(None));
+        };
+        for grant in row_grants {
+            if !grants.iter().any(|held| held == &grant) {
+                grants.push(grant);
+            }
+        }
+    }
+    Ok(Some(Some(grants)))
+}
+
 /// Whether every grant of `role_id` is already held by `caller_role`.
 ///
 /// Each target grant is judged through the caller's own RBAC resolver
@@ -383,11 +512,13 @@ pub fn role_grants_subset_of_caller(
     // Target side deliberately unfiltered: a trashed target role
     // grants nothing today but revives whole on restore, so handing
     // it out (or resetting its holder's PIN) still needs the same
-    // authority as handing out its grants.
-    let Some(role) = store.get_role(role_id)? else {
+    // authority as handing out its grants. Duplicate rows under
+    // one id are judged by their union for the same reason (see
+    // `judged_role_grants_for_id`).
+    let Some(grants) = judged_role_grants_for_id(store, role_id)? else {
         return Ok(false);
     };
-    let Some(grants) = stored_role_grants(&role) else {
+    let Some(grants) = grants else {
         return Ok(false);
     };
     Ok(match caller_role {
@@ -518,7 +649,10 @@ pub fn enforce_role_authoring_grants(
 ///   assignment must not be the way around it. A role whose stored
 ///   grants cannot be read is judged the same way — a mixed array
 ///   can hide a literal `*` behind the parse failure, so its grants
-///   cannot be proven short of full access. Editing an account that
+///   cannot be proven short of full access — and so is a preset row
+///   narrowed below its preset: the seeder re-syncs preset grants,
+///   so the Owner preset is full access however empty its stored
+///   row currently reads (`judged_role_grants`). Editing an account that
 ///   already holds the role mints nothing and stays on the
 ///   manage-roles arm above.
 pub fn enforce_role_assignment_policy(
@@ -644,7 +778,8 @@ pub fn enforce_role_assignment_policy(
     }
 
     // Full-access assignment is Owner-only (see the doc bullet above).
-    // Judged on the target role's stored grants, trashed or not — a
+    // Judged on the target role id's grants over every row carrying
+    // it, trashed or not (see `judged_role_grants_for_id`) — a
     // trashed `*` role revives whole on restore — and skipped when the
     // target already holds that exact role under the spelling
     // authorization reads, because an in-place edit mints no new grant.
@@ -652,8 +787,10 @@ pub fn enforce_role_assignment_policy(
     // downstream write's missing-role refusal, as the subset arm does.
     let caller_holds_full_access = caller_role.is_some_and(|role| role.has_permission("*"));
     if !caller_holds_full_access
-        && let Some(role) = store.get_role(target_role_id)?
-        && stored_role_grants(&role).is_none_or(|grants| grants.iter().any(|grant| grant == "*"))
+        && let Some(grants) = judged_role_grants_for_id(store, target_role_id)?
+        && grants
+            .as_ref()
+            .is_none_or(|grants| grants.iter().any(|grant| grant == "*"))
     {
         let already_holds = match target_user_id {
             // An unreadable assignment proves no current grant either:
@@ -672,7 +809,7 @@ pub fn enforce_role_assignment_policy(
             // The refusal names which unprovable case fired: a
             // readable `*` grant, or grants that cannot be read at
             // all (and so cannot be proven short of `*`).
-            let message = if stored_role_grants(&role).is_none() {
+            let message = if grants.is_none() {
                 "only an Owner may assign a role whose grants cannot be read"
             } else {
                 "only an Owner may assign a role with full access"
@@ -759,8 +896,13 @@ fn effective_active_owner_ids(store: &Store<'_>) -> Result<Vec<String>, StaffPol
 /// org-wide exactly when `Assignment::is_org_wide` would say so
 /// of the row it writes: `global` mode over the organization.
 /// Narrowing one of two effective Owners, a non-Owner, or an
-/// already non-effective owner-spelled account (whose spelling —
-/// the recovery path — a re-scope preserves) stays allowed.
+/// already-scoped owner-spelled account stays allowed. With ZERO
+/// effective Owners (narrowed, unreadable or trashed Owner preset,
+/// or the sole Owner inactive) an org-wide owner-spelled account is
+/// the recovery path the demote guard already preserves, so
+/// stripping its org-wide scope refuses too: once the preset is
+/// re-seeded/restored or the account reactivated it would hold `*`
+/// inside one branch, with nobody org-global.
 fn refuse_narrowing_sole_effective_owner(
     store: &Store<'_>,
     target_user_id: Option<&str>,
@@ -777,6 +919,26 @@ fn refuse_narrowing_sole_effective_owner(
         return Err(StaffPolicyError::PermissionDenied(
             "cannot narrow the last active Owner below org-global scope".into(),
         ));
+    }
+    if effective_owners.is_empty()
+        && let Some(target) = store.get_user(target_id)?
+    {
+        // Zero-effective arm, the demote guard's twin: both role
+        // spellings count, and only an account currently org-wide
+        // (org-wide row, or the absent legacy row) has recovery
+        // scope to strip — an already-scoped owner-spelled account
+        // holds none, so its scope stays editable.
+        let assignment = store.assignment_for_user(target_id)?;
+        let owner_spelled = target.role_id == kasirmu_core::builtin_roles::OWNER
+            || assignment
+                .as_ref()
+                .is_some_and(|a| a.role_id == kasirmu_core::builtin_roles::OWNER);
+        let currently_org_wide = assignment.as_ref().is_none_or(|a| a.is_org_wide());
+        if owner_spelled && currently_org_wide {
+            return Err(StaffPolicyError::PermissionDenied(
+                "cannot narrow the last active Owner below org-global scope".into(),
+            ));
+        }
     }
     Ok(())
 }
@@ -971,7 +1133,9 @@ pub fn staff_within_reach(
 /// - **narrowing the sole effective Owner** → REFUSED on both arms:
 ///   a requested scope that is not org-wide (`global` over the
 ///   organization) may not take the effective Owner count from one
-///   to zero, the scope-door twin of the last-owner demote guard.
+///   to zero, nor strip org-wide scope from the owner-spelled
+///   recovery account while the count is already zero — the
+///   scope-door twin of the last-owner demote guard.
 /// - **`requested` absent on a create** (`target_user_id` also absent) → refused
 ///   for a restricted caller: the row `create_user_in_tx` writes when no spec is
 ///   supplied is the schema default `global`/all/all, wider than every

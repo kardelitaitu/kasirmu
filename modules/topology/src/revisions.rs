@@ -496,6 +496,21 @@ pub fn set_topology_revision_pinned(
 /// deflated and the next tick finishes the job. The cadence is 300s and the
 /// work is a few hundred bytes per branch, which does not justify holding the
 /// global write lock across all of it.
+///
+/// # A branch with duplicate revision rows is refused, not ranked
+///
+/// Two rows carrying one (branch_id, revision) identity — possible only
+/// without the UNIQUE constraint — are the ambiguous identity the load
+/// and pin doors already refuse. Ranking the twins as separate revisions
+/// lets a duplicate of the newest revision consume the whole keep
+/// budget, landing the cutoff on the newest revision itself so the
+/// deflation UPDATE destroys every snapshot in the branch, both copies
+/// of the revision the budget exists to keep included; a deflated twin
+/// likewise puts the only surviving diagram copy on the block. Deflation
+/// is irreversible, so the ambiguous branch loses nothing and the
+/// refusal surfaces as an error after the remaining branches have swept
+/// — one corrupt branch must neither be silently skipped as retention
+/// done nor wedge retention for every other branch.
 pub fn cleanup_old_topology_revisions(
     conn: &Connection,
     keep_restorable: usize,
@@ -513,7 +528,33 @@ pub fn cleanup_old_topology_revisions(
     };
 
     let mut deflated = 0usize;
+    let mut first_refusal: Option<TopologyError> = None;
     for branch_id in branches {
+        // Duplicate-identity refusal, per branch, before any ranking
+        // or write for that branch (see the doc above). The probe
+        // matches branch identity exactly, so a case-variant branch
+        // under a rebuilt COLLATE NOCASE table is a different branch,
+        // not a duplicate of this one.
+        let duplicate_revision: Option<i64> = conn
+            .query_row(
+                "SELECT revision FROM topology_revisions
+                 WHERE branch_id = ?1 COLLATE BINARY
+                 GROUP BY revision
+                 HAVING COUNT(*) > 1
+                 LIMIT 1",
+                params![branch_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(revision) = duplicate_revision {
+            if first_refusal.is_none() {
+                first_refusal = Some(TopologyError::Invalid(format!(
+                    "topology revision {revision} for branch {branch_id} matches more than one row; identity is ambiguous"
+                )));
+            }
+            continue;
+        }
+
         // The (keep+1)-th newest UNPINNED revision is the oldest one that must
         // survive; everything at or below it goes. `None` means the branch is
         // still inside its budget, which is the common case.
@@ -528,6 +569,13 @@ pub fn cleanup_old_topology_revisions(
                AND diagram IS NOT NULL AND revision <= ?2",
             params![branch_id, cutoff],
         )?;
+    }
+    // Clean branches have swept; an ambiguous branch still reports
+    // its refusal instead of a deflated count that would read as
+    // retention done. The count is recomputed next tick, when the
+    // already-deflated rows no longer match the UPDATE guard.
+    if let Some(refusal) = first_refusal {
+        return Err(refusal);
     }
     Ok(deflated)
 }
@@ -631,6 +679,27 @@ pub fn insert_topology_revision_scoped(
             "topology revision {revision} exceeds the i64 revision ceiling"
         ))
     })?;
+    // Refuse the sentinel and impossible predecessors, the floor
+    // twin of the ceiling guard above: revisions are minted from
+    // 1 (0 is the "nothing applied" watermark, and the replication
+    // door refuses a remote revision below 1 whole), and a present
+    // base is the predecessor counter, so it must satisfy
+    // 0 <= base < revision. Landing either shape stores history
+    // no producer minted; a poisoned base then makes the
+    // legitimate replay diverge from the stored row forever.
+    // Absent base stays legitimate: legacy rows carry none.
+    if revision == 0 {
+        return Err(TopologyError::Invalid(
+            "topology revision must be at least 1".into(),
+        ));
+    }
+    if let Some(base) = ctx.base_revision
+        && (base < 0 || base >= revision)
+    {
+        return Err(TopologyError::Invalid(format!(
+            "topology base revision {base} is not a predecessor of revision {revision}"
+        )));
+    }
     let published_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let org_id = ctx.org_id.unwrap_or("default");
     let actor = ctx.actor.unwrap_or(ctx.published_by);

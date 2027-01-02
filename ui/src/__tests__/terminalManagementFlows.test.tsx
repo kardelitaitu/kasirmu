@@ -688,18 +688,23 @@ describe('TerminalManagementScreen stale write outcomes', () => {
     await waitFor(() => expect(api.clearBinding).toHaveBeenCalledTimes(1));
 
     await switchSession(result);
-    await waitFor(() =>
-      expect((document.querySelector('#bind-store') as HTMLSelectElement).value).toBe('store-1'),
-    );
+    // The dialog belonged to the previous session, so the switch closes it
+    // rather than letting it submit under the new token.
+    await waitFor(() => expect(document.querySelector('#bind-store')).toBeNull());
 
     await act(async () => {
       release?.();
       await Promise.resolve();
     });
 
-    // The binding the new session read is still claimed on screen.
+    // Reopening under the new session re-reads the binding, and the late
+    // clear from the previous session has not cleared it on screen.
+    await userEvent.click(within(rowOf('New Session Terminal')).getByRole('button', { name: /edit/i }));
+    await openModalAndWait();
+    await waitFor(() =>
+      expect((document.querySelector('#bind-store') as HTMLSelectElement).value).toBe('store-1'),
+    );
     expect(screen.getByRole('button', { name: /clear binding/i })).toBeInTheDocument();
-    expect((document.querySelector('#bind-store') as HTMLSelectElement).value).toBe('store-1');
   });
 
   it('does not banner the previous session override reset failure after a switch', async () => {

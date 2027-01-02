@@ -15,6 +15,7 @@ use kasirmu_core::settings::keys::{
     CREDIT_MAX_LIMIT, CREDIT_REMINDER_INTERVAL, DEFAULT_CURRENCY, RATE_SYNC_BASE_CURRENCY,
     RECEIPT_MARGIN_BOTTOM, RECEIPT_MARGIN_LEFT, RECEIPT_MARGIN_RIGHT, RECEIPT_MARGIN_TOP,
     TAX_ROUNDING_MODE, device_base, is_peer_named_hazard_key, is_secret_setting_key,
+    normalised_candidate,
 };
 
 use rusqlite::Connection;
@@ -37,6 +38,44 @@ const TYPED_KEYS: &[&str] = &[
     RECEIPT_MARGIN_LEFT,
     RECEIPT_MARGIN_RIGHT,
     TAX_ROUNDING_MODE,
+];
+
+/// The API token-revocation record: application-owned security state
+/// (global/terminal cutoffs and a jti denylist) persisted in the
+/// settings table by kasirmu-api's revocation lane
+/// (`revocation::SETTINGS_KEY`) and consulted on every authenticated
+/// request. Its constant lives in that crate, which this module does
+/// not depend on, so the literal is carried here — the same shape as
+/// the legacy currency literal in `TYPED_KEYS` above. No canonical
+/// predicate the mirror asks names it: it is not a credential, not
+/// manager-owned, not device identity, and not a peer-named hazard,
+/// so without this arm the unpermissioned mirror could overwrite it
+/// and an empty value — which the reader parses as an empty record —
+/// would un-revoke every token, including a revoke-all issued for a
+/// compromised signing secret.
+const TOKEN_REVOCATIONS_KEY: &str = "auth.token_revocations";
+
+/// Audit-owned security state persisted in the settings table by
+/// kasirmu-core's audit lane: the hash-chain re-anchor point chain
+/// verification starts from (`audit.chain.anchor`), the keyed head
+/// checkpoint (`audit.chain.head.v1`, kasirmu-crypto), and the rate
+/// limiter's window/count/dropped/gap accounting
+/// (`audit.rate_limit.*`). Their constants live in crates this
+/// module does not depend on for them, so the literals are carried
+/// here — the same shape as `TOKEN_REVOCATIONS_KEY` above. No
+/// canonical predicate the mirror asks names them, so without this
+/// arm the unpermissioned mirror could re-anchor or decapitate
+/// chain verification, saturate the limiter to drop non-security
+/// audit writes, or falsify the dropped/gap accounting. The sweep
+/// marker (`audit.retention_sweep_active`) is absent on purpose:
+/// `manager_owned_key_refusal` already refuses it.
+const AUDIT_OWNED_KEYS: &[&str] = &[
+    "audit.chain.anchor",
+    "audit.chain.head.v1",
+    "audit.rate_limit.count",
+    "audit.rate_limit.window_start",
+    "audit.rate_limit.dropped_total",
+    "audit.rate_limit.gap_window",
 ];
 
 /// The settings module's own namespace id, as the ownership map names it.
@@ -213,7 +252,20 @@ impl<'a> SettingsRepository<'a> {
     /// destinations, revocation/attestation families) refuse as
     /// well, asking `is_peer_named_hazard_key` — the caller is
     /// untrusted-equivalent until a permission check is wired;
-    /// the typed credit keys stay writable under the typed gate.
+    /// the typed credit keys stay writable under the typed gate. The
+    /// API token-revocation record (`auth.token_revocations`) refuses
+    /// as well: no canonical predicate names it, and one empty write
+    /// through this unpermissioned door would un-revoke every token.
+    /// Audit-owned security state (`audit.chain.anchor`,
+    /// `audit.chain.head.v1`, `audit.rate_limit.*`) refuses likewise:
+    /// no canonical predicate names it, and one write could re-anchor
+    /// chain verification or saturate the audit rate limiter.
+    /// Feature-flag rows (`feature.<kebab-name>`) refuse as well:
+    /// the dedicated feature doors gate toggles behind
+    /// `settings:edit`, run disable safety guards, cascade
+    /// dependencies, and drive kernel module lifecycle, and the
+    /// stored registry loads verbatim at startup — this door does
+    /// none of that, so it must not toggle a feature either.
     /// The synthetic
     /// terminal id names this door for the validation
     /// question only; it stamps no delta (see below). The row itself
@@ -307,6 +359,63 @@ impl<'a> SettingsRepository<'a> {
                 format!(
                     "{key} is the device identity setting {canonical} — the settings mirror refuses to rewrite it"
                 ),
+            ));
+        }
+        // The token-revocation record refuses on write too: it is
+        // application-owned security state no canonical predicate
+        // names (see `TOKEN_REVOCATIONS_KEY`), and this door has no
+        // permission check, so admitting it would let an
+        // untrusted-equivalent caller clear every revocation with
+        // one empty write. Folded like the audit-sweep marker, so a
+        // case variant names the same record to the refusal even
+        // though storage would keep it distinct; reads are
+        // unaffected, as with device identity — jtis and terminal
+        // ids are not credentials.
+        if normalised_candidate(key) == TOKEN_REVOCATIONS_KEY {
+            return Err(SettingsError::validation(
+                "key",
+                format!(
+                    "{key} is the token-revocation record — the settings mirror refuses to rewrite it"
+                ),
+            ));
+        }
+        // Audit-owned security state refuses on write too, for the
+        // token-revocation reason: no canonical predicate names the
+        // chain anchor/head checkpoint or the rate-limiter
+        // accounting (see `AUDIT_OWNED_KEYS`), and this door has no
+        // permission check, so admitting them would let an
+        // untrusted-equivalent caller re-anchor chain verification
+        // or saturate the limiter. Folded like the revocation
+        // record; reads are unaffected — hashes and counters are
+        // not credentials.
+        if AUDIT_OWNED_KEYS.contains(&normalised_candidate(key).as_str()) {
+            return Err(SettingsError::validation(
+                "key",
+                format!(
+                    "{key} is audit-owned security state — the settings mirror refuses to rewrite it"
+                ),
+            ));
+        }
+        // Feature-flag rows refuse on write too: `feature.<name>`
+        // rows are the persisted feature registry, loaded verbatim
+        // at startup with no dependency validation, and the
+        // dedicated feature doors are where toggles are gated
+        // (`settings:edit`), safety-checked on disable (orphaned
+        // KDS tickets, unreconciled shifts), dependency-cascaded
+        // on enable, and tied to kernel module lifecycle. No
+        // canonical predicate the mirror asks names the family,
+        // and this door has no permission check, so admitting it
+        // would let an untrusted-equivalent caller disable
+        // tax-engine/card-payment/inventory mid-shift or enable
+        // a feature without its dependencies. The prefix literal
+        // is carried here — the registry spells rows
+        // `format!("feature.{}")` with no exported prefix
+        // constant — folded like the revocation record; reads
+        // are unaffected, flags are not credentials.
+        if normalised_candidate(key).starts_with("feature.") {
+            return Err(SettingsError::validation(
+                "key",
+                format!("{key} is a feature-flag row — the settings mirror refuses to toggle it"),
             ));
         }
         // Peer-named hazard keys refuse on write too, asking

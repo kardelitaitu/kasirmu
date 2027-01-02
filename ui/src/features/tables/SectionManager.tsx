@@ -3,6 +3,7 @@ import { Localized, type ReactLocalization } from "@fluent/react";
 import { requiredLocalized } from "@/components";
 import { Button } from "@/components/Button";
 import type { Table } from "@/api/tables";
+import { SectionManagerItem } from "./SectionManagerItem";
 
 interface SectionManagerProps {
   sections: string[];
@@ -71,7 +72,7 @@ export function SectionManager({
             <input
               type="text"
               value={newSectionInput}
-              onChange={(e) => onNewSectionInputChange(e.target.value)}
+              onChange={(event) => onNewSectionInputChange(event.target.value)}
               placeholder={l10n.getString("tables-new-section-placeholder")}
               className="tables-section-input"
               data-testid="tables-new-section-input"
@@ -89,94 +90,21 @@ export function SectionManager({
             </Button>
           </form>
           <div className="tables-manage-sections-list">
-            {sections.map((section) => {
-              const tableCount = tableCounts.get(section) ?? 0;
-              const isEditing = editingSectionName === section;
-              return (
-                <div
-                  key={section}
-                  className="tables-manage-section-item"
-                  data-testid={`tables-manage-section-${section}`}
-                >
-                  {isEditing ? (
-                    <div className="tables-manage-section-edit-row">
-                      <input
-                        type="text"
-                        value={editSectionInput}
-                        onChange={(e) =>
-                          onEditSectionInputChange(e.target.value)
-                        }
-                        className="tables-section-input"
-                      />
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        disabled={
-                          !editSectionInput.trim() ||
-                          sections.includes(editSectionInput.trim())
-                        }
-                        onClick={() => onRename(section, editSectionInput)}
-                      >
-                        <Localized id="save">Save</Localized>
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={onCancelRename}
-                      >
-                        <Localized id="cancel">Cancel</Localized>
-                      </Button>
-                    </div>
-                  ) : (
-                    <>
-                      <div className="tables-manage-section-info">
-                        <span className="tables-manage-section-name">
-                          {section}
-                        </span>
-                        <span className="tables-manage-section-count">
-                          {tableCount > 0 ? (
-                            <Localized
-                              id="tables-section-table-count"
-                              vars={{ count: tableCount }}
-                            >
-                              <span>{tableCount} tables</span>
-                            </Localized>
-                          ) : (
-                            <Localized id="tables-section-no-tables">
-                              <span>0 tables</span>
-                            </Localized>
-                          )}
-                        </span>
-                      </div>
-                      <div className="tables-manage-section-actions">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => onStartRename(section)}
-                          data-testid={`tables-rename-section-${section}`}
-                        >
-                          <Localized id="tables-rename-section">
-                            <span>Rename</span>
-                          </Localized>
-                        </Button>
-                        {section !== "Main" && (
-                          <Button
-                            variant="danger"
-                            size="sm"
-                            onClick={() => onDelete(section)}
-                            data-testid={`tables-delete-section-${section}`}
-                          >
-                            <Localized id="tables-delete-section">
-                              <span>Delete</span>
-                            </Localized>
-                          </Button>
-                        )}
-                      </div>
-                    </>
-                  )}
-                </div>
-              );
-            })}
+            {sections.map((section) => (
+              <SectionManagerItem
+                key={section}
+                section={section}
+                sections={sections}
+                tableCount={tableCounts.get(section) ?? 0}
+                isEditing={editingSectionName === section}
+                editSectionInput={editSectionInput}
+                onEditSectionInputChange={onEditSectionInputChange}
+                onStartRename={onStartRename}
+                onCancelRename={onCancelRename}
+                onRename={onRename}
+                onDelete={onDelete}
+              />
+            ))}
           </div>
         </div>
         <div className="tables-modal-footer">

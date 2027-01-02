@@ -328,6 +328,54 @@ describe('ShiftManagementScreen write and dismissal flows', () => {
     expect(screen.getByText('Active Shift')).toBeTruthy();
   });
 
+  it('closes a payout dialog typed under the previous session instead of paying out of the new shift', async () => {
+    // The write guards above refuse to ADOPT a tok-1 write that lands after
+    // the switch. A dialog merely OPEN across the switch was not covered:
+    // the amount/reason typed against shift-1 stayed on screen while the
+    // active shift underneath became tok-2's shift-9, so pressing Record
+    // Payout then removed tok-1's figure from tok-2's drawer.
+    readsPerSession();
+    const user = userEvent.setup();
+    const result = renderScreen();
+    await user.click(await screen.findByLabelText('Record cash payout'));
+    const dialog = await screen.findByRole('dialog', { name: 'Record cash payout' });
+    fireEvent.change(screen.getByLabelText('Payout amount'), { target: { value: '20000' } });
+    fireEvent.change(screen.getByLabelText('Payout reason'), { target: { value: 'bank drop' } });
+    expect(within(dialog).getByRole('button', { name: 'Record Payout' })).toBeEnabled();
+
+    switchSession(result);
+
+    // tok-2's till is on screen and tok-1's form left with its session:
+    // no submit remains that could pay the typed 20000 out of shift-9.
+    expect(await screen.findByText(/Rp 99[.,]000/)).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Record cash payout' })).not.toBeInTheDocument();
+    });
+    expect(mockCreateCashPayout).not.toHaveBeenCalled();
+  });
+
+  it('does not show the previous session closed-shift summary to the new session', async () => {
+    // Same carryover, read side: the summary is tok-1's reconciliation and
+    // it also gates tok-2's active/no-active banners, so leaving it up
+    // hides tok-2's own till behind tok-1's figures until Done is pressed.
+    readsPerSession();
+    const user = userEvent.setup();
+    const result = renderScreen();
+    await user.click(await screen.findByLabelText('Close active shift'));
+    const dialog = await screen.findByRole('dialog', { name: 'Close shift' });
+    fireEvent.change(screen.getByLabelText('Closing balance'), { target: { value: '60000' } });
+    await user.click(within(dialog).getByRole('button', { name: 'Close Shift' }));
+    await screen.findByRole('dialog', { name: 'Shift closed summary' });
+
+    switchSession(result);
+
+    expect(await screen.findByText(/Rp 99[.,]000/)).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Shift closed summary' })).not.toBeInTheDocument();
+    });
+    expect(screen.getByText('Active Shift')).toBeTruthy();
+  });
+
   it('opens a shift with the typed float and re-reads the screen', async () => {
     const { user, dialog } = await openOpenDialog();
 

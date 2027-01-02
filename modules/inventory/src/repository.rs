@@ -100,6 +100,21 @@ fn stored_sku(row: &rusqlite::Row<'_>) -> Result<Sku, InventoryError> {
             ),
         ));
     }
+    // Invisible-only SKU guard, twin of the DTO door: format
+    // characters (zero-width space, BOM, soft hyphen, word
+    // joiner) are neither whitespace nor controls, so
+    // `Sku::try_new` passes a SKU built only from them;
+    // forwarding it hands back a sellable product whose
+    // stock/tax identity renders blank and visually
+    // duplicates every other invisible-only spelling. A
+    // visible character alongside format characters stays a
+    // real, byte-exact identity.
+    if foundation::identity::is_blank_identity(sku.as_str()) {
+        return Err(InventoryError::validation(
+            "sku",
+            "stored SKU must not contain only invisible characters; refusing to forward a blank-rendering stock identity",
+        ));
+    }
     Ok(sku)
 }
 
@@ -150,6 +165,21 @@ fn stored_product_name(row: &rusqlite::Row<'_>) -> Result<String, InventoryError
             "stored product name must not contain control characters; refusing to forward a name receipts print verbatim",
         ));
     }
+    // Invisible-only stored-name guard, twin of the DTO
+    // door: format characters are neither whitespace nor
+    // controls, so the blank and control checks pass a name
+    // built only from them, handing back a sellable product
+    // whose tile/receipt line renders blank -- visually
+    // identical to every other invisible-only spelling, so
+    // the wrong item, price, and stock can be rung up under
+    // it. A visible character alongside format characters
+    // stays legitimate.
+    if foundation::identity::is_blank_identity(&name) {
+        return Err(InventoryError::validation(
+            "name",
+            "stored product name must not contain only invisible characters; refusing to forward a blank-rendering catalog name",
+        ));
+    }
     Ok(name)
 }
 
@@ -168,7 +198,7 @@ fn stored_barcode(row: &rusqlite::Row<'_>) -> Result<Option<Barcode>, InventoryE
     // stored shape (pinned in repository_tests.rs). Padded
     // spellings trim through the same constructor.
     let barcode_str: Option<String> = row.get(6)?;
-    Ok(match barcode_str {
+    let barcode = match barcode_str {
         None => None,
         Some(raw) if raw.trim().is_empty() => None,
         Some(raw) => Some(Barcode::new(raw).map_err(|_| {
@@ -177,7 +207,24 @@ fn stored_barcode(row: &rusqlite::Row<'_>) -> Result<Option<Barcode>, InventoryE
                 "stored barcode must not contain control characters",
             )
         })?),
-    })
+    };
+    // Invisible-only barcode twin of the SKU guard above:
+    // `Barcode::new` trims whitespace and refuses controls,
+    // but a barcode built only from format characters passes
+    // and forwards a blank-rendering scanner identity no
+    // scanner can match, visually duplicating every other
+    // invisible-only spelling. Whitespace-only already read
+    // as absent above; a visible character alongside format
+    // characters stays legitimate.
+    if let Some(barcode) = &barcode
+        && foundation::identity::is_blank_identity(barcode.as_str())
+    {
+        return Err(InventoryError::validation(
+            "barcode",
+            "stored barcode must not contain only invisible characters; refusing to forward a blank-rendering scanner identity",
+        ));
+    }
+    Ok(barcode)
 }
 
 /// Read the stored product type (column 11), defaulting as before.
@@ -249,7 +296,15 @@ fn stored_image_hash(row: &rusqlite::Row<'_>) -> Result<Option<String>, Inventor
 // nothing. Refuse by field name without echoing the
 // stored value; absent (NULL) and canonical references
 // (including a legacy interior-space spelling) stay
-// legitimate.
+// legitimate. The invisible-only supplement
+// (`is_blank_identity`, twin of the DTO door) covers
+// format characters (zero-width space, BOM, soft hyphen,
+// word joiner), neither whitespace nor controls: a
+// reference built only from them renders blank and names
+// no category/supplier, so the category tax silently
+// falls through to the default rate. A visible character
+// alongside format characters stays a real, byte-exact
+// reference.
 fn stored_reference_id(
     row: &rusqlite::Row<'_>,
     index: usize,
@@ -257,8 +312,42 @@ fn stored_reference_id(
     message: &'static str,
 ) -> Result<Option<String>, InventoryError> {
     let value: Option<String> = row.get(index)?;
-    if foundation::validate_optional_identity_exact(field, value.as_deref()).is_err() {
+    if foundation::validate_optional_identity_exact(field, value.as_deref()).is_err()
+        || value
+            .as_deref()
+            .is_some_and(foundation::identity::is_blank_identity)
+    {
         return Err(InventoryError::validation(field, message));
+    }
+    Ok(value)
+}
+
+/// Stored display-field guard, twin of the DTO door: `brand`,
+/// `rack_location`, and `unit` are single-line display text in
+/// unconstrained TEXT columns. No producer door mints a control
+/// character in them -- the UI inputs are single-line -- but a
+/// restored/imported row (or a sync-pulled payload written
+/// verbatim) can carry an ESC or newline, and forwarding it hands
+/// back a sellable product whose grid/rack/unit display is
+/// forged. Refuse by field name without echoing the stored
+/// value; `notes` is free text where newlines stay legitimate,
+/// as do absent and ordinary values.
+fn stored_display_field(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+    field: &'static str,
+) -> Result<Option<String>, InventoryError> {
+    let value: Option<String> = row.get(index)?;
+    if value
+        .as_deref()
+        .is_some_and(|v| v.chars().any(char::is_control))
+    {
+        return Err(InventoryError::validation(
+            field,
+            format!(
+                "stored {field} must not contain control characters; refusing to forward a forged display field"
+            ),
+        ));
     }
     Ok(value)
 }
@@ -362,7 +451,8 @@ impl<'a> InventoryRepository<'a> {
     /// Retrieve a product by ID.
     ///
     /// A well-formed id naming no row returns `Ok(None)`. A blank,
-    /// whitespace-padded, or control-bearing id is refused instead:
+    /// whitespace-padded, control-bearing, or invisible-only id is
+    /// refused instead:
     /// product ids are minted unpadded with no controls, so such a
     /// spelling can never exact-match a stored row, and answering
     /// `Ok(None)` would tell a caller holding a garbled spelling of
@@ -371,11 +461,13 @@ impl<'a> InventoryRepository<'a> {
     /// plain space stays allowed so a stored legacy id carrying one
     /// can still exact-match. A stored row whose fields fall outside
     /// every producer door's grammar (negative/over-ceiling price or
-    /// cost, blank/overlong/control-bearing name, overlong SKU,
-    /// control-bearing barcode, non-positive or ceiling version, non-boolean flags, an
+    /// cost, blank/overlong/control-bearing/invisible-only name, overlong or
+    /// invisible-only SKU, control-bearing or invisible-only barcode, non-positive or ceiling version, non-boolean flags, an
     /// `image_hash` outside the 16-lowercase-hex Hash16 grammar,
-    /// or a blank/padded/control-bearing `category_id` /
-    /// `default_supplier_id` reference)
+    /// or a blank/padded/control-bearing/invisible-only
+    /// `category_id` /
+    /// `default_supplier_id` reference, or a control-bearing
+    /// `brand` / `rack_location` / `unit` display field)
     /// likewise refuses rather than reading back as a sellable
     /// product. The id comparison pins `COLLATE BINARY`
     /// explicitly, the twin of the CRM customer lookup: the match
@@ -385,10 +477,14 @@ impl<'a> InventoryRepository<'a> {
     /// resolve the row — price included — that the exact spelling
     /// alone may name.
     pub fn get_product(&self, id: &str) -> Result<Option<Product>, InventoryError> {
-        if id.trim().is_empty() || id.trim() != id || id.chars().any(char::is_control) {
+        if id.trim().is_empty()
+            || id.trim() != id
+            || id.chars().any(char::is_control)
+            || foundation::identity::is_blank_identity(id)
+        {
             return Err(InventoryError::validation(
                 "id",
-                "product id must not be empty, whitespace-padded, or contain control characters",
+                "product id must not be empty, whitespace-padded, control-bearing, or only invisible characters",
             ));
         }
         let rows = self.ns.own().query_try(
@@ -433,13 +529,13 @@ impl<'a> InventoryRepository<'a> {
             row,
             5,
             "category_id",
-            "stored category id must not be blank, padded, or contain control characters; refusing to forward a reference no exact-match lookup can resolve",
+            "stored category id must not be blank, padded, control-bearing, or only invisible characters; refusing to forward a reference no exact-match lookup can resolve",
         )?;
         let default_supplier_id = stored_reference_id(
             row,
             19,
             "default_supplier_id",
-            "stored default supplier id must not be blank, padded, or contain control characters; refusing to forward a reference no exact-match lookup can resolve",
+            "stored default supplier id must not be blank, padded, control-bearing, or only invisible characters; refusing to forward a reference no exact-match lookup can resolve",
         )?;
 
         Ok(Product {
@@ -470,10 +566,10 @@ impl<'a> InventoryRepository<'a> {
             product_type,
             version: stored_product_version(row)?,
             cost_minor: stored_cost_minor(row)?,
-            brand: row.get(14)?,
-            rack_location: row.get(15)?,
+            brand: stored_display_field(row, 14, "brand")?,
+            rack_location: stored_display_field(row, 15, "rack_location")?,
             notes: row.get(16)?,
-            unit: row.get(17)?,
+            unit: stored_display_field(row, 17, "unit")?,
             // `image_hash` is index 21, NOT 20: the SELECT puts `popularity_score`
             // at 20 and `image_hash` LAST. The pre-fix `row.get(20)` therefore read
             // the popularity score into this field and never touched the real

@@ -1075,3 +1075,54 @@ fn table_status_with_inconsistent_sale_pair_publishes_nothing() {
         assert_eq!(published.active_sale_id, None);
     }
 }
+
+/// The whole row rides the status frame, and its geometry is the one
+/// carried field that can break the frame itself: JSON has no
+/// non-finite number, so `serde_json` spells a NaN or infinite
+/// `pos_x`/`pos_y`/`width`/`height` as `null`, and every peer's
+/// `Table` deserialisation then refuses the frame whole -- the
+/// transition never lands while the local door answered Ok. Core's
+/// create/update/discovery doors refuse non-finite geometry
+/// (TBL-08), but the status/assign/release doors carry a legacy
+/// row's geometry through unjudged, so the producer withholds the
+/// frame like the inconsistent pair above rather than inventing
+/// geometry no edit committed. Finite geometry outside the
+/// discovery bounds still publishes verbatim, as do a blank name
+/// and a negative capacity: the status receivers judge only the
+/// stamp and the (status, sale link) pair and core writes only
+/// those fields, so those shapes are discovery's judgement, not
+/// this frame's -- withholding them would lose a transition every
+/// peer would have applied.
+#[test]
+fn table_status_with_non_finite_geometry_publishes_nothing() {
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        for field in 0..4 {
+            let mut table = sync_table();
+            match field {
+                0 => table.pos_x = bad,
+                1 => table.pos_y = bad,
+                2 => table.width = bad,
+                _ => table.height = bad,
+            }
+            assert!(
+                published_table(&table).is_none(),
+                "geometry field {field} = {bad} must publish nothing"
+            );
+        }
+    }
+    let mut table = sync_table();
+    table.pos_x = 150.0;
+    table.pos_y = -5.0;
+    table.width = 1.0;
+    table.height = 0.0;
+    table.capacity = -1;
+    table.name = String::new();
+    let published = published_table(&table).expect("finite out-of-bounds geometry still publishes");
+    assert_eq!(published.pos_x, 150.0);
+    assert_eq!(published.pos_y, -5.0);
+    assert_eq!(published.width, 1.0);
+    assert_eq!(published.height, 0.0);
+    assert_eq!(published.capacity, -1);
+    assert_eq!(published.name, "");
+    assert_eq!(published.status, "occupied");
+}

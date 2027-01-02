@@ -118,8 +118,7 @@ pub fn query_sale_lines_with_margin(
                 sl.unit_minor,
                 sl.line_minor,
                 COALESCE(sl.cost_minor, p.cost_minor, 0) AS unit_cost_minor,
-                sl.currency AS currency,
-                (sl.line_minor - COALESCE(sl.cost_minor, p.cost_minor, 0) * sl.qty) AS margin_minor
+                sl.currency AS currency
          FROM sale_lines sl
          LEFT JOIN sales s ON s.id = sl.sale_id
          LEFT JOIN products p
@@ -140,7 +139,6 @@ pub fn query_sale_lines_with_margin(
             row.get::<_, i64>("line_minor")?,
             row.get::<_, i64>("unit_cost_minor")?,
             row.get::<_, String>("currency")?,
-            row.get::<_, i64>("margin_minor")?,
         ))
     })?;
 
@@ -154,8 +152,26 @@ pub fn query_sale_lines_with_margin(
             line_total_minor,
             unit_cost_minor,
             stored_currency,
-            margin_minor,
         ) = row?;
+        // MONEY-BOUNDS: the margin is computed here, not in SQL.
+        // SQLite turns an overflowing integer product into a REAL,
+        // so `line_minor - cost * qty` in the query made a line
+        // whose exact margin fits i64 (total `i64::MAX`, cost
+        // `2^62` x qty 2, margin -1) fail to read back as a
+        // database error, and a margin past i64 surfaced the same
+        // way instead of refusing by field name. A wider
+        // intermediate keeps every representable margin exact;
+        // only a margin that itself leaves i64 refuses.
+        let margin_minor = i64::try_from(
+            i128::from(line_total_minor) - i128::from(unit_cost_minor) * i128::from(qty),
+        )
+        .map_err(|_| CoreError::Validation {
+            field: "margin_minor",
+            message: format!(
+                "sale line {sale_line_id} margin overflow: line total {line_total_minor} \
+                 minus unit cost {unit_cost_minor} x qty {qty} leaves i64"
+            ),
+        })?;
         // Currency identity is case/trim-insensitive (`Currency::from_str`
         // normalises to uppercase), so an unambiguous legacy spelling
         // canonicalises; a blank or garbage code must not project beside

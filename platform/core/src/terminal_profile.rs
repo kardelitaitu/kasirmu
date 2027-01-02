@@ -186,9 +186,23 @@ impl TerminalProfile {
     ///
     /// Returns `<base_dir>/terminal_profiles/<terminal_id>.json`.
     pub fn profile_path(base_dir: &Path, terminal_id: &str) -> PathBuf {
+        // Terminal ids normally come from the UUID-minted database row, but this
+        // public helper also serves recovery tooling. Keep malformed ids as a
+        // filename under the profile directory rather than allowing traversal.
+        let safe_id: String = terminal_id
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let safe_id = safe_id.replace("..", "__");
         base_dir
             .join("terminal_profiles")
-            .join(format!("{terminal_id}.json"))
+            .join(format!("{safe_id}.json"))
     }
 
     /// Load a profile from disk. Returns `Ok(Some(profile))` if the file
@@ -220,6 +234,25 @@ impl TerminalProfile {
     }
 
     fn load_file(path: &Path) -> Result<Option<Self>, PlatformError> {
+        match fs::symlink_metadata(path) {
+            Ok(metadata)
+                if metadata.file_type().is_symlink() || !metadata.file_type().is_file() =>
+            {
+                return Err(PlatformError::Internal(format!(
+                    "refusing terminal profile path that is not a regular file: {}",
+                    path.display()
+                )));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(PlatformError::Internal(format!(
+                    "failed to inspect terminal profile {}: {e}",
+                    path.display()
+                )));
+            }
+        }
+
         match fs::read_to_string(path) {
             Ok(json) => {
                 // PC4: require a JSON object before the typed parse. The
@@ -264,8 +297,22 @@ impl TerminalProfile {
         let tmp_path = path.with_extension("tmp");
         let bak_path = path.with_extension("bak");
 
-        // Ensure parent directory exists.
+        // Ensure the parent chain contains no symlinked or non-directory entry
+        // before creating it; otherwise a planted `terminal_profiles` link can
+        // redirect profile writes outside the application data directory.
         if let Some(parent) = path.parent() {
+            let mut ancestor = Some(parent);
+            while let Some(current) = ancestor {
+                if let Ok(metadata) = fs::symlink_metadata(current)
+                    && (metadata.file_type().is_symlink() || !metadata.file_type().is_dir())
+                {
+                    return Err(PlatformError::Internal(format!(
+                        "refusing terminal profile parent that is not a regular directory: {}",
+                        current.display()
+                    )));
+                }
+                ancestor = current.parent();
+            }
             fs::create_dir_all(parent).map_err(|e| {
                 PlatformError::Internal(format!(
                     "failed to create terminal profile dir {}: {e}",

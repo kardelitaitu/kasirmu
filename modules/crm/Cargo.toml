@@ -27,3 +27,8 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 platform-kernel = { workspace = true }
+# The create-lock pin probes a rival writer against the service
+# transaction mid-scan through rusqlite's progress handler.
+# Dev-dependency only, so production builds keep the workspace
+# feature set.
+rusqlite = { workspace = true, features = ["hooks"] }

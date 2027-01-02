@@ -1843,6 +1843,66 @@ fn assignment_spec_normalizes_dimension_id_lists() {
 }
 
 #[test]
+fn assignment_spec_refuses_garbled_scope_identity_spellings() {
+    // The dimension/scope ids are exact-match identity keys:
+    // matches_scope, Assignment::grants and covers_resource all
+    // compare byte-exactly, so a spelling carrying an edge control
+    // (ESC is control, not whitespace, so trim keeps it) or an
+    // invisible format character names a phantom branch, workspace
+    // or location. Stored verbatim it grants nothing while the DTO
+    // renders it as held -- the admin reads access the staff member
+    // does not have -- and an invisible-only id renders as a blank
+    // row instead of reading absent like a blank one. Refuse the
+    // garbled spelling at the wire door; never strip it into the
+    // identity it almost names.
+    let scoped = AssignmentArgs {
+        scope_mode: "scoped".into(),
+        branches_all: false,
+        branch_ids: vec!["b1".into()],
+        workspaces_all: false,
+        workspace_keys: vec!["retail-pos".into()],
+        scope_type: None,
+        scope_id: None,
+    };
+    // Positive control: the exact spellings still parse.
+    assignment_spec(&scoped).expect("exact dimension ids parse");
+
+    for garbled in ["b1\u{1b}", "\u{1b}b1", "b1\u{200b}", "\u{200b}"] {
+        let args = AssignmentArgs {
+            branch_ids: vec![garbled.into()],
+            ..scoped.clone()
+        };
+        let err = assignment_spec(&args).expect_err("garbled branch id refuses");
+        assert!(
+            matches!(&err, StaffPolicyError::Invalid(_)),
+            "branch {garbled:?}: got {err:?}"
+        );
+    }
+    let args = AssignmentArgs {
+        workspace_keys: vec!["retail-pos\u{feff}".into()],
+        ..scoped.clone()
+    };
+    let err = assignment_spec(&args).expect_err("garbled workspace key refuses");
+    assert!(
+        matches!(&err, StaffPolicyError::Invalid(_)),
+        "workspace: got {err:?}"
+    );
+
+    for garbled in ["loc-1\u{1b}", "\u{200b}"] {
+        let args = AssignmentArgs {
+            scope_type: Some("location".into()),
+            scope_id: Some(garbled.into()),
+            ..scoped.clone()
+        };
+        let err = assignment_spec(&args).expect_err("garbled scope_id refuses");
+        assert!(
+            matches!(&err, StaffPolicyError::Invalid(_)),
+            "scope_id {garbled:?}: got {err:?}"
+        );
+    }
+}
+
+#[test]
 fn scoped_preset_assignment_does_not_confer_org_global_reach() {
     // The org-global exemption read the effective role id alone: an
     // Owner/Admin whose assignment row scopes them to one branch (or,
@@ -2568,6 +2628,135 @@ fn scope_policy_must_not_narrow_sole_effective_owner() {
 }
 
 #[test]
+fn scope_policy_must_not_narrow_owner_recovery_when_no_effective_owner() {
+    // Twin-arm gap in the scope door: the demote/deactivate guard
+    // preserves owner-spelled accounts when ZERO effective Owners
+    // remain (narrowed, unreadable or trashed Owner preset, or the
+    // sole Owner inactive) because they are the recovery path once
+    // the preset is re-seeded/restored or the account reactivated.
+    // The narrowing guard only refused the one-to-zero transition,
+    // so in that same window an org-global Admin could re-scope the
+    // org-wide owner-spelled account to one branch; when the preset
+    // revived, the account held `*` inside one branch and nobody
+    // was an effective org-global Owner. Narrowing must refuse
+    // whenever it would strip org-wide scope from an owner-spelled
+    // account while no effective Owner remains.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-admin', 'admin', 'hash', 'Admin', 'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-owner-scoped', 'scopedowner', 'hash', 'Scoped Owner', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id)
+         VALUES ('user-owner-scoped', 'role-owner', 'scoped', 'list', 'list', 'organization', NULL);
+         INSERT INTO assignment_branches (assignment_user_id, branch_id) VALUES
+            ('user-owner-scoped', 'b1'), ('user-owner-scoped', 'b2');
+         INSERT INTO assignment_workspaces (assignment_user_id, workspace_key) VALUES ('user-owner-scoped', 'retail-pos');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+    let branch_scoped = AssignmentSpec {
+        scope_mode: ScopeMode::Scoped,
+        branches_all: false,
+        branches: vec!["b1".to_string()],
+        workspaces_all: true,
+        workspaces: vec![],
+        scope_type: ScopeType::Organization,
+        scope_id: None,
+    };
+
+    for update in [
+        "UPDATE roles SET permissions = '[\"staff:manage_roles\"]' WHERE id = 'role-owner'",
+        "UPDATE roles SET permissions = '[\"*\",42]' WHERE id = 'role-owner'",
+        "UPDATE roles SET permissions = '[\"*\"]', deleted_at = '2026-08-01T00:00:00.000Z' WHERE id = 'role-owner'",
+    ] {
+        conn.execute(update, []).unwrap();
+        let err = enforce_staff_scope_policy(
+            &store,
+            "user-admin",
+            Some("user-owner"),
+            Some(&branch_scoped),
+        )
+        .expect_err("no effective Owner: narrowing the recovery account must refuse");
+        assert!(
+            matches!(&err, StaffPolicyError::PermissionDenied(msg)
+                if msg == "cannot narrow the last active Owner below org-global scope"),
+            "{update}: got {err:?}"
+        );
+        // Controls in the same window: an org-wide re-save keeps the
+        // recovery path, narrowing a non-Owner is ordinary work, and
+        // narrowing an already-scoped owner-spelled account strips
+        // no org-wide scope it does not hold.
+        enforce_staff_scope_policy(
+            &store,
+            "user-admin",
+            Some("user-owner"),
+            Some(&AssignmentSpec::org_wide()),
+        )
+        .expect("org-wide re-save preserves the recovery account");
+        enforce_staff_scope_policy(
+            &store,
+            "user-admin",
+            Some("user-cashier"),
+            Some(&branch_scoped),
+        )
+        .expect("narrowing a non-Owner stays allowed with no effective Owner");
+        enforce_staff_scope_policy(
+            &store,
+            "user-admin",
+            Some("user-owner-scoped"),
+            Some(&branch_scoped),
+        )
+        .expect("already-scoped owner-spelled account holds no org-wide scope to strip");
+        conn.execute_batch(
+            "UPDATE roles SET permissions = '[\"*\"]', deleted_at = NULL WHERE id = 'role-owner';",
+        )
+        .unwrap();
+    }
+
+    // The sole Owner inactive is the same zero-effective window:
+    // narrowing now leaves a scoped account to reactivate later.
+    conn.execute("UPDATE users SET is_active = 0 WHERE id = 'user-owner'", [])
+        .unwrap();
+    let err = enforce_staff_scope_policy(
+        &store,
+        "user-admin",
+        Some("user-owner"),
+        Some(&branch_scoped),
+    )
+    .expect_err("inactive sole Owner: narrowing the recovery account must refuse");
+    assert!(
+        matches!(&err, StaffPolicyError::PermissionDenied(msg)
+            if msg == "cannot narrow the last active Owner below org-global scope"),
+        "got {err:?}"
+    );
+
+    // Both spellings count, as on the demote guard: an account
+    // authorization resolves as Owner through its assignment row is
+    // the recovery account even when `users.role_id` says Lite.
+    conn.execute_batch(
+        "UPDATE users SET is_active = 1 WHERE id = 'user-owner';
+         UPDATE roles SET permissions = '[\"staff:manage_roles\"]' WHERE id = 'role-owner';
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-owner-assign', 'assignowner', 'hash', 'Assign Owner', 'role-lite', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO assignments (user_id, role_id, scope_mode, branch_scope, workspace_scope, scope_type, scope_id)
+         VALUES ('user-owner-assign', 'role-owner', 'global', 'all', 'all', 'organization', NULL);",
+    )
+    .unwrap();
+    let err = enforce_staff_scope_policy(
+        &store,
+        "user-admin",
+        Some("user-owner-assign"),
+        Some(&branch_scoped),
+    )
+    .expect_err("assignment-spelled Owner recovery account must refuse narrowing");
+    assert!(
+        matches!(&err, StaffPolicyError::PermissionDenied(msg)
+            if msg == "cannot narrow the last active Owner below org-global scope"),
+        "got {err:?}"
+    );
+}
+
+#[test]
 fn staff_dto_renders_the_effective_assignment_role_not_the_users_spelling() {
     // Authorization resolves the assignment row first
     // (`effective_role_id`), and every guard judges that spelling:
@@ -3146,4 +3335,172 @@ fn unreadable_grants_caller_role_holds_no_staff_reach() {
             .is_some(),
         "readable empty grants keep restricted reach"
     );
+}
+
+#[test]
+fn narrowed_preset_role_is_judged_by_its_preset_grants() {
+    // Kills: the subset and full-access arms judging a preset role by
+    // its CURRENT stored grants alone. Preset rows are seeder-owned:
+    // `seed_default_roles` upserts every preset id and overwrites its
+    // grants on startup (and from the UI), so a stored Owner/Admin
+    // row narrowed to `[]` (crafted, sync-applied or restored) is a
+    // delayed grant, not an empty one — the same revival the trashed
+    // and unreadable arms already refuse. Judged on the stored row
+    // alone, a manage-roles holder could mint an Owner account while
+    // the preset read empty and the next seed handed it `*`, and a
+    // grant-limited caller could assign (or PIN-reset a holder of) a
+    // narrowed Admin preset the seeder then refilled.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-hr', 'HR', 'Manage roles only', '[\"staff:manage_roles\",\"staff:create\",\"staff:update\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-hr', 'hr', 'hash', 'HR', 'role-hr', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-admin-holder', 'adminholder', 'hash', 'Admin Holder', 'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         UPDATE roles SET permissions = '[]' WHERE id IN ('role-owner', 'role-admin');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    // Full-access arm: holding `staff:manage_roles` is not holding
+    // `*`, even while the Owner preset row reads empty.
+    let denied = enforce_role_assignment_policy(&store, "user-hr", None, "role-owner", true);
+    assert!(
+        matches!(&denied, Err(StaffPolicyError::PermissionDenied(msg))
+            if msg == "only an Owner may assign a role with full access"),
+        "narrowed Owner preset must stay Owner-only to assign, got {denied:?}"
+    );
+
+    // Subset arm: the narrowed Admin preset is not a subset of the
+    // cashier's grants, so assigning it needs `staff:manage_roles`
+    // the cashier does not hold.
+    let denied = enforce_role_assignment_policy(&store, "user-cashier", None, "role-admin", true);
+    assert!(
+        matches!(denied, Err(StaffPolicyError::PermissionDenied(_))),
+        "narrowed Admin preset must not read as an empty role, got {denied:?}"
+    );
+
+    // Current-role arm: editing (PIN-resetting) an existing holder
+    // of the narrowed Admin preset takes the same manage-roles arm.
+    let denied = enforce_role_assignment_policy(
+        &store,
+        "user-cashier",
+        Some("user-admin-holder"),
+        "role-empty",
+        true,
+    );
+    assert!(
+        matches!(denied, Err(StaffPolicyError::PermissionDenied(_))),
+        "holder of a narrowed Admin preset must not be editable by a cashier, got {denied:?}"
+    );
+
+    // Control: a genuinely empty authored role is still assignable
+    // within the caller's grants — only preset ids carry the
+    // seeder's promise to refill them.
+    enforce_role_assignment_policy(&store, "user-cashier", None, "role-empty", true)
+        .expect("empty authored role stays within a cashier's grants");
+}
+
+#[test]
+fn duplicate_role_rows_are_judged_by_the_widest_row() {
+    // The repository doors refuse two live rows carrying one role id
+    // as an ambiguous identity, and the last-owner count refuses to
+    // count a duplicated Owner — but the assignment doors judged a
+    // role id by the FIRST row `get_role` happened to return. In a
+    // rebuilt/restored roles table without the primary key, an
+    // empty first row hid a `*` second row under the same id: a
+    // grant-limited caller could assign that id (subset arm), a
+    // `staff:manage_roles` holder who is not an Owner could mint it
+    // (full-access arm), and a cashier could PIN-reset its holder
+    // (current-role arm) — every write lands by id, on both rows,
+    // and whichever row a later restore/rebuild surfaces first is
+    // the grant the holder ends up with. The id must be judged by
+    // the union of its rows, unreadable if any row is, exactly as a
+    // narrowed preset is judged by the grants the seeder restores.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-hr', 'HR', 'Manage roles only', '[\"staff:manage_roles\",\"staff:create\",\"staff:update\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('role-dupe', 'Dupe A', 'Empty first row', '[]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-hr', 'hr', 'hash', 'HR', 'role-hr', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('user-dupe-holder', 'dupeholder', 'hash', 'Dupe Holder', 'role-dupe', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         PRAGMA foreign_keys = OFF;
+         CREATE TABLE roles_rebuilt (
+             id TEXT, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+             permissions TEXT NOT NULL DEFAULT '[]',
+             created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
+             deleted_at TEXT, purged_at TEXT
+         );
+         INSERT INTO roles_rebuilt (id, name, description, permissions, created_at, updated_at, deleted_at, purged_at)
+             SELECT id, name, description, permissions, created_at, updated_at, deleted_at, purged_at FROM roles;
+         DROP TABLE roles;
+         ALTER TABLE roles_rebuilt RENAME TO roles;
+         INSERT INTO roles (id, name, description, permissions, created_at, updated_at) VALUES
+            ('role-dupe', 'Dupe B', 'Full access second row', '[\"*\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('role-dupe-bad', 'Dupe Bad A', 'Empty first row', '[]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('role-dupe-bad', 'Dupe Bad B', 'Unreadable second row', '[\"*\", 1]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('role-pair', 'Pair A', 'Empty row', '[]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('role-pair', 'Pair B', 'Sales view row', '[\"sales:view\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z'),
+            ('role-dupe-trash', 'Dupe Trash A', 'Empty live row', '[]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         INSERT INTO roles (id, name, description, permissions, created_at, updated_at, deleted_at) VALUES
+            ('role-dupe-trash', 'Dupe Trash B', 'Full access trashed row', '[\"*\"]', '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    // Subset arm: the hidden `*` row is not within the cashier's
+    // grants, so assigning the id needs `staff:manage_roles`.
+    let denied = enforce_role_assignment_policy(&store, "user-cashier", None, "role-dupe", true);
+    assert!(
+        matches!(denied, Err(StaffPolicyError::PermissionDenied(_))),
+        "duplicated role id hiding `*` must not read as empty, got {denied:?}"
+    );
+
+    // Full-access arm: holding `staff:manage_roles` passes the
+    // subset gate and still may not mint the hidden `*` row.
+    let denied = enforce_role_assignment_policy(&store, "user-hr", None, "role-dupe", true);
+    assert!(
+        matches!(&denied, Err(StaffPolicyError::PermissionDenied(msg))
+            if msg == "only an Owner may assign a role with full access"),
+        "hidden `*` duplicate row must stay Owner-only to assign, got {denied:?}"
+    );
+
+    // Unreadable twin: an unreadable second row is unprovable, not
+    // empty, on the same arm.
+    let denied = enforce_role_assignment_policy(&store, "user-hr", None, "role-dupe-bad", true);
+    assert!(
+        matches!(&denied, Err(StaffPolicyError::PermissionDenied(msg))
+            if msg == "only an Owner may assign a role whose grants cannot be read"),
+        "hidden unreadable duplicate row must stay Owner-only to assign, got {denied:?}"
+    );
+
+    // Current-role arm: PIN-resetting the duplicated role's holder
+    // is taking over the widest row, not the empty first one.
+    let denied = enforce_role_assignment_policy(
+        &store,
+        "user-cashier",
+        Some("user-dupe-holder"),
+        "role-empty",
+        true,
+    );
+    assert!(
+        matches!(denied, Err(StaffPolicyError::PermissionDenied(_))),
+        "holder of a duplicated `*` role id must not be editable by a cashier, got {denied:?}"
+    );
+
+    // Trashed twin: a live empty row does not hide a trashed `*`
+    // row under the same id — the trashed row revives on restore.
+    let denied = enforce_role_assignment_policy(&store, "user-hr", None, "role-dupe-trash", true);
+    assert!(
+        matches!(&denied, Err(StaffPolicyError::PermissionDenied(msg))
+            if msg == "only an Owner may assign a role with full access"),
+        "trashed `*` duplicate row must stay Owner-only to assign, got {denied:?}"
+    );
+
+    // Control: duplicate rows whose union stays within the
+    // caller's grants remain assignable — the verdict is the
+    // widest row's grants, not a blanket duplicate refusal.
+    enforce_role_assignment_policy(&store, "user-cashier", None, "role-pair", true)
+        .expect("duplicate rows within the caller's grants stay assignable");
 }

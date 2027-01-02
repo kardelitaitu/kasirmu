@@ -2,7 +2,7 @@ import { Localized, type ReactLocalization } from '@fluent/react';
 import { formatMoney } from '@/types/domain';
 import type { Table } from '@/api/tables';
 import type { HeldCartRow } from '@/api/sales';
-import type { ReservationDetails } from './TableManagementScreen';
+import type { ReservationDetails } from './tableReservationDetails';
 import { ReservationDetailsCard } from './ReservationDetailsCard';
 
 interface TableDetailSummaryProps { table: Table; statusLabel: string; activeBill: HeldCartRow | null; reservation: ReservationDetails | null; l10n: ReactLocalization; }

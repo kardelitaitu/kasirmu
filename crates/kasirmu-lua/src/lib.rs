@@ -906,9 +906,12 @@ const MEMORY_LIMIT: usize = 10 * 1024 * 1024; // 10 MiB
 /// still equals the authoritative constant.
 pub const MAX_TAX_RATE_BPS: i64 = 1_000_000;
 
-/// Maximum script file size (1 MiB) the file doors
-/// ([`LuaRuntime::load_file`], [`LuaRuntime::load_file_in_env`], and
-/// [`LuaRuntime::load_dir`] through them) will read.
+/// Maximum script size (1 MiB) every load door will accept: the
+/// file doors ([`LuaRuntime::load_file`],
+/// [`LuaRuntime::load_file_in_env`], and [`LuaRuntime::load_dir`]
+/// through them) refuse to read past it, and the string doors
+/// ([`LuaRuntime::load_str`], [`LuaRuntime::load_str_in_env`])
+/// refuse a source past it before compiling.
 ///
 /// Mirrors `kasirmu-plugin`'s loader cap of the same name/value:
 /// duplicated here rather than imported because this crate must not
@@ -919,6 +922,24 @@ pub const MAX_TAX_RATE_BPS: i64 = 1_000_000;
 /// 10 MiB VM cap cannot substitute: an unbounded host read
 /// allocates the whole file before the VM sees a byte.
 pub const MAX_SCRIPT_FILE_SIZE: u64 = 1024 * 1024;
+
+/// Refuse a script source past [`MAX_SCRIPT_FILE_SIZE`] before
+/// any of it compiles or executes. The file doors bound their
+/// read at the same cap, but the string doors took a source of
+/// any size: compilation is one uninterruptible C parse the
+/// counting hook never observes, so an oversized source burned
+/// parse time and parser allocation far past the load deadline
+/// before the first instruction could be budgeted. The plugin
+/// loader caps its reads at this same bound, so no legitimate
+/// script is refused by enforcing it at this boundary too.
+fn check_script_size(code: &str) -> Result<(), LuaError> {
+    if code.len() as u64 > MAX_SCRIPT_FILE_SIZE {
+        return Err(LuaError::Load(format!(
+            "script exceeds maximum script size ({MAX_SCRIPT_FILE_SIZE} bytes)"
+        )));
+    }
+    Ok(())
+}
 
 /// Aggregate bounds for one [`LuaRuntime::load_dir`] call,
 /// mirroring the plugin loader's set caps (`MAX_PLUGIN_DIR_ENTRIES`
@@ -1277,6 +1298,8 @@ impl LuaRuntime {
     /// external registration made during the failed load is NOT
     /// rolled back.
     pub fn load_str(&self, code: &str) -> Result<(), LuaError> {
+        check_script_size(code)?;
+        let code = strip_chunk_prefix(code);
         let _guard = self.load_guard();
         let globals = self.lua.globals();
         // The code loads as the chunk itself, never wrapped in a
@@ -1328,6 +1351,8 @@ impl LuaRuntime {
     ///
     /// [`load_str`]: LuaRuntime::load_str
     pub fn load_str_in_env(&self, code: &str, env: &mlua::Table) -> Result<(), LuaError> {
+        check_script_size(code)?;
+        let code = strip_chunk_prefix(code);
         let _guard = self.load_guard();
         // The env contract is a metatable chaining `__index` to
         // the sandboxed globals. A bare env cannot resolve any
@@ -1923,6 +1948,30 @@ fn run_atomic<F: FnOnce() -> Result<(), LuaError>>(
             restore_top_level(target, snapshot);
             Err(e)
         }
+    }
+}
+
+/// Skip what stock Lua's file loader (`luaL_loadfile`) skips at
+/// the head of a chunk: one optional UTF-8 BOM, then one leading
+/// `#` line (a shebang). The string loader mlua calls skips
+/// neither, and these doors read script files into a `String`
+/// before loading, so without this a script saved by an editor
+/// that writes a BOM -- or carrying a shebang -- refused with a
+/// syntax error at the first byte even though the same file
+/// loads under stock Lua. Exactly one BOM and only a first `#`
+/// line are skipped, as in `luaL_loadfile`: a second BOM, a BOM
+/// after code, or a later `#` line stays the syntax error the
+/// lexer raises. The shebang's newline is kept, so error line
+/// numbers still name the script's own lines; a shebang with no
+/// trailing newline is an empty chunk.
+fn strip_chunk_prefix(code: &str) -> &str {
+    let code = code.strip_prefix('\u{feff}').unwrap_or(code);
+    if !code.starts_with('#') {
+        return code;
+    }
+    match code.find('\n') {
+        Some(newline) => &code[newline..],
+        None => "",
     }
 }
 

@@ -126,6 +126,38 @@ object QrisNotificationParser {
             "|[\\p{N}&&[^0-9]]" +
             "|[eE][+-]?\\d)"
     )
+    // Range amount directly after a figure (`Rp 50.000-75.000`,
+    // spaced-dash, en/em-dash, slash and tilde spellings, an
+    // ungrouped second bound `Rp 50.000-75000`): only the first
+    // bound carries the currency token, so the digit capture is
+    // the lower bound alone -- a plausible sale amount a range
+    // text (promo band, partial-payment band) could auto-confirm
+    // at a figure nobody paid. The separator-grouped refusal
+    // above needs exactly three digits after the dash, and a
+    // grouped second bound (`75.000`) is not a thousands group,
+    // so it slipped through. Such a figure poisons the extraction
+    // in extractAmount like a grouped figure, unless it is a
+    // labelled balance/fee figure set aside there. The second
+    // bound must be a grouped figure or at least five plain
+    // digits, so a dash-separated date (`Rp 50.000-15/09`), the
+    // exact-amount notation (`Rp 50.000,-`), or a dash before an
+    // ordinary word is not a range. The prefix form is the same
+    // range in suffix spelling (`50.000-75.000 Rp`), where the
+    // capture is the upper bound: a grouped or five-digit figure
+    // and a range dash immediately before the candidate. A
+    // prefix-form figure is preceded by the currency token, never
+    // by this shape, and a range with a currency token on both
+    // bounds already refuses as two distinct figures.
+    private val RANGE_SUFFIX_REGEX = Regex(
+        "^[\\s\\p{Z}\\p{Cf}]*[-\\u2010-\\u2015\\u2212~/]" +
+            "[\\s\\p{Z}\\p{Cf}]*" +
+            "(?:\\d{1,3}(?:[.,]\\d{3})+(?!\\d)|\\d{5,}(?!\\d))"
+    )
+    private val RANGE_PREFIX_REGEX = Regex(
+        "(?:\\d{1,3}(?:[.,]\\d{3})+|\\d{5,})" +
+            "[\\s\\p{Z}\\p{Cf}]*[-\\u2010-\\u2015\\u2212~/]" +
+            "[\\s\\p{Z}\\p{Cf}]*$"
+    )
     // Invisible format characters that can hide inside a figure:
     // every Unicode format character (category Cf -- soft hyphen,
     // zero-width space/joiners, word joiner, BOM, and equally the
@@ -685,7 +717,8 @@ object QrisNotificationParser {
      * balance/fee figure set aside above; a spaced dash
      * (`- Rp 50.000`) is punctuation, not a sign. An abbreviated
      * (`Rp50rb`), space-grouped (`Rp 50 000`), separator-grouped
-     * (`Rp 50-000`) or exponent (`Rp 5e4`) figure likewise
+     * (`Rp 50-000`), exponent (`Rp 5e4`) or range
+     * (`Rp 50.000-75.000`) figure likewise
      * refuses: the captured digits alone are not the amount. A
      * malformed or fractional
      * (non-zero sen) payment figure also refuses: whole-rupiah minor
@@ -729,7 +762,8 @@ object QrisNotificationParser {
     /**
      * The whole-rupiah value of one payment candidate, or null when the
      * figure poisons the extraction: signed (money leaving), abbreviated,
-     * space/separator-grouped, malformed or fractional -- the captured
+     * space/separator-grouped, one bound of a range, malformed or
+     * fractional -- the captured
      * digits alone are not the amount, and guessing another figure
      * would risk confirming the wrong sale.
      */
@@ -739,6 +773,9 @@ object QrisNotificationParser {
         if (MULTIPLIER_SUFFIX_REGEX.find(rest)?.range?.first == 0) return null
         if (SPACE_GROUPED_SUFFIX_REGEX.find(rest)?.range?.first == 0 ||
             SEPARATOR_GROUPED_SUFFIX_REGEX.find(rest)?.range?.first == 0 ||
+            RANGE_SUFFIX_REGEX.find(rest)?.range?.first == 0 ||
+            RANGE_PREFIX_REGEX.containsMatchIn(
+                text.substring(0, candidate.span.first)) ||
             hasSpaceGroupedPrefix(text, candidate.span)
         ) {
             return null

@@ -177,11 +177,74 @@ pub(crate) fn server_addr_from_read<E>(
 /// path, userinfo, interior whitespace/control, a hostname with an
 /// empty DNS label (a leading or doubled dot -- no resolver answers
 /// a name with a zero-length label; a single trailing dot is a
-/// legitimate fully-qualified name and dials), or unbracketed
-/// IPv6 (which `TcpStream::connect` splits at the last colon and
-/// resolves as a hostname) can never connect, however long the
-/// client retries it.
+/// legitimate fully-qualified name and dials), an all-numeric host
+/// that is not a canonical IPv4 quad, or unbracketed IPv6 (which
+/// `TcpStream::connect` splits at the last colon and resolves as a
+/// hostname) can never connect, however long the client retries it.
+/// The all-numeric rule covers two failures with one grammar: an
+/// octet-overflow typo (`192.168.1.999`) names no host at all -- an
+/// all-numeric top label is not a DNS name -- while the shorthand
+/// (`192.168.1`, `192.168.257`), single-integer (`3232235777`) and
+/// leading-zero (`010.0.0.1`) forms are read inet_aton-style by
+/// `getaddrinfo`, dialling a different host than the stored digits
+/// name (and not even the same different host on every resolver:
+/// `010.0.0.1` is decimal to one, octal to another). On an unset-key
+/// LAN that is cleartext KDS/table/CRDT traffic to an unintended
+/// peer; on a keyed LAN it is a handshake that can never succeed
+/// against the desktop the operator meant. A trailing dot does not
+/// rescue a numeric host either: `192.168.1.50.` is neither the
+/// quad nor a name any resolver answers. A canonical quad (or
+/// bracketed IPv6) that names no single host is refused on the
+/// same grounds: unspecified and the `0.0.0.0/8` source-only range
+/// (a connect to either lands on this tablet, not the desktop --
+/// cleartext to whatever local service answers, on an unset-key
+/// LAN), the limited broadcast, multicast, and the reserved
+/// `240.0.0.0/4` block -- IANA-reserved and never assigned to a
+/// host, so no desktop can ever hold one -- including the
+/// IPv4-mapped spellings of each. IPv6 link-local `fe80::/10`
+/// is refused for a different reason: it names a peer only with
+/// a zone/scope id naming the interface, the stored grammar has
+/// no scope slot, and the dial path connects the string as-is,
+/// so no spelling of it can route to the desktop (zone-bearing
+/// forms fail the `Ipv6Addr` parse, and nothing in discovery or
+/// pairing produces one). The special IPv6 ranges are refused
+/// with the non-hosts above: documentation `2001:db8::/32`
+/// (RFC 3849, never assigned or routed), discard-only
+/// `100::/64` (RFC 6666, traffic dropped by design), and
+/// deprecated site-local `fec0::/10` (RFC 3879, withdrawn from
+/// assignment) -- no desktop can hold one, so a stored host
+/// there is a pairing that can never answer. Unique-local
+/// `fc00::/7` and global IPv6 still dial: they are where a real
+/// LAN peer legitimately lives. Loopback still dials (a
+/// same-device server is a real peer), a `.255` host still
+/// dials (directed broadcast cannot be told from a host without
+/// the subnet), and so do link-local `169.254.0.0/16` (a desktop
+/// whose DHCP failed self-assigns an APIPA address and is a real
+/// peer on the same link) and CGNAT `100.64.0.0/10` (where
+/// overlay networks address real peers): neither is a
+/// never-a-peer range, and refusing APIPA would kill LAN sync in
+/// exactly the degraded-network case this product must survive.
 fn dialable_server_addr(addr: &str) -> bool {
+    // An IPv4 address that names no single host: the 0.0.0.0/8
+    // source-only range (0.0.0.0 itself included), the limited
+    // broadcast, multicast, or the reserved 240.0.0.0/4 block
+    // (first octet >= 240; `Ipv4Addr::is_reserved` is unstable).
+    fn never_a_peer_v4(ip: std::net::Ipv4Addr) -> bool {
+        ip.octets()[0] == 0 || ip.is_broadcast() || ip.is_multicast() || ip.octets()[0] >= 240
+    }
+    // The IPv6 spellings of the same rule, plus the special
+    // ranges refused above: documentation 2001:db8::/32,
+    // discard-only 100::/64, deprecated site-local fec0::/10.
+    fn never_a_peer_v6(ip: std::net::Ipv6Addr) -> bool {
+        let segments = ip.segments();
+        ip.is_unspecified()
+            || ip.is_multicast()
+            || ip.is_unicast_link_local()
+            || (segments[0] == 0x2001 && segments[1] == 0x0db8)
+            || segments[..4] == [0x0100, 0, 0, 0]
+            || segments[0] & 0xffc0 == 0xfec0
+            || ip.to_ipv4_mapped().is_some_and(never_a_peer_v4)
+    }
     fn dialable_port(port: &str) -> bool {
         !port.is_empty()
             && port.bytes().all(|b| b.is_ascii_digit())
@@ -193,7 +256,8 @@ fn dialable_server_addr(addr: &str) -> bool {
     if let Some(rest) = addr.strip_prefix('[') {
         return match rest.split_once(']') {
             Some((host, suffix)) => {
-                host.parse::<std::net::Ipv6Addr>().is_ok()
+                host.parse::<std::net::Ipv6Addr>()
+                    .is_ok_and(|ip| !never_a_peer_v6(ip))
                     && suffix.strip_prefix(':').is_some_and(dialable_port)
             }
             None => false,
@@ -204,8 +268,25 @@ fn dialable_server_addr(addr: &str) -> bool {
             // One trailing dot is the FQDN root label; every label
             // before it must be non-empty.
             let labels = host.strip_suffix('.').unwrap_or(host);
-            !labels.is_empty()
-                && labels.split('.').all(|label| !label.is_empty())
+            let labels: Vec<&str> = labels.split('.').collect();
+            // An all-numeric host dials only as a canonical IPv4
+            // quad: four decimal octets, no leading zero unless
+            // the octet is zero itself, and no trailing dot. Every
+            // other all-numeric form is refused above.
+            let numeric_host = labels
+                .iter()
+                .all(|label| label.bytes().all(|b| b.is_ascii_digit()));
+            let canonical_quad = labels.len() == 4
+                && !host.ends_with('.')
+                && labels.iter().all(|octet| {
+                    (octet.len() == 1 || !octet.starts_with('0')) && octet.parse::<u8>().is_ok()
+                });
+            !labels.iter().any(|label| label.is_empty())
+                && (!numeric_host
+                    || (canonical_quad
+                        && host
+                            .parse::<std::net::Ipv4Addr>()
+                            .is_ok_and(|ip| !never_a_peer_v4(ip))))
                 && !host.contains(['/', '\\', '@', '#', '?', '[', ']'])
                 && dialable_port(port)
         }

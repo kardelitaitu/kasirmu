@@ -98,6 +98,19 @@ fn prune_expired_sessions_with_nothing_expired_removes_nothing() {
 }
 
 #[test]
+fn sweep_expired_sessions_prunes_a_healthy_store() {
+    let store = std::sync::RwLock::new(HashMap::from([
+        ("expired".to_string(), session(Some(1))),
+        ("live".to_string(), session(Some(i64::MAX))),
+    ]));
+
+    assert_eq!(sweep_expired_sessions(&store), 1);
+    let guard = store.read().expect("healthy store remains readable");
+    assert!(!guard.contains_key("expired"));
+    assert!(guard.contains_key("live"));
+}
+
+#[test]
 fn sweep_expired_sessions_recovers_a_poisoned_store_to_prune() {
     // Pruning is a removal path: it must recover from lock poison
     // like the state removal paths, not skip every cycle forever

@@ -249,6 +249,76 @@ fn a_malformed_server_addr_sits_the_pass_out() {
         "desktop..local:9180",
         "desktop.local..:9180",
         "...:9180",
+        // All-numeric hosts that are not a canonical IPv4 quad: an
+        // octet-overflow typo can never dial, and the shorthand /
+        // single-integer / leading-zero forms are parsed by
+        // getaddrinfo inet_aton-style, dialling a different host
+        // than the stored digits name (010.0.0.1 is 10.0.0.1 to one
+        // resolver and 8.0.0.1 to another).
+        "192.168.1.999:9180",
+        "999.1.1.1:9180",
+        "192.168.1:9180",
+        "192.168.257:9180",
+        "3232235777:9180",
+        "010.0.0.1:9180",
+        "192.168.01.1:9180",
+        "1.2.3.4.5:9180",
+        "192.168.1.50.:9180",
+        // Canonical quads / bracketed IPv6 that name no single host:
+        // unspecified and the 0.0.0.0/8 source-only range (a connect
+        // to either lands on this tablet, not the desktop), the
+        // limited broadcast, and multicast -- none can ever be the
+        // LAN peer, yet each counted as configured and was dialled
+        // forever. The IPv4-mapped spellings name the same
+        // non-hosts through the bracketed door.
+        "0.0.0.0:9180",
+        "0.1.2.3:9180",
+        "255.255.255.255:9180",
+        "224.0.0.1:9180",
+        "239.255.255.250:9180",
+        "[::]:9180",
+        "[ff02::1]:9180",
+        "[::ffff:0.0.0.0]:9180",
+        "[::ffff:255.255.255.255]:9180",
+        "[::ffff:224.0.0.1]:9180",
+        // The reserved 240.0.0.0/4 block (limited broadcast above is
+        // its top address): IANA-reserved, never assigned to a host,
+        // so no desktop can ever hold one -- a stored reserved host
+        // counted as configured and was dialled forever, identity
+        // minted, exactly like the non-hosts above. The mapped
+        // spelling names the same non-host through the bracket door.
+        "240.0.0.1:9180",
+        "250.1.2.3:9180",
+        "255.255.255.254:9180",
+        "[::ffff:240.0.0.1]:9180",
+        // IPv6 link-local fe80::/10 names a peer only together with
+        // a zone/scope id naming the interface -- the same address
+        // can exist on every link. The stored host:port grammar has
+        // no scope slot and the dial path connects the string as-is
+        // (scope 0), so a bare link-local host can never route to
+        // the desktop, yet it counted as configured and was dialled
+        // forever. Unlike APIPA IPv4, which needs no scope and
+        // stays dialable below, there is no spelling of this peer
+        // the tablet could actually reach: zone-bearing forms are
+        // refused too, since nothing in discovery or pairing ever
+        // produces one and the dial path could not honour it.
+        "[fe80::1]:9180",
+        "[febf::1]:9180",
+        "[fe80::1%en0]:9180",
+        "[fe80::1%25en0]:9180",
+        // Special IPv6 ranges that can never name the desktop:
+        // 2001:db8::/32 is reserved for documentation (RFC 3849) and
+        // is never assigned to a host or routed; 100::/64 is the
+        // discard-only prefix (RFC 6666), where traffic is silently
+        // dropped by design; fec0::/10 is deprecated site-local
+        // (RFC 3879), withdrawn from assignment. A stored host in
+        // any of them counted as configured and was dialled forever.
+        "[2001:db8::1]:9180",
+        "[2001:db8:ffff::1]:9180",
+        "[100::1]:9180",
+        "[100::dead:beef]:9180",
+        "[fec0::1]:9180",
+        "[feff::1]:9180",
     ] {
         let read: Result<Option<String>, String> = Ok(Some(malformed.to_string()));
         assert_eq!(
@@ -270,6 +340,36 @@ fn a_dialable_server_addr_is_kept_verbatim() {
         "desktop.local.:9180",
         "[::1]:9180",
         "[fd00::5]:9180",
+        // The rest of ULA fc00::/7 stays dialable too -- it is the
+        // private-LAN range a desktop may legitimately hold -- as
+        // do the global addresses just outside the documentation
+        // and discard-only prefixes refused above: the refusal is
+        // exactly those prefixes, not their neighbourhoods.
+        "[fc00::5]:9180",
+        "[fdff::5]:9180",
+        "[2001:db9::1]:9180",
+        "[100:0:0:1::1]:9180",
+        // Global unicast needs no scope either: only link-local
+        // is refused above, not IPv6 as a family.
+        "[2606:4700:4700::1111]:9180",
+        // Boundaries of the never-a-peer refusal stay dialable:
+        // loopback (a same-device server), the unicast address
+        // just below multicast, an IPv4-mapped unicast quad, and
+        // a .255 host -- directed broadcast cannot be told from a
+        // host without the subnet, so it is not refused.
+        "127.0.0.1:9180",
+        "223.255.255.255:9180",
+        "[::ffff:192.168.1.50]:9180",
+        "192.168.1.255:9180",
+        // Link-local and CGNAT stay dialable, deliberately: a
+        // desktop whose DHCP failed self-assigns an APIPA
+        // 169.254.0.0/16 address and is a real peer on the same
+        // link -- refusing it would kill LAN sync in exactly the
+        // degraded-network case an offline-first POS must survive
+        // -- and 100.64.0.0/10 is where overlay networks (Tailscale)
+        // address real peers. Neither is a never-a-peer range.
+        "169.254.10.20:9180",
+        "100.64.1.50:9180",
     ] {
         let read: Result<Option<String>, String> = Ok(Some(dialable.to_string()));
         assert_eq!(

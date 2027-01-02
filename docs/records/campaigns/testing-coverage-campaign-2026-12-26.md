@@ -21405,3 +21405,30 @@ Added `sign_binding_surfaces_keyring_read_failure` and `sign_binding_surfaces_ke
 Focused tests: 2/2 passed. Clean same-filter pair (`commands::terminals::tests`) passed 54 tests before and 56 after; `terminals.rs` moved from 419/477 (87.84%) to 421/477 (88.26%), identical denominator, +2 covered lines. Reports: `/Volumes/External/kasirmu-tmp/term132-before.json` and `/Volumes/External/kasirmu-tmp/term132-after.json`.
 
 Open objectives: continue improving test coverage.
+
+## Round 133 — terminal binding wrapper propagates keyring failures (2027-01-02, mobile)
+
+Added `run_set_device_binding_propagates_keyring_failure` and `run_set_device_binding_propagates_keyring_write_failure` to `apps/mobile-tauri/src/commands/terminals_tests.rs`. These drive the binding orchestration through terminal mirroring and assert both keyring failure mappings surface unchanged.
+
+Focused tests: 2/2 passed. Clean same-filter pair (`commands::terminals::tests`) passed 56 tests before and 58 after; `terminals.rs` moved from 421/477 (88.26%) to 422/477 (88.47%), identical denominator, +1 covered line. Reports: `/Volumes/External/kasirmu-tmp/term132b-before.json` and `/Volumes/External/kasirmu-tmp/term132b-after.json`.
+
+## Round 134 — updater records database write failures (2027-01-02, mobile)
+
+Added `record_verified_apk_rejects_an_untrusted_name_or_digest` coverage in `apps/mobile-tauri/src/commands/updater_tests.rs`. The test drops the `settings` table before a valid record attempt, proving the SQL failure is returned with the `Record verified APK` context, then restores migrations and retains the existing invalid-name and invalid-digest assertions.
+
+Focused test passed 1/1. A clean same-filter pair over `commands::updater::tests` passed 112 tests before and 112 after; `apps/mobile-tauri/src/commands/updater.rs` moved from 526/817 (64.38%) to 527/817 (64.50%), identical denominator, +1 covered line. Reports: `/Volumes/External/kasirmu-tmp/pair134-updater/before.json` and `/Volumes/External/kasirmu-tmp/pair134-updater/after.json`.
+
+Open objectives: continue improving test coverage.
+## Round 135 — healthy session sweep takes the non-poisoned lock path (2027-01-02, mobile)
+
+Added sweep_expired_sessions_prunes_a_healthy_store to apps/mobile-tauri/src/setup_daemons_tests.rs. The test uses a healthy RwLock<HashMap<...>>, verifies one expired session is removed, and confirms a live session remains; this covers the normal Ok(guard) branch alongside the existing poisoned-lock recovery test.
+
+Focused test passed 1/1. Clean archive pair filtered to setup_daemons::tests passed 11 tests before and 12 after; apps/mobile-tauri/src/setup_daemons.rs moved from 87/125 (69.60%) to 88/125 (70.40%), identical denominator, +1 covered line. Reports: /Volumes/External/kasirmu-tmp/daemon135-before.json and /Volumes/External/kasirmu-tmp/daemon135-after.json.
+
+## Round 137 — unusable boot lock refuses before restore (2027-01-02, mobile)
+
+Added `an_unusable_boot_lock_path_refuses_without_touching_the_request` to `apps/mobile-tauri/src/recovery_tests.rs`. The fixture occupies the boot lock path with a directory, proving `consume_pending_restore` returns `Outcome::Refused` before reading or swapping, leaves the live database byte-identical, and preserves the request for retry.
+
+Focused test passed 1/1. Clean archive pair filtered to `recovery::tests` passed 26 tests before and 27 after; `apps/mobile-tauri/src/recovery.rs` moved from 212/239 (88.70%) to 214/239 (89.54%), identical denominator, +2 covered lines. Reports: `/Volumes/External/kasirmu-tmp/recovery137-before.json` and `/Volumes/External/kasirmu-tmp/recovery137-after.json`.
+
+Open objectives: continue improving test coverage.

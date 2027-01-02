@@ -546,6 +546,16 @@ fn sql_regex(pattern: &'static str) -> Regex {
 /// Returns `Ok(())` if validation passes, or `Err(PluginError::PermissionDenined)`
 /// with a descriptive message.
 pub fn validate_sql(sql: &str, prefix: &str) -> Result<(), PluginError> {
+    // SQLite's tokenizer skips a U+FEFF byte-order mark between
+    // tokens, so `\u{feff}ROLLBACK` and `SELECT \u{feff}readfile(..)`
+    // execute as their BOM-free spellings. The lexical scans below
+    // read the BOM's UTF-8 bytes as identifier characters and would
+    // fuse it into the following word, hiding the verb, function or
+    // keyword from every scan. Read it as the whitespace the engine
+    // treats it as, in the validation copy only — execution still
+    // receives the original statement, and a BOM inside a string
+    // literal is blanked as data below either way.
+    let sql = &sql.replace('\u{feff}', " ");
     // Normalise BEFORE keyword checks: SQLite accepts any whitespace run
     // or a comment between the words of a multi-word keyword, so
     // double-space, comment and newline forms must
@@ -1131,6 +1141,16 @@ fn extract_table_references(sql: &str) -> Vec<String> {
     // namespace to a core table unchecked.
     extract_references_tables(sql, &mut tables);
 
+    // Pattern 11: schema-qualified INTO / UPDATE / TABLE targets.
+    // The regexes above capture only the first identifier, so
+    // `INSERT INTO plugin_test_main.sales ...` named only the
+    // prefixed schema and the core table behind it passed the
+    // prefix loop unchecked -- live the moment a host attaches a
+    // database under a plugin-prefixed schema name. A lexical scan
+    // of those three target positions names both parts, like the
+    // FROM/JOIN and REFERENCES operands already do.
+    extract_target_operands(sql, &mut tables);
+
     // Remove duplicates while preserving order
     let mut seen = std::collections::HashSet::new();
     tables.retain(|t| seen.insert(t.clone()));
@@ -1138,33 +1158,9 @@ fn extract_table_references(sql: &str) -> Vec<String> {
     tables
 }
 
-/// Name every foreign-key parent a REFERENCES clause binds, column-
-/// constraint and table-constraint forms alike. Lexical scan skipping
-/// string literals (the word REFERENCES inside a value is data, not a
-/// clause); the operand goes through `push_table_operand`, so a
-/// schema-qualified parent records both names like a FROM operand.
-fn extract_references_tables(sql: &str, tables: &mut Vec<String>) {
-    let bytes = sql.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\'' => i = skip_string_literal(bytes, i),
-            b if is_ident_start(b) => {
-                let end = ident_end(bytes, i);
-                if sql[i..end].eq_ignore_ascii_case("REFERENCES") {
-                    let start = skip_ws(bytes, end);
-                    if start < bytes.len() && is_ident_start(bytes[start]) {
-                        let table_end = ident_end(bytes, start);
-                        i = push_table_operand(sql, start, table_end, &[], tables);
-                        continue;
-                    }
-                }
-                i = end;
-            }
-            _ => i += 1,
-        }
-    }
-}
+#[path = "db_operands.rs"]
+mod operands;
+use operands::{extract_references_tables, extract_target_operands};
 
 /// Name every table a FROM/JOIN clause comma-joins, including the ones
 /// the extraction regexes miss.

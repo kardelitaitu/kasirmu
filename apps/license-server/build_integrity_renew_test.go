@@ -178,3 +178,32 @@ func TestDeviceHasFingerprintMismatch_FailsOpenOnEveryUncertainty(t *testing.T) 
 		t.Error("a stored mismatch must refuse this device")
 	}
 }
+
+// Machine identity is case-folded everywhere else it names a seat:
+// activate canonicalizes machine_id (trim + lowercase) and /status
+// folds before recordBuildIntegrity stores the verdict, so the stored
+// mismatch names the lowercase id. The renewal lookup trimmed but did
+// not fold, so the same tampered device asking to renew under an
+// uppercase spelling of its own id missed its stored mismatch and
+// renewed — the §2.5 refusal evaded by respelling the identity it
+// keys on. The lookup must fold case exactly like the writer side.
+func TestRenewHandler_UppercaseMachineIDStillRefusedForMismatch(t *testing.T) {
+	resetRateLimiters()
+	runScenario(t, &tests.ApiScenario{
+		Method: "POST",
+		URL:    "/api/v1/license/renew",
+		Body: strings.NewReader(`{
+			"tenant_id": "casefoldtenant1",
+			"key": "OZ-RENEW-KEY",
+			"machine_id": "TAMPERED-DEVICE"
+		}`),
+		Headers:         map[string]string{"Authorization": "Bearer casefoldapikey01"},
+		ExpectedStatus:  401,
+		ExpectedContent: []string{`invalid api_key or tenant is not active`},
+		BeforeTestFunc: func(t testing.TB, app *tests.TestApp, e *core.ServeEvent) {
+			tt := t.(*testing.T)
+			seedTenant(tt, app, "casefoldtenant1", "casefoldapikey01", "active")
+			seedBuildIntegrityReport(tt, app, "casefoldtenant1", "tampered-device", buildVerdictMismatch)
+		},
+	})
+}

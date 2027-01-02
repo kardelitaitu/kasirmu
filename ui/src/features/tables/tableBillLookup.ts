@@ -1,0 +1,19 @@
+import type { HeldCartRow } from '@/api/sales';
+import { bareTableNumber, heldCartLabel, matchesTableBill } from '@/features/sales/utils/tableLabel';
+import { getReservationDetails, type ReservationDetails } from './tableReservationDetails';
+
+export function findTableBill(openBills: HeldCartRow[], tableName: string): HeldCartRow | undefined {
+  return openBills.find((bill) => matchesTableBill(bill, tableName));
+}
+
+export function findTableReservation(openBills: HeldCartRow[], tableName: string): ReservationDetails | null {
+  return getReservationDetails(findTableBill(openBills, tableName));
+}
+
+export function tableBillLabel(tableName: string, customerName?: string): string {
+  return heldCartLabel(tableName, customerName) ?? `Table ${tableName}`;
+}
+
+export function tableCustomerName(tableName: string, customerName?: string): string {
+  return customerName || (tableName ? `Table ${bareTableNumber(tableName)}` : '');
+}
