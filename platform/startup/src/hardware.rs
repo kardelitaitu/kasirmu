@@ -353,11 +353,19 @@ pub async fn register_card_terminals(
             ));
             continue;
         };
-        let info = DeviceInfo::new(
-            row.vendor.clone().unwrap_or_else(|| "unknown".into()),
-            row.model.clone().unwrap_or_else(|| "card".into()),
-            normalized_terminal_address(&connection),
-        );
+        let vendor = row
+            .vendor
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("unknown");
+        let model = row
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("card");
+        let info = DeviceInfo::new(vendor, model, normalized_terminal_address(&connection));
         // The earliest-created *registrable* row claims the default id, not
         // merely the first one offered. An unpairable row cannot claim it at
         // all — the `continue` above has already skipped it — so a dead row

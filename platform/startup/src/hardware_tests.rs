@@ -446,6 +446,26 @@ async fn register_bootstrap_registers_terminals_without_a_profile() {
 }
 
 #[tokio::test]
+async fn card_terminal_metadata_trims_vendor_and_model_like_connection_metadata() {
+    let registry = DriverRegistry::default();
+    let mut terminal = row("t-meta", "wired", "serial", " COM3 ");
+    terminal.vendor = Some("  ingenico  ".into());
+    terminal.model = Some("  iPP320  ".into());
+
+    let report = register_card_terminals(&registry, &[terminal]).await;
+    assert!(report.ok(), "{report}");
+    let info = registry
+        .terminal("t-meta")
+        .await
+        .expect("registered")
+        .device_info()
+        .clone();
+    assert_eq!(info.vendor, "ingenico");
+    assert_eq!(info.model, "iPP320");
+    assert_eq!(info.serial, "COM3");
+}
+
+#[tokio::test]
 async fn a_wired_row_is_reachable_under_its_own_id_and_under_default() {
     let registry = DriverRegistry::default();
     let rows = [row("t-1", "wired", "serial", "COM3")];
