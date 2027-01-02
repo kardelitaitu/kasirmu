@@ -7,6 +7,10 @@ export function cartLinesMinorUnits(lines: CartLine[]): number {
   return lines.reduce((sum, line) => sum + (line.unit_price?.minor_units ?? 0) * (line.qty ?? 0), 0);
 }
 
+export function deductionLocationField(locationId: string | null | undefined): { deduction_location_id: string } | Record<string, never> {
+  return locationId ? { deduction_location_id: locationId } : {};
+}
+
 export function heldCartCurrency(currency: string | null | undefined, storeCurrency: string): string {
   return currency || storeCurrency;
 }

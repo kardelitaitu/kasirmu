@@ -92,7 +92,7 @@ import { useTabLeases } from '@/features/sales/hooks/useTabLeases';
 import { bareTableNumber } from '@/features/sales/utils/tableLabel';
 import { buildPreCheckoutBillReceipt } from '@/features/sales/payment/completedSale';
 import { mergePriceConflict, MERGE_PRICE_CONFLICT_IDS, readHeldCartPriceSettings } from './heldCartMergePricing';
-import { combinedIncludedTaxMinor, heldCartReceiptAmounts, cartLinesMinorUnits, heldCartCurrency } from './tableReceiptAmounts';
+import { combinedIncludedTaxMinor, heldCartReceiptAmounts, cartLinesMinorUnits, heldCartCurrency, deductionLocationField } from './tableReceiptAmounts';
 import './TableManagementScreen.css';
 
 export type { TableModalState, TableReservationModalState } from './tableModalState';
@@ -622,7 +622,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         currency: heldCartCurrency(full.currency, storeCurrency),
         bill_type: 'open_bill',
         customer_name: tableCustomerName(destTable.name, parsed.customerName),
-        ...(full.deduction_location_id ? { deduction_location_id: full.deduction_location_id } : {}),
+        ...deductionLocationField(full.deduction_location_id),
       });
 
       // Only now is it safe to remove the old record: the bill exists under the new
@@ -794,7 +794,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         currency: combinedCurrency,
         bill_type: 'open_bill',
         customer_name: mergedCustomer,
-        ...(deductionLocationId ? { deduction_location_id: deductionLocationId } : {}),
+        ...deductionLocationField(deductionLocationId),
       });
 
       // The combined bill now exists, so removing the two sources is safe: a failure
@@ -1018,7 +1018,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
             currency: resFull?.currency || storeCurrency,
             bill_type: 'open_bill',
             customer_name: customerName,
-            ...(resFull?.deduction_location_id ? { deduction_location_id: resFull.deduction_location_id } : {}),
+            ...deductionLocationField(resFull?.deduction_location_id),
           });
           // The seated bill exists now, so removing the reservation cannot lose data.
           await deleteHeldCartScoped(sessionToken, reservationBill.id);
