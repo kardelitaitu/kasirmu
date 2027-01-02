@@ -31,6 +31,7 @@ import { TableCapacityBadge } from './TableCapacityBadge';
 import { TableIdentityLabel } from './TableIdentityLabel';
 import { TableStatusLabel } from './TableStatusLabel';
 import { TableResizeHandle } from './TableResizeHandle';
+import { getTableBillTiming } from './tableBillTiming';
 import { TableReservationBadge } from './TableReservationBadge';
 import { TableJoinedBadge } from './TableJoinedBadge';
 import { TableBillBadge } from './TableBillBadge';
@@ -2074,11 +2075,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           const w = Math.max(t.width ?? 8, 2);
           const h = Math.max(t.height ?? 8, 2);
           const bill = getTableBill(t.name);
-          const elapsedMinutes = bill?.created_at
-            ? Math.max(0, Math.floor((Date.now() - new Date(bill.created_at).getTime()) / 60000))
-            : null;
-          const isSlaWarn = elapsedMinutes !== null && elapsedMinutes >= 60;
-          const isSlaCritical = elapsedMinutes !== null && elapsedMinutes >= 90;
+          const { elapsedMinutes, isSlaWarn, isSlaCritical } = getTableBillTiming(bill?.created_at);
           const reservation = t.status === 'reserved' ? getTableReservation(t.name) : null;
           const joinedTable = getTableJoined(t.name);
           const isArrangeSelected = arrangeMode && arrangeSelectedTableId === t.id;
