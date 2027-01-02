@@ -1240,7 +1240,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     setTables((prev) => restoreCollections(prev, tablePool).tables);
     setTablePool((prev) => restoreCollections(tables, prev).tablePool);
     tablesRef.current = restoreCollections(tablesRef.current, tablePool).tables;
-  }, []);
+  }, [tablePool, tables]);
 
   const handleUpdateArrangeShape = useCallback(async (newShape: string) => {
     if (!sessionToken || !arrangeSelectedTableId) return;
