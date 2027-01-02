@@ -243,12 +243,25 @@ pub fn validate_issue_input(input: &IssueGiftCardInput) -> Result<String, GiftCa
 }
 
 /// Validate a redemption amount: stored value only ever leaves by a
-/// positive amount.
+/// positive amount, and one tender leg is bounded by the same money
+/// ceiling as the minting doors (issue/top-up) — a balance inflated
+/// past the ceiling in ceiling-sized pieces (or carried in on a
+/// corrupt/synced row) redeems in ceiling-sized legs, never one
+/// oversized leg. The replay and due doors compose this door, so an
+/// oversized debit is refused on retry too.
 pub fn validate_redeem_amount(amount_minor: i64) -> Result<(), GiftCardRefusal> {
     if amount_minor <= 0 {
         return Err(GiftCardRefusal::validation(
             "amount_minor",
             "redemption amount must be positive",
+        ));
+    }
+    if !minor_within_ceiling(amount_minor) {
+        return Err(GiftCardRefusal::validation(
+            "amount_minor",
+            format!(
+                "redemption amount {amount_minor} exceeds the maximum of {MAX_MINOR_UNITS} minor units"
+            ),
         ));
     }
     Ok(())

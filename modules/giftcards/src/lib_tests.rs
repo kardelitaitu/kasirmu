@@ -1205,8 +1205,9 @@ fn card_for_redemption_door_order_and_balance_boundary() {
         GiftCardRefusal::CurrencyMismatch("IDR".into(), "idr".into())
     );
 
-    // The amount door itself: non-positive refuses, any positive
-    // amount passes this door (balance/due doors bound it later).
+    // The amount door itself: non-positive refuses, and so does any
+    // amount past the money ceiling (balance/due doors bound the
+    // rest later).
     for amount in [0, -1, i64::MIN] {
         assert_eq!(
             refusal_field(models::validate_redeem_amount(amount)),
@@ -1215,7 +1216,12 @@ fn card_for_redemption_door_order_and_balance_boundary() {
         );
     }
     assert!(models::validate_redeem_amount(1).is_ok());
-    assert!(models::validate_redeem_amount(i64::MAX).is_ok());
+    assert!(models::validate_redeem_amount(1_000_000_000_000).is_ok());
+    assert_eq!(
+        refusal_field(models::validate_redeem_amount(i64::MAX)),
+        "amount_minor",
+        "amount past the money ceiling refuses"
+    );
 }
 
 #[test]
@@ -1559,11 +1565,23 @@ fn redemption_replay_refuses_non_debit_stored_deltas() {
     }
 
     // Debit boundaries still honour exactly: the smallest debit and
-    // the largest representable one, each only at its own amount.
+    // the largest within-ceiling one, each only at its own amount.
+    // A debit past the money ceiling refuses even at its exact
+    // amount, so an oversized leg cannot replay.
     models::validate_replay_amount(-1, 1, "sale-1", "IDR")
         .expect("smallest debit replays at its exact amount");
-    models::validate_replay_amount(-i64::MAX, i64::MAX, "sale-1", "IDR")
-        .expect("largest debit replays at its exact amount");
+    models::validate_replay_amount(-1_000_000_000_000, 1_000_000_000_000, "sale-1", "IDR")
+        .expect("largest within-ceiling debit replays at its exact amount");
+    assert_eq!(
+        refusal_field(models::validate_replay_amount(
+            -i64::MAX,
+            i64::MAX,
+            "sale-1",
+            "IDR"
+        )),
+        "amount_minor",
+        "debit past the money ceiling refuses at its exact amount"
+    );
     assert_eq!(
         refusal_field(models::validate_replay_amount(
             -i64::MAX,
@@ -3188,30 +3206,22 @@ fn issue_door_admits_invisible_or_control_only_created_by() {
 }
 
 #[test]
-fn redemption_doors_never_bound_a_single_tender_against_the_money_ceiling() {
-    // Hazard pin, exit-door twin of the cumulative top-up hazard
-    // above: the money ceiling (1e12 minor units) is the ingest
-    // bound for ONE money amount -- a tender leg included -- and
-    // both minting doors enforce it per amount, but no redemption
-    // door enforces it at all. The amount door checks only the
-    // sign, the card door only that the balance covers the amount,
-    // and the due door only that the sale owes it. So stored value
-    // inflated past the ceiling in ceiling-sized top-up pieces (or
-    // carried in on a corrupt/synced row) can leave in a SINGLE
-    // tender past the ceiling whenever the sale total is likewise
-    // past it, booking a payment leg every aggregate that assumes
-    // the ceiling then has to absorb. The replay door honours the
-    // same oversized debit on retry, so the oversized leg is also
-    // the idempotent outcome. The durable fix caps the redemption
-    // amount at the ceiling in the amount door, exactly as its
-    // top-up twin does (a balance past the ceiling then redeems in
-    // ceiling-sized legs, never one oversized leg); when it lands,
-    // the Ok assertions below must flip deliberately.
+fn redemption_doors_bound_a_single_tender_against_the_money_ceiling() {
+    // Refusal pin (flipped from the hazard pin that admitted this):
+    // the money ceiling (1e12 minor units) is the ingest bound for
+    // ONE money amount -- a tender leg included. The minting doors
+    // enforce it per amount, and the redemption amount door now does
+    // too, exactly as its top-up twin does. Stored value inflated
+    // past the ceiling in ceiling-sized top-up pieces (or carried in
+    // on a corrupt/synced row) therefore redeems in ceiling-sized
+    // legs, never one oversized leg booking a payment leg every
+    // aggregate that assumes the ceiling then has to absorb. The
+    // replay and due doors compose the amount door, so an oversized
+    // debit is refused on retry as well.
     let ceiling = 1_000_000_000_000_i64;
     let oversized = 2 * ceiling;
 
-    // Minting twins refuse one minor unit past the ceiling, so the
-    // admission below is specifically the redemption doors.
+    // Minting twins refuse one minor unit past the ceiling.
     assert_eq!(
         refusal_field(models::validate_top_up_amount(ceiling + 1)),
         "amount_minor",
@@ -3231,46 +3241,60 @@ fn redemption_doors_never_bound_a_single_tender_against_the_money_ceiling() {
         "issue door caps at the ceiling"
     );
 
-    // Every redemption door admits the oversized tender when the
-    // balance and the sale total both cover it: amount, card, sale
-    // scope, and due derivation alike.
-    assert!(
-        models::validate_redeem_amount(oversized).is_ok(),
-        "hazard: redemption amount door admits {oversized}"
+    // The redemption amount door refuses the oversized tender even
+    // when the balance and the sale total both cover it, and the
+    // composed checkout doors, due door, and replay door refuse it
+    // through that same door.
+    assert_eq!(
+        refusal_field(models::validate_redeem_amount(oversized)),
+        "amount_minor",
+        "redemption amount door caps at the ceiling"
+    );
+    assert_eq!(
+        refusal_field(models::validate_redeem_amount(ceiling + 1)),
+        "amount_minor",
+        "one minor unit past the ceiling refuses"
     );
     let inflated = gift_card(oversized, "active", None);
     let sale = settlement_row(oversized);
-    assert!(
-        models::validate_card_for_redemption(&inflated, oversized, Some("IDR")).is_ok(),
-        "hazard: card door admits a tender past the ceiling"
-    );
-    assert!(
-        models::validate_sale_for_redemption(&sale, "sale-1", "IDR", None).is_ok(),
-        "hazard: sale door admits a sale total past the ceiling"
+    assert_eq!(
+        refusal_field(models::validate_redemption_due(
+            oversized, &sale, "sale-1", 0, 0, 0, 0
+        )),
+        "amount_minor",
+        "due door refuses a tender past the ceiling"
     );
     assert_eq!(
-        models::validate_redemption_due(oversized, &sale, "sale-1", 0, 0, 0, 0).unwrap(),
-        oversized,
-        "hazard: due door derives a due past the ceiling"
+        refusal_field(attempt_redemption(
+            &inflated,
+            oversized,
+            Some("IDR"),
+            &sale,
+            0
+        )),
+        "amount_minor",
+        "composed checkout doors refuse one oversized tender"
     );
-    attempt_redemption(&inflated, oversized, Some("IDR"), &sale, 0)
-        .expect("hazard: composed checkout doors admit one oversized tender");
+    assert_eq!(
+        refusal_field(models::validate_replay_amount(
+            -oversized, oversized, "sale-1", "IDR"
+        )),
+        "amount_minor",
+        "replay door refuses the oversized debit on retry"
+    );
 
-    // The oversized debit is also the replayable outcome: an exact
-    // retry of it is honoured, so the leg cannot be shrunk to the
-    // ceiling after the fact.
-    models::validate_replay_amount(-oversized, oversized, "sale-1", "IDR")
-        .expect("hazard: replay door honours the oversized debit");
-
-    // Controls: the doors are not blanket Ok -- they bound by
-    // balance and due exactly, just never by the ceiling. One
-    // minor unit past a ceiling-sized balance refuses on the
-    // balance, and past a ceiling-sized due refuses on the amount,
-    // while a tender of exactly the ceiling passes every door.
+    // Controls: the ceiling is inclusive, and the other doors still
+    // bound by balance and due exactly. A tender of exactly the
+    // ceiling passes every door (so an inflated balance still
+    // redeems, in ceiling-sized legs); one minor unit past a
+    // ceiling-sized balance refuses on the balance at the card
+    // door, which itself takes no ceiling view.
     let at_ceiling = gift_card(ceiling, "active", None);
     let ceiling_sale = settlement_row(ceiling);
     attempt_redemption(&at_ceiling, ceiling, Some("IDR"), &ceiling_sale, 0)
         .expect("a tender of exactly the ceiling is admitted");
+    models::validate_replay_amount(-ceiling, ceiling, "sale-1", "IDR")
+        .expect("a ceiling-sized debit replays at its exact amount");
     assert_eq!(
         refusal_field(models::validate_card_for_redemption(
             &at_ceiling,
@@ -3278,20 +3302,7 @@ fn redemption_doors_never_bound_a_single_tender_against_the_money_ceiling() {
             Some("IDR")
         )),
         "current_balance_minor",
-        "card door bounds by balance, not by the ceiling"
-    );
-    assert_eq!(
-        refusal_field(models::validate_redemption_due(
-            ceiling + 1,
-            &ceiling_sale,
-            "sale-1",
-            0,
-            0,
-            0,
-            0
-        )),
-        "amount_minor",
-        "due door bounds by the sale total, not by the ceiling"
+        "card door bounds by balance"
     );
     assert_eq!(
         refusal_field(models::validate_replay_amount(
@@ -3301,6 +3312,6 @@ fn redemption_doors_never_bound_a_single_tender_against_the_money_ceiling() {
             "IDR"
         )),
         "amount_minor",
-        "replay still honours only the exact oversized amount"
+        "replay refuses a near-oversized amount too"
     );
 }
