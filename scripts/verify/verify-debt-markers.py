@@ -113,16 +113,21 @@ SKIP_PREFIXES = tuple(d + "/" for d in SKIP_DIRS)
 # The ID is OPTIONAL: a bare "TODO: do the thing" is a live note to a human and
 # has no pointer to resolve, so it is inventoried, never failed.
 #
-# The separator is a SPACE or nothing -- never a hyphen, and never an underscore.
+# The separator is a SPACE, a COLON, or nothing -- never a hyphen, and never an
+# underscore. The colon was missing for the gate's whole first life, which
+# meant the most conventional spelling of all, "TODO: 2a", was read straight
+# past: a dangling pointer written the ordinary way inventoried as nothing.
+# A colon followed by prose ("TODO: tidy this") still carries no ID, because
+# the ID shape itself is what refuses it, not the separator.
 # That single choice is what keeps the gate quiet on the tree it ships against:
 # "TODO-shadow-audit.md" is a filename, "TODO - Analytics JSX" is a heading and
 # "TODO/allowlist in an audit note" is a slash, none of which is a debt pointer.
 #
 # A word boundary before the ID is NOT enough for the alphabetic branch, because
 # Python and Rust both treat "_" as a word character. Requiring the separator to
-# be a space or a close-paren is what makes that branch safe.
+# be a space, a colon or a close-paren is what makes that branch safe.
 MARKER_ID = r"(?:\d+(?:\.\d+)*[a-z]?|[A-Z]-\d+|[A-Z][A-Z0-9]*(?:\.\d+)?)"
-MARKER_RE = re.compile(r"\bTODO\b[ \t]*(?:\(\s*|\s)(?P<id>" + MARKER_ID + r")(?=[\s).,:/]|$)")
+MARKER_RE = re.compile(r"\bTODO\b[ \t]*(?:\(\s*|:[ \t]*\(?[ \t]*|\s)(?P<id>" + MARKER_ID + r")(?=[\s).,:/!;\]}>\"*?']|$)")
 
 # A definition: a line that ASSIGNS an ID. The discriminator that does all the
 # work is a structural mark the line OWNS -- a heading dash, a bullet, or a list
@@ -633,6 +638,37 @@ def self_test() -> int:
                   and markers_in("// TODO 2a\n", "scripts/verify-anything.py")
                   and is_citation("scripts/verify/verify-debt-markers.py") and
                   not is_citation("scripts/verify/verify-runner-claims.py")))
+
+    # 11. The colon spelling. "TODO: 2a" is the most conventional TODO shape
+    #     there is, and the separator rule above (space or close-paren) read
+    #     straight past it: a dangling pointer written the ordinary way was
+    #     inventoried as nothing at all. The parenthesised-after-colon and
+    #     no-space spellings are the same pointer. The guards are the other
+    #     half: a colon followed by prose is still a bare TODO, not a pointer.
+    cases.append(("a colon-separated ID is a marker, colon prose is not",
+                  [m["id"] for m in markers_in("// TODO: 9z wire it\n",
+                                               "crates/x/src/a.rs")] == ["9z"] and
+                  [m["id"] for m in markers_in("// TODO: (9z) wire it\n",
+                                               "crates/x/src/a.rs")] == ["9z"] and
+                  [m["id"] for m in markers_in("// TODO:9z wire it\n",
+                                               "crates/x/src/a.rs")] == ["9z"] and
+                  markers_in("// TODO: tidy this up\n",
+                             "crates/x/src/a.rs") == [] and
+                  markers_in("// TODO: Refactor the parser\n",
+                             "crates/x/src/a.rs") == []))
+
+    # 12. The terminator set. An ID followed by "!", ";", "]", "}" or a
+    #     markdown bold close was not a marker either, so "**TODO 9z**" in a
+    #     plan and "[TODO 9z]" in a comment both evaded. The backtick case
+    #     above stays excluded on purpose: a backtick-quoted citation is
+    #     describing a marker, not asserting one.
+    cases.append(("an ID closed by punctuation or bold is still a marker",
+                  all([m["id"] for m in markers_in(
+                      "// TODO 9z%s wire it\n" % punct,
+                      "crates/x/src/a.rs")] == ["9z"]
+                      for punct in ("!", ";", "]", "}", "?", "*")) and
+                  [m["id"] for m in markers_in("**TODO 9z** wire it\n",
+                                               "docs/plan.md")] == ["9z"]))
 
     bad = [name for name, ok in cases if not ok]
 
