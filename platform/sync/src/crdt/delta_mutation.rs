@@ -43,7 +43,7 @@ use super::lamport::LamportClock;
 ///
 /// Two deltas with the same `movement_id` are the *same* movement, not two
 /// movements — replaying one must not apply twice.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DeltaMutation {
     /// Stable identity of the movement. The idempotency key.
     pub movement_id: String,
@@ -55,6 +55,48 @@ pub struct DeltaMutation {
     pub terminal_id: String,
     /// Logical timestamp used to order application.
     pub clock: LamportClock,
+}
+
+#[derive(Deserialize)]
+struct DeltaMutationWire {
+    movement_id: String,
+    sku: String,
+    quantity: i64,
+    terminal_id: String,
+    clock: LamportClock,
+}
+
+impl<'de> Deserialize<'de> for DeltaMutation {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let wire = DeltaMutationWire::deserialize(deserializer)?;
+        for (field, identity) in [
+            ("movement_id", wire.movement_id.as_str()),
+            ("sku", wire.sku.as_str()),
+        ] {
+            if identity.trim().is_empty() {
+                return Err(serde::de::Error::custom(format!(
+                    "{field} must not be empty"
+                )));
+            }
+        }
+        classify_identity(&wire.terminal_id)
+            .map_err(|_| serde::de::Error::custom("terminal_id is malformed"))?;
+        if wire.terminal_id != wire.clock.terminal_id() {
+            return Err(serde::de::Error::custom(
+                "terminal_id does not match clock.terminal_id",
+            ));
+        }
+        Ok(Self {
+            movement_id: wire.movement_id,
+            sku: wire.sku,
+            quantity: wire.quantity,
+            terminal_id: wire.terminal_id,
+            clock: wire.clock,
+        })
+    }
 }
 
 impl DeltaMutation {

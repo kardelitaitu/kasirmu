@@ -375,3 +375,15 @@ fn delta_wire_rejects_terminal_id_mismatch_with_clock() {
     });
     assert!(DeltaMutation::try_from_json(&payload).is_err());
 }
+
+#[test]
+fn direct_serde_rejects_terminal_id_mismatch_with_clock() {
+    let payload = json!({
+        "movement_id": "m1",
+        "sku": "SKU-A",
+        "quantity": 1,
+        "terminal_id": "t2",
+        "clock": { "counter": 1, "terminal_id": "t1" }
+    });
+    assert!(serde_json::from_value::<DeltaMutation>(payload).is_err());
+}
