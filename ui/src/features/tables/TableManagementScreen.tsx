@@ -611,11 +611,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       // stops a second attempt being issued from a view the backend has moved on from.
       // The duplicate itself is the documented, hand-resolvable trade of the
       // create-first order — this is about not hiding it.
-      try {
-        await loadTables();
-      } catch {
-        // The refresh is best-effort; the toast below already reports the failure.
-      }
+      await refreshTablesBestEffort(loadTables);
       setMoveTableModal(null);
       closeDetail();
       addToast({
