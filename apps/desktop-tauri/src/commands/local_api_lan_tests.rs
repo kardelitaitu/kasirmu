@@ -2169,3 +2169,105 @@ async fn lan_export_cert_refuses_when_primary_moves_after_gate() {
     let again = export_cert_door(&state, "editor-token").await.unwrap();
     assert_eq!(again.fingerprint_sha256, cert.fingerprint_sha256);
 }
+
+/// The `discovery_toggled` audit is the last unbound security
+/// emit on the LAN doors: `persist_lan` re-resolved the served
+/// store instead of naming the store the save's gate judged.
+/// Disabling a listener still serving the authorized store stays
+/// legitimate after the primary moves (the gate judges the store
+/// actually served, and the returned status is bound), but the
+/// toggle audit must land in that store — not in the foreign
+/// branch that became primary, whose trail would claim a
+/// discovery change its operators never made while the acting
+/// branch's trail shows nothing.
+#[tokio::test]
+async fn discovery_toggle_audit_binds_to_authorized_store() {
+    let Some((bind, port)) = assigned_bind_and_port() else {
+        eprintln!("no assigned private interface; skipping discovery-audit arm");
+        return;
+    };
+    let (app, _scratch) = lan_app().await;
+    let state = app.state::<crate::state::AppState>();
+    {
+        let db = state.db.lock().await;
+        kasirmu_core::Settings::set(&db, "local_api.store_id", "").unwrap();
+    }
+    // Listener serving store-1, discovery off.
+    let status = update_config_door(
+        &state,
+        "branch-token",
+        true,
+        Some(bind.clone()),
+        port,
+        Some(false),
+        Some(LanTierAccess::ReadWrite),
+    )
+    .await
+    .unwrap();
+    assert!(status.running && !status.discovery_enabled, "{status:?}");
+    assert_eq!(status.store_id, "store-1");
+    // Settle the handle sink's lan_enabled row first: two audit
+    // writers racing one store DB can lose a row to a snapshot
+    // busy error, which is the best-effort emit's known limit,
+    // not what this test judges.
+    let kinds = audit_kinds(&state, "store-1", "lan_enabled").await;
+    assert!(
+        kinds.iter().any(|d| d.contains("lan_enabled")),
+        "lan_enabled row missing: {kinds:?}"
+    );
+
+    // Primary moves to store-b while the listener still serves
+    // store-1; the branch editor disables their own listener and
+    // toggles discovery intent on in the same save (LAN off, so
+    // nothing advertises).
+    {
+        let db = state.db.lock().await;
+        db.execute_batch(
+            "UPDATE locations SET is_primary = 0;
+             UPDATE locations SET is_primary = 1 WHERE id = 'store-b';",
+        )
+        .unwrap();
+    }
+    let status = update_config_door(
+        &state,
+        "branch-token",
+        false,
+        Some(bind),
+        port,
+        Some(true),
+        Some(LanTierAccess::ReadWrite),
+    )
+    .await
+    .unwrap();
+    assert!(!status.enabled && !status.running, "{status:?}");
+    assert!(status.discovery_enabled, "{status:?}");
+    assert_eq!(status.store_id, "store-1");
+
+    let kinds = audit_kinds(&state, "store-1", "discovery_toggled").await;
+    assert!(
+        kinds.iter().any(|d| d.contains("discovery_toggled")),
+        "discovery_toggled row missing from the authorized store: {kinds:?}"
+    );
+    // The emit flushes before the door returns, so a row in the
+    // foreign branch would already be visible here.
+    let foreign = {
+        let (conn, _path) =
+            local_api::open_api_store_connection(&state.db_manager, "store-b").unwrap();
+        let conn = conn.lock().await;
+        let mut stmt = conn
+            .prepare(
+                "SELECT details FROM audit_log WHERE action = 'local_api.lan_security' ORDER BY rowid",
+            )
+            .unwrap();
+        let rows: Vec<String> = stmt
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        rows
+    };
+    assert!(
+        !foreign.iter().any(|d| d.contains("discovery_toggled")),
+        "discovery_toggled audited into the foreign primary: {foreign:?}"
+    );
+}

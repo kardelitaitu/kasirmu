@@ -384,7 +384,12 @@ pub(crate) async fn boot_start_lan(state: &AppState, image_dir: PathBuf) {
 /// Persist a LAN save; a discovery toggle change that actually
 /// persisted audits `discovery_toggled` (ADR-88 D7/D8) — every
 /// caller is a save success path, so a refused/rolled-back save
-/// never claims a toggle happened.
+/// never claims a toggle happened. The audit is bound to
+/// `authorized_store`, the store the save's gate judged:
+/// re-resolving here would audit the toggle into a foreign
+/// branch that became primary while the listener still served
+/// the authorized store (the disable/same-config saves stay
+/// legitimate then, and their status is bound the same way).
 async fn persist_lan(
     state: &AppState,
     enabled: bool,
@@ -392,6 +397,7 @@ async fn persist_lan(
     port: u16,
     discovery: bool,
     toggled: bool,
+    authorized_store: &str,
 ) -> Result<(), AppError> {
     let db = state.db.lock().await;
     lan_doors::persist_lan_settings(&db, enabled, bind, port, discovery)
@@ -399,7 +405,7 @@ async fn persist_lan(
     drop(db);
     if toggled {
         let detail = if discovery { "enabled" } else { "disabled" };
-        emit_security(state, "discovery_toggled", detail, None).await;
+        emit_security(state, "discovery_toggled", detail, Some(authorized_store)).await;
     }
     Ok(())
 }
@@ -562,7 +568,16 @@ async fn update_config_door_with_image_dir(
     if !enabled {
         // Persist intent first, then stop: a crash between leaves
         // boot honouring "off" (loopback disable precedent).
-        persist_lan(state, false, bind_ref, port, discovery, toggled).await?;
+        persist_lan(
+            state,
+            false,
+            bind_ref,
+            port,
+            discovery,
+            toggled,
+            &authorized,
+        )
+        .await?;
         let was_on = previous.enabled || running.is_some();
         stop_lan(state, was_on).await;
         set_last_error(state, None).await;
@@ -571,7 +586,7 @@ async fn update_config_door_with_image_dir(
 
     let config = config.expect("enabled save validated a config");
     if same_as_running {
-        persist_lan(state, true, bind_ref, port, discovery, toggled).await?;
+        persist_lan(state, true, bind_ref, port, discovery, toggled, &authorized).await?;
         if let Some(handle) = state.local_api_lan.lock().await.as_ref() {
             handle.set_discovery_enabled(discovery);
         }
@@ -591,7 +606,9 @@ async fn update_config_door_with_image_dir(
                 set_last_error(state, Some(e.to_string())).await;
                 return Err(e);
             }
-            if let Err(e) = persist_lan(state, true, bind_ref, port, discovery, toggled).await {
+            if let Err(e) =
+                persist_lan(state, true, bind_ref, port, discovery, toggled, &authorized).await
+            {
                 stop_lan(state, false).await;
                 return Err(e);
             }
@@ -613,7 +630,8 @@ async fn update_config_door_with_image_dir(
             {
                 Ok(()) => {
                     if let Err(e) =
-                        persist_lan(state, true, bind_ref, port, discovery, toggled).await
+                        persist_lan(state, true, bind_ref, port, discovery, toggled, &authorized)
+                            .await
                     {
                         // New listener up, settings stale: roll
                         // back to the persisted config's listener.
