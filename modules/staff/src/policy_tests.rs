@@ -3005,3 +3005,78 @@ fn scope_policy_scoped_all_all_caller_must_not_grant_org_wide() {
     )
     .expect("an org-wide assignment holder may grant org-wide scope");
 }
+
+#[test]
+fn duplicate_owner_rows_do_not_inflate_the_last_owner_count() {
+    // The repository doors refuse two live rows carrying one id as an
+    // ambiguous identity (a rebuilt/restored table outside the
+    // writers), but the last-owner count read `list_users` per ROW:
+    // a duplicated sole Owner counted twice, so an Admin could demote
+    // or deactivate that id — the write updates by id, both rows at
+    // once — and leave zero effective Owners behind a guard that
+    // believed a second one remained. An id carried by more than one
+    // live row proves no Owner, the same verdict an unreadable
+    // assignment gets; the owner spelling stays protected by the
+    // guard's zero-effective arm until the rows are repaired.
+    let conn = seeded();
+    conn.execute_batch(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-admin', 'admin', 'hash', 'Admin', 'role-admin', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');
+         PRAGMA foreign_keys = OFF;
+         CREATE TABLE users_rebuilt (
+             id TEXT, username TEXT NOT NULL,
+             pin_hash TEXT NOT NULL, display_name TEXT NOT NULL,
+             role_id TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1,
+             created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
+             deleted_at TEXT
+         );
+         INSERT INTO users_rebuilt (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at, deleted_at)
+             SELECT id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at, deleted_at FROM users;
+         DROP TABLE users;
+         ALTER TABLE users_rebuilt RENAME TO users;
+         INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-owner', 'owner-twin', 'hash', 'Owner Twin', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z');",
+    )
+    .unwrap();
+    let store = Store::new(&conn);
+
+    for (role, active, what) in [
+        ("role-lite", true, "demote"),
+        ("role-owner", false, "deactivate"),
+    ] {
+        let err =
+            enforce_role_assignment_policy(&store, "user-admin", Some("user-owner"), role, active)
+                .expect_err("duplicated sole Owner must stay protected");
+        assert!(
+            matches!(&err, StaffPolicyError::PermissionDenied(msg)
+                if msg == "cannot deactivate or demote the last active Owner"),
+            "{what}: got {err:?}"
+        );
+    }
+
+    // A second, unambiguous Owner is the one effective Owner: it is
+    // protected itself, and demoting the ambiguous id no longer
+    // needs the zero-effective arm — the guard is not frozen by the
+    // duplicate rows, it just refuses to count them.
+    conn.execute(
+        "INSERT INTO users (id, username, pin_hash, display_name, role_id, is_active, created_at, updated_at) VALUES
+            ('user-owner-2', 'owner2', 'hash', 'Owner Two', 'role-owner', 1, '2026-07-31T00:00:00.000Z', '2026-07-31T00:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    let err = enforce_role_assignment_policy(
+        &store,
+        "user-admin",
+        Some("user-owner-2"),
+        "role-lite",
+        true,
+    )
+    .expect_err("the unambiguous Owner is the sole effective Owner");
+    assert!(
+        matches!(&err, StaffPolicyError::PermissionDenied(msg)
+            if msg == "cannot deactivate or demote the last active Owner"),
+        "got {err:?}"
+    );
+    enforce_role_assignment_policy(&store, "user-admin", Some("user-owner"), "role-lite", true)
+        .expect("demoting the ambiguous id is allowed once a real Owner remains");
+}

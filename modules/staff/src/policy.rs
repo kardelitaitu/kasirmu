@@ -695,7 +695,13 @@ pub fn enforce_role_assignment_policy(
 /// inflated the guard past the sole effective Owner), an
 /// unreadable assignment proves no Owner, trashed accounts are
 /// excluded by `list_users`, inactive ones by the `is_active`
-/// read. An empty result is meaningful to the caller: with no
+/// read. An id carried by more than one live row proves no Owner
+/// either: duplicates mean the table was rebuilt/restored outside
+/// the writers (the repository doors refuse the same rows as an
+/// ambiguous identity), and counting rows instead of accounts let
+/// a duplicated sole Owner inflate the guard past itself — the
+/// demote/deactivate write updates by id, both rows at once. An
+/// empty result is meaningful to the caller: with no
 /// effective Owner left, owner-spelled accounts are the recovery
 /// path and stay protected.
 fn effective_active_owner_ids(store: &Store<'_>) -> Result<Vec<String>, StaffPolicyError> {
@@ -706,9 +712,25 @@ fn effective_active_owner_ids(store: &Store<'_>) -> Result<Vec<String>, StaffPol
         return Ok(Vec::new());
     }
     let (assignments, unreadable) = store.list_assignments_map_with_corrupt()?;
+    let users = store.list_users()?;
+    let ambiguous_ids: std::collections::HashSet<String> = {
+        let mut rows_per_id: std::collections::HashMap<&str, usize> =
+            std::collections::HashMap::new();
+        for user in &users {
+            *rows_per_id.entry(user.id.as_str()).or_default() += 1;
+        }
+        rows_per_id
+            .into_iter()
+            .filter(|(_, rows)| *rows > 1)
+            .map(|(id, _)| id.to_string())
+            .collect()
+    };
     let mut ids = Vec::new();
-    for user in store.list_users()? {
-        if !user.is_active || unreadable.iter().any(|id| id == &user.id) {
+    for user in users {
+        if !user.is_active
+            || ambiguous_ids.contains(&user.id)
+            || unreadable.iter().any(|id| id == &user.id)
+        {
             continue;
         }
         let effective = match assignments.get(&user.id) {
