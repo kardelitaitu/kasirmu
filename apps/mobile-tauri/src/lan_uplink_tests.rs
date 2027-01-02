@@ -138,7 +138,7 @@ fn table_status_publishes_status_changed_frame() {
         .expect("status change publishes");
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(v["type"], "table.status_changed");
-    assert_eq!(v["occurred_at"], "2026-12-30T05:05:01Z");
+    assert_eq!(v["occurred_at"], "2026-12-30T05:05:01.000Z");
     assert_eq!(v["table"]["id"], "table-1");
     assert_eq!(v["table"]["name"], "Table 7");
     assert_eq!(v["table"]["status"], "occupied");
@@ -912,5 +912,38 @@ fn status_occurred_at_is_judged_in_the_builder() {
                 "status {status} occurred_at {occurred_at:?} must publish no frame"
             );
         }
+    }
+}
+
+/// The table-status builder judges `occurred_at` itself, like the
+/// desktop table-status builder and the KDS builders above: it is a
+/// required stamp with no absent spelling, and peers store it as the
+/// row `updated_at` under a freshness rule, so a blank, padded,
+/// garbled, pre-floor, or far-future stamp must publish nothing
+/// rather than a frame gated peers refuse whole -- or an ungated
+/// peer wedges on, beating every later legitimate transition --
+/// while the local transition answers Ok. A believable stamp
+/// publishes in the canonical spelling, not an offset spelling that
+/// sorts on the wrong side. The caller minting `Utc::now` first
+/// does not excuse the seam.
+#[test]
+fn table_status_occurred_at_is_judged_in_the_builder() {
+    let json = table_status_uplink(&table(), "2026-12-30T12:05:01+07:00".to_string())
+        .expect("table status with a believable stamp still publishes");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["occurred_at"], "2026-12-30T05:05:01.000Z");
+    for occurred_at in [
+        "",
+        "   ",
+        "not-a-timestamp",
+        " 2026-12-30T05:05:01Z ",
+        "2026-12-30T05:05:01Z\u{7}",
+        "1970-01-01T00:00:00Z",
+        "2999-01-01T00:00:00Z",
+    ] {
+        assert!(
+            table_status_uplink(&table(), occurred_at.to_string()).is_none(),
+            "table status occurred_at {occurred_at:?} must publish no frame"
+        );
     }
 }

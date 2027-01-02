@@ -186,6 +186,15 @@ pub(crate) fn kds_line_bumped_uplink(
 /// verbatim: the status receivers judge only the stamp and the
 /// pair above and core writes only those fields, so withholding
 /// them would lose a transition every peer would have applied.
+/// `occurred_at` is judged with the required-stamp outcome, like
+/// the desktop table-status builder and the KDS builders above: it
+/// has no absent spelling and peers store it as the row
+/// `updated_at` under a freshness rule, so a blank, padded,
+/// garbled, pre-floor, or far-future stamp publishes nothing
+/// (gated peers refuse it whole; an ungated peer would wedge on
+/// it, beating every later legitimate transition) and a
+/// believable one publishes canonical, not an offset spelling
+/// that sorts on the wrong side.
 pub(crate) fn table_status_uplink(table: &Table, occurred_at: String) -> Option<String> {
     if kasirmu_core::TableStatus::from_str(&table.status).is_none()
         || (table.status == "occupied") != table.active_sale_id.is_some()
@@ -195,6 +204,7 @@ pub(crate) fn table_status_uplink(table: &Table, occurred_at: String) -> Option<
     {
         return None;
     }
+    let occurred_at = foundation::timestamp::bounded_stamp(&occurred_at).ok()?;
     let mut table = table.clone();
     table.id = foundation::identity::trimmed_identity_strict_control(Some(table.id))?;
     table.active_sale_id = match table.active_sale_id {
