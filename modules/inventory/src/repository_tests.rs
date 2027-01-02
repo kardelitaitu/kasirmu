@@ -725,6 +725,49 @@ fn get_product_refuses_a_non_positive_stored_version() {
     assert_eq!(p.version, 1);
 }
 
+/// Ceiling twin of the non-positive version refusal above: a stored
+/// `version` at `i64::MAX` is corrupt data (restored or imported
+/// row; no write door mints it, the token only increments from 1).
+/// Forwarding it hands callers a CAS token that can never advance:
+/// every write door computes `version + 1` (SQL increment on
+/// update/image doors, the delete door's tombstone version in
+/// Rust), which overflows at the ceiling -- the update fails as a
+/// storage fault and a wrapped tombstone version loses conflict
+/// resolution to the last update, resurrecting a deleted product
+/// at its old price and stock. Refuse by field name like the
+/// non-positive arm; `i64::MAX - 1` (one increment still
+/// representable) stays legitimate.
+#[test]
+fn get_product_refuses_a_stored_version_at_the_i64_ceiling() {
+    let conn = fresh();
+    seed_product(&conn, "p-ver-max", "VER-MAX", "Widget", 1500, "USD");
+    let repo = InventoryRepository::new(&conn);
+
+    conn.execute(
+        "UPDATE products SET version = ?1 WHERE id = 'p-ver-max'",
+        rusqlite::params![i64::MAX],
+    )
+    .unwrap();
+    let err = repo
+        .get_product("p-ver-max")
+        .expect_err("a stored version at i64::MAX must refuse, not read back");
+    assert!(
+        matches!(&err, InventoryError::Validation { field, .. } if *field == "version"),
+        "refusal must be a typed Validation naming version, got: {err:?}"
+    );
+
+    conn.execute(
+        "UPDATE products SET version = ?1 WHERE id = 'p-ver-max'",
+        rusqlite::params![i64::MAX - 1],
+    )
+    .unwrap();
+    let p = repo
+        .get_product("p-ver-max")
+        .unwrap()
+        .expect("version i64::MAX - 1 must still read back");
+    assert_eq!(p.version, i64::MAX - 1);
+}
+
 /// A stored negative `price_minor` must refuse, not read back as a
 /// negative shelf price. The column carries `CHECK (price_minor
 /// >= 0)`, but so do the boolean flags this mapper already guards

@@ -56,7 +56,7 @@ impl<'a> InventoryRepository<'a> {
     /// can still exact-match. A stored row whose fields fall outside
     /// every producer door's grammar (negative/over-ceiling price or
     /// cost, blank/overlong/control-bearing name, overlong SKU,
-    /// control-bearing barcode, non-positive version, non-boolean flags, an
+    /// control-bearing barcode, non-positive or ceiling version, non-boolean flags, an
     /// `image_hash` outside the 16-lowercase-hex Hash16 grammar,
     /// or a blank/padded/control-bearing `category_id` /
     /// `default_supplier_id` reference)
@@ -368,6 +368,25 @@ impl<'a> InventoryRepository<'a> {
                     return Err(InventoryError::validation(
                         "version",
                         format!("version must be positive, got {version}"),
+                    ));
+                }
+                // Ceiling twin of the sign guard above: at
+                // `i64::MAX` the token can never advance, because
+                // every write door computes `version + 1` (the SQL
+                // increment on update/image doors overflows as a
+                // storage fault; the delete door's tombstone
+                // version, computed in Rust, wraps in release and
+                // loses conflict resolution to the last update,
+                // resurrecting a deleted product at its old price
+                // and stock). No producer mints the ceiling -- the
+                // token only increments from 1 -- so a stored
+                // `i64::MAX` is a restored/imported row.
+                // `i64::MAX - 1` still has one representable
+                // increment and stays legitimate.
+                version if version == i64::MAX => {
+                    return Err(InventoryError::validation(
+                        "version",
+                        "version must leave room for the next increment, got i64::MAX".to_string(),
                     ));
                 }
                 version => version,
