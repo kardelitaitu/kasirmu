@@ -6,6 +6,10 @@ export function sectionDeletePlan(sections: string[], sectionName: string): { up
   return { updated: removeSectionFromList(sections, sectionName), removedIndex: sections.indexOf(sectionName) };
 }
 
+export function normalizeSectionName(name: string): string {
+  return name.trim();
+}
+
 export function normalizedSectionRename(oldName: string, newName: string, sections: string[]): string | null {
   const trimmed = newName.trim();
   if (!trimmed || trimmed === oldName || sections.includes(trimmed)) return null;

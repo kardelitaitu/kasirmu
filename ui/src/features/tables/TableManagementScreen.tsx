@@ -8,6 +8,7 @@ import { TableScreenHeader } from './TableScreenHeader';
 import { SectionManager } from './SectionManager';
 import {
   sectionDeletePlan,
+  normalizeSectionName,
   normalizedSectionRename,
   renameSectionInList,
   restoreSectionAt,
@@ -1398,7 +1399,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const handleAddSection = useCallback(
     async (e: React.FormEvent) => {
       e.preventDefault();
-      const trimmed = newSectionInput.trim();
+      const trimmed = normalizeSectionName(newSectionInput);
       if (!trimmed || !sessionToken) return;
       if (sectionsRef.current.includes(trimmed)) {
         setSection(trimmed);
