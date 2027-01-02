@@ -136,3 +136,27 @@ pub(super) fn extract_target_operands(sql: &str, tables: &mut Vec<String>) {
         }
     }
 }
+
+/// Refuse a statement nested deeper than
+/// `super::MAX_SQL_NESTING_DEPTH` parentheses. Counted on the
+/// literal-blanked text the caller passes, so parentheses inside
+/// string literals (already spaces there) never count. Runs before
+/// the recursive comma-join scan in `super::extract_table_references`
+/// can turn nesting depth into host call-stack depth.
+pub(super) fn ensure_sql_nesting_within_budget(blanked: &str) -> Result<(), crate::PluginError> {
+    let mut depth = 0usize;
+    for byte in blanked.bytes() {
+        match byte {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if depth > super::MAX_SQL_NESTING_DEPTH {
+            return Err(crate::PluginError::PermissionDenied(format!(
+                "statement nesting exceeds {} parenthesis levels — flatten the statement",
+                super::MAX_SQL_NESTING_DEPTH
+            )));
+        }
+    }
+    Ok(())
+}

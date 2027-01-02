@@ -24,6 +24,40 @@ fn sql_validation_regexes_compile() {
     }
 }
 
+#[test]
+fn deeply_parenthesised_table_operand_is_refused_not_a_crash() {
+    let depth = 20_000;
+    let sql = format!(
+        "SELECT * FROM {}plugin_4_test_items{}",
+        "(".repeat(depth),
+        ")".repeat(depth)
+    );
+    let result = validate_sql(&sql, "plugin_4_test_");
+    assert!(
+        matches!(result, Err(PluginError::PermissionDenied(_))),
+        "deep nesting must refuse as a permission error, got: {result:?}"
+    );
+    // Moderate nesting still validates, and extraction still sees the
+    // operand inside it: the budget refuses depth, not parentheses.
+    let nested_own = format!(
+        "SELECT * FROM {}plugin_4_test_items{}",
+        "(".repeat(64),
+        ")".repeat(64)
+    );
+    assert!(validate_sql(&nested_own, "plugin_4_test_").is_ok());
+    let nested_foreign = format!("SELECT * FROM {}sales{}", "(".repeat(64), ")".repeat(64));
+    assert!(matches!(
+        validate_sql(&nested_foreign, "plugin_4_test_"),
+        Err(PluginError::PermissionDenied(_))
+    ));
+    // Parentheses inside a string literal are data, not nesting.
+    let literal = format!(
+        "INSERT INTO plugin_4_test_items (note) VALUES ('{}')",
+        "(".repeat(MAX_SQL_NESTING_DEPTH + 1)
+    );
+    assert!(validate_sql(&literal, "plugin_4_test_").is_ok());
+}
+
 // ── O-M47: the cached keyword regexes keep the WORD-BOUNDARY rule ──
 
 /// The keyword set is now compiled once into a `OnceLock` instead of once per

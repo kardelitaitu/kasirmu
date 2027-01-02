@@ -153,6 +153,14 @@ pub const MAX_STATEMENT_VM_OPS: u64 = 10_000_000;
 /// here, instead of surfacing as an internal engine error.
 pub const MAX_STATEMENT_COLUMNS: usize = 2000;
 
+/// Maximum parenthesis nesting depth one plugin statement may carry.
+/// The comma-join scan recurses per parenthesised table operand, so
+/// nesting depth is host call-stack depth: a 40 KiB statement nested
+/// 20 000 deep overflowed the stack and aborted the process instead
+/// of refusing. Exceeding it refuses as
+/// [`PluginError::PermissionDenied`], like every other plugin budget.
+pub const MAX_SQL_NESTING_DEPTH: usize = 512;
+
 /// Progress-handler granularity: the handler runs (and charges the
 /// budget) once per this many VM operations.
 const VM_OPS_PER_PROGRESS_TICK: i32 = 1_000;
@@ -623,6 +631,10 @@ pub fn validate_sql(sql: &str, prefix: &str) -> Result<(), PluginError> {
     // transaction-control scans below still read `stripped`, whose
     // literals are intact for their own lexical rules.
     let blanked = blank_string_literals(&stripped);
+    // Nesting budget (see MAX_SQL_NESTING_DEPTH), counted on the
+    // blanked text so literal parentheses never count, and refused
+    // before the recursive extraction scan can run.
+    operands::ensure_sql_nesting_within_budget(&blanked)?;
     let sql_upper = blanked
         .to_uppercase()
         .split_whitespace()
