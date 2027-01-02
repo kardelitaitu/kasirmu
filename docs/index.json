@@ -92,7 +92,7 @@
     "9. Firewall completion criteria",
     "References"
    ],
-   "keywords": "both calls contracts declare declares deterministic empty event every governance grant granted handler kernel kernelerror langganan lib lifecycle manifest modules namespace order path phase platform registered runs src startup stop subscribe tests verify",
+   "keywords": "both calls declare declares deterministic empty error event every governance grant granted handler kernel kernelerror langganan lib lifecycle manifest modules namespace order path phase platform registered runs src startup stop subscribe tests verify",
    "audited": "2026-10-11"
   },
   {
@@ -2615,7 +2615,7 @@
     "3. Consequences",
     "4. Open questions"
    ],
-   "keywords": "announces apply apps broadcast cart desktop frame holder identity kds lease likewise line mobile nothing peer psk refused release row setup snapshot src stamp status still store table tablet tauri terminal ticket toko v1 v2"
+   "keywords": "announces apply apps broadcast cart desktop floor frame holder identity kds lease line mobile nothing peer penjualan psk refused release row sale setup snapshot src stamp status still store table tauri terminal ticket toko v1 v2"
   },
   {
    "path": "docs/decisions/2026-12-26-adr86-tls-transport-policy.md",
@@ -2987,7 +2987,7 @@
     "Testing Plugins",
     "Troubleshooting"
    ],
-   "keywords": "any bindings budget bytes call cannot cart case cashier diskon entry error every fail file function host kasirmu key load log lua must name naming never non pajak pos read refused refuses scripts signature string tax v1 write",
+   "keywords": "any bindings budget bytes call cannot cart case cashier diskon entry error every fail file function host kasirmu key load log lua must name naming never non pajak pos read refused refuses script signature string tax v1 write",
    "audited": "2026-10-11"
   },
   {

@@ -46,7 +46,7 @@ init_module_system(kernel, db_path)          platform/startup/src/lib.rs:110
   │
   ├─ load_all                               platform/startup/src/lib.rs:185
   │    │  Kernel::load_all                   platform/kernel/src/kernel/lifecycle.rs:338
-  │    ├─ resolve_dependencies (topo sort)   platform/kernel/src/kernel/lifecycle.rs:660
+  │    ├─ resolve_dependencies (topo sort)   platform/kernel/src/kernel/lifecycle.rs:706
   │    ├─ verify_capabilities (FAIL FAST)    platform/kernel/src/kernel/lifecycle.rs:349
   │    ├─ per module, in order:
   │    │    on_load                          platform/kernel/src/kernel/lifecycle.rs:378
@@ -57,7 +57,7 @@ init_module_system(kernel, db_path)          platform/startup/src/lib.rs:110
   │    Kernel::start_all                    platform/kernel/src/kernel/lifecycle.rs:407
   │    per module, in order: on_start
   │
-  ├─ subscribe_gated (12 sites)             platform/kernel/src/kernel/lifecycle.rs:958
+  ├─ subscribe_gated (12 sites)             platform/kernel/src/kernel/lifecycle.rs:982
   │    KernelError::MissingCapability on an ungranted topic
   │
   └─ init_pending_sale_reaper               platform/startup/src/lib.rs:372
@@ -90,7 +90,7 @@ must make the same declaration in its manifest `capabilities` list. Declaration 
 
 `Kernel::load_all` (`platform/kernel/src/kernel/lifecycle.rs:338`) first resolves
 the dependency graph with `resolve_dependencies`
-(`platform/kernel/src/kernel/lifecycle.rs:660`) — a Kahn topological sort over the
+(`platform/kernel/src/kernel/lifecycle.rs:706`) — a Kahn topological sort over the
 `dependencies` each module returns (`foundation/src/contracts.rs:64`). A missing
 dependency is `KernelError::MissingDependency`; a cycle is
 `KernelError::CircularDependency`. A dependency's `on_load`/`on_start` always runs
@@ -119,13 +119,13 @@ already in `Loaded` or `Started` status, which keeps a retry idempotent and ensu
 
 `Kernel::start_all` (`platform/kernel/src/kernel/lifecycle.rs:407`) then calls
 `on_start` in the same order, auto-loading first if needed. `stop_all`
-(`platform/kernel/src/kernel/lifecycle.rs:518`) runs `on_stop` in reverse, but never re-stops a module already in `Stopped` state (by an earlier `stop_all` or `stop_module`) in either the ordered or the fallback path — shutdown is idempotent, and the already-stopped module's handlers are still unsubscribed. Restarting a single stopped module via `start_module` (`platform/kernel/src/kernel/lifecycle.rs:809`) re-runs `on_load` and re-delivers the capability context through `on_context` (`platform/kernel/src/kernel/lifecycle.rs:859`), mirroring `load_all`, so a module that resets state in `on_load` does not restart holding no grants. <!-- dead-ref: ok: cites the CALL SITE of on_load/stop_all, verified 2026-10-19; the definition line is a different number -->
+(`platform/kernel/src/kernel/lifecycle.rs:534`) runs `on_stop` in reverse, but never re-stops a module already in `Stopped` state (by an earlier `stop_all` or `stop_module`) in either the ordered or the fallback path — shutdown is idempotent, and the already-stopped module's handlers are still unsubscribed. A module whose `on_stop` errors keeps its `Started`/`Loaded` status (handlers still unsubscribed, first error returned), so a later `stop_all`/`stop_module` retries only the failures, and `start_all` refuses `KernelError::Internal` while any module remains `Started` after such an incomplete shutdown rather than restarting over it. Restarting a single stopped module via `start_module` (`platform/kernel/src/kernel/lifecycle.rs:831`) re-runs `on_load` and re-delivers the capability context through `on_context` (`platform/kernel/src/kernel/lifecycle.rs:881`), mirroring `load_all`, so a module that resets state in `on_load` does not restart holding no grants. <!-- dead-ref: ok: cites the CALL SITE of on_load/stop_all, verified 2026-10-19; the definition line is a different number -->
 
 ## 6. Gated subscriptions
 
 Handler wiring does not use the raw bus. Each of the 12 subscription sites calls
 `Kernel::subscribe_gated`
-(`platform/kernel/src/kernel/lifecycle.rs:958`) with the module id, topic, and the
+(`platform/kernel/src/kernel/lifecycle.rs:982`) with the module id, topic, and the
 `subscribe:<event>` capability it needs:
 
 ```rust
