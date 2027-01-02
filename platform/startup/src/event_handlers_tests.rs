@@ -838,9 +838,8 @@ async fn settings_updated_handler_replaced_callback_mid_flight() {
         terminal_id: "mid-flight".into(),
     })
     .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 
-    // Replace the callback.
+    // Replace the callback immediately, before the spawned notify task runs.
     let new_calls = Arc::new(Mutex::new(Vec::new()));
     let nc = new_calls.clone();
     set_settings_emit_fn(Box::new(move |_event_name, payload| {
