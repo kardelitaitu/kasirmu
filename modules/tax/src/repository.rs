@@ -66,6 +66,19 @@ fn bounded_rate_bps(value: i64) -> Result<i64, TaxError> {
     }
 }
 
+/// Render a stored `is_active` value for a refusal message, whatever
+/// storage class a tampered/restored row parked in the column.
+fn shown_is_active(value: &rusqlite::types::Value) -> String {
+    use rusqlite::types::Value;
+    match value {
+        Value::Null => "NULL".into(),
+        Value::Integer(n) => n.to_string(),
+        Value::Real(r) => r.to_string(),
+        Value::Text(t) => format!("{t:?}"),
+        Value::Blob(b) => format!("blob({} bytes)", b.len()),
+    }
+}
+
 /// Project one stored row, or `None` for an archived rate.
 ///
 /// `is_active` is projected exactly like the other flag columns:
@@ -77,7 +90,22 @@ fn bounded_rate_bps(value: i64) -> Result<i64, TaxError> {
 /// column is read, so garbage parked on a retired row is never
 /// projected and cannot block the live reads.
 fn project_row(row: &rusqlite::Row<'_>) -> Result<Option<TaxRate>, TaxError> {
-    if !exact_bool("is_active", row.get(7)?)? {
+    // Read the flag as a storage-class value, not an i64: a TEXT,
+    // REAL, or BLOB spelling survives the column affinity
+    // unnormalised, and an i64 projection of it would surface an
+    // opaque Db conversion error naming neither field nor rate,
+    // where the integer spellings refuse as typed Validation.
+    let is_active = match row.get::<_, rusqlite::types::Value>(7)? {
+        rusqlite::types::Value::Integer(0) => false,
+        rusqlite::types::Value::Integer(1) => true,
+        other => {
+            return Err(TaxError::validation(
+                "is_active",
+                format!("0 or 1, got {}", shown_is_active(&other)),
+            ));
+        }
+    };
+    if !is_active {
         return Ok(None);
     }
     Ok(Some(TaxRate {

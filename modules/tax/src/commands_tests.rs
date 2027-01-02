@@ -2700,3 +2700,146 @@ fn rounding_modes_refuse_non_boolean_stored_is_active_on_requested_rate() {
         "restored boolean reads its directive again"
     );
 }
+
+/// The targeted command doors project a stored `is_active` exactly,
+/// like the list and rounding-mode doors beside them: only 0
+/// (archived) and 1 (live) are booleans. Every core door behind
+/// update/delete/dependency-counts/category-assignment filters
+/// `is_active = 1` in SQL, so a tampered/restored 2, -1, or a
+/// type-variant flag (`'active'` TEXT, 1.5 REAL, a BLOB — none of
+/// which the column affinity normalises) used to answer `NotFound`
+/// on all of them: indistinguishable from a rate that does not
+/// exist, so the operator cannot tell a vanished default rate from
+/// a typo, and no door names the corrupt field to repair. The
+/// list/rounding doors already refuse the integer spellings; the
+/// type variants reached them as an opaque `Db` conversion error
+/// instead of the typed refusal. Archived (0) and genuinely
+/// unknown ids keep their `NotFound` contract, and a refused door
+/// writes nothing.
+#[test]
+fn targeted_doors_refuse_corrupt_is_active_instead_of_not_found() {
+    let conn = temp_conn();
+    let store = Store::new(&conn);
+    store
+        .create_category("cat-1", "Food", "#000000", "tag")
+        .unwrap();
+    conn.execute(
+        "INSERT INTO tax_rates (id, name, rate_bps, is_default, is_inclusive, is_active)
+         VALUES ('t-live', 'Live VAT', 1100, 0, 0, 1),
+                ('t-corrupt', 'Corrupt VAT', 1100, 0, 0, 1)",
+        [],
+    )
+    .unwrap();
+    let assign = |ids: Vec<String>| SetCategoryTaxRatesArgs {
+        category_id: "cat-1".into(),
+        tax_rate_ids: ids,
+    };
+    run_set_category_tax_rates(&conn, &assign(vec!["t-live".into()])).unwrap();
+
+    // The boolean CHECK refuses planting a corrupt flag; bypass it
+    // to prove the doors still refuse a tampered one.
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    for bad in ["2", "-1", "'active'", "1.5", "x'01'"] {
+        conn.execute(
+            &format!("UPDATE tax_rates SET is_active = {bad} WHERE id = 't-corrupt'"),
+            [],
+        )
+        .unwrap();
+        let doors: Vec<(&str, Result<(), CoreError>)> = vec![
+            (
+                "dependency counts",
+                run_tax_rate_dependency_counts(&conn, "t-corrupt").map(|_| ()),
+            ),
+            ("delete", run_delete_tax_rate(&conn, "t-corrupt")),
+            (
+                "update",
+                run_update_tax_rate(&conn, &update_args("t-corrupt", "Renamed", 1200)).map(|_| ()),
+            ),
+            (
+                "category assignment",
+                run_set_category_tax_rates(&conn, &assign(vec!["t-corrupt".into()])),
+            ),
+            ("list", run_list_tax_rates(&conn).map(|_| ())),
+            (
+                "rounding modes",
+                run_list_tax_rate_rounding_modes(&conn, &["t-corrupt"]).map(|_| ()),
+            ),
+        ];
+        for (door, result) in doors {
+            let err = result.unwrap_err();
+            assert!(
+                matches!(&err, CoreError::Validation { field, message }
+                    if *field == "is_active" && message.contains("t-corrupt")),
+                "stored is_active={bad} must refuse {door} naming the rate, got {err:?}"
+            );
+        }
+    }
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+
+    // Nothing was written through a refused door: the name, the
+    // assignment, and the row itself survive, and restoring the
+    // boolean makes every door answer normally again.
+    let name: String = conn
+        .query_row(
+            "SELECT name FROM tax_rates WHERE id = 't-corrupt'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(name, "Corrupt VAT", "refused update must not rename");
+    let rows = run_list_category_tax_rates(&conn).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].tax_rate_ids,
+        vec!["t-live"],
+        "refused assignment must not replace the stored one"
+    );
+    conn.execute(
+        "UPDATE tax_rates SET is_active = 1 WHERE id = 't-corrupt'",
+        [],
+    )
+    .unwrap();
+    run_tax_rate_dependency_counts(&conn, "t-corrupt").unwrap();
+    assert!(
+        run_list_tax_rates(&conn)
+            .unwrap()
+            .iter()
+            .any(|r| r.id == "t-corrupt"),
+        "restored boolean lists again"
+    );
+
+    // Archived and unknown keep the documented NotFound contract.
+    conn.execute(
+        "UPDATE tax_rates SET is_active = 0 WHERE id = 't-corrupt'",
+        [],
+    )
+    .unwrap();
+    for (door, result) in [
+        (
+            "dependency counts",
+            run_tax_rate_dependency_counts(&conn, "t-corrupt").map(|_| ()),
+        ),
+        ("delete", run_delete_tax_rate(&conn, "t-corrupt")),
+        (
+            "update",
+            run_update_tax_rate(&conn, &update_args("t-corrupt", "Renamed", 1200)).map(|_| ()),
+        ),
+        (
+            "category assignment",
+            run_set_category_tax_rates(&conn, &assign(vec!["t-corrupt".into()])),
+        ),
+    ] {
+        let err = result.unwrap_err();
+        assert!(
+            matches!(err, CoreError::NotFound { .. }),
+            "archived rate must keep NotFound on {door}, got {err:?}"
+        );
+    }
+    let err = run_tax_rate_dependency_counts(&conn, "t-ghost").unwrap_err();
+    assert!(
+        matches!(err, CoreError::NotFound { .. }),
+        "unknown rate must keep NotFound, got {err:?}"
+    );
+}
