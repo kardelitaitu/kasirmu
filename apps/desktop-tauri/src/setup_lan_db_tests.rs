@@ -922,6 +922,64 @@ fn a_garbled_stamp_status_change_is_not_rebroadcast_to_peers() {
 }
 
 #[test]
+fn a_refused_kds_recall_is_not_rebroadcast_to_peers() {
+    // The receive arm refuses a recall whole when its target status
+    // is one no producer emits (both producers publish Recalled only
+    // for preparing/pending; cancelled/served publish nothing, ready
+    // has its own event) or its stamp is unbelievable (a far-future
+    // stamp defeats the stale-recall guard and un-serves a finished
+    // ticket). But the frame was still re-broadcast raw to every
+    // other peer BEFORE that verdict -- the table lease/claim/status
+    // arms defer for exactly this reason -- so this terminal
+    // forwarded a frame it had just judged unapplyable to peers
+    // whose older receive arm would apply it: a "cancelled" recall
+    // cancelling a live ticket there. A recall no peer may
+    // legitimately apply must not be forwarded; a plausible one
+    // keeps the immediate re-broadcast (a peer holding the unique
+    // copy of the ticket still needs it).
+    let probe = UplinkProbe::new();
+    probe
+        .manager
+        .open_store("store-pos")
+        .expect("open the store");
+    let recall = |recall_to: &str, occurred_at: String| {
+        serde_json::to_string(&KdsSyncEvent::Recalled(KdsOrderRecalled {
+            kds_order_id: "kds-1".into(),
+            sale_id: "sale-1".into(),
+            line_item_id: None,
+            stations: vec![],
+            recall_to: recall_to.into(),
+            reason: None,
+            occurred_at,
+        }))
+        .expect("wire form")
+    };
+
+    probe.run(&recall("cancelled", now()));
+    assert_eq!(
+        probe.broadcast_count(),
+        0,
+        "an implausible-target recall must not be forwarded to peers"
+    );
+    assert_eq!(probe.kds_announce_count(), 0);
+
+    probe.run(&recall("preparing", "2999-01-01T00:00:00.000Z".to_string()));
+    assert_eq!(
+        probe.broadcast_count(),
+        0,
+        "an unbelievable-stamp recall must not be forwarded to peers"
+    );
+    assert_eq!(probe.kds_announce_count(), 0);
+
+    probe.run(&recall("preparing", now()));
+    assert_eq!(
+        probe.broadcast_count(),
+        1,
+        "a plausible recall keeps the immediate re-broadcast"
+    );
+}
+
+#[test]
 fn a_status_change_for_an_unknown_table_announces_nothing() {
     use kasirmu_lan::TableStatusChanged;
 
