@@ -430,6 +430,56 @@ fn lease_release_blank_or_garbled_identity_publishes_nothing() {
     }
 }
 
+/// The lease stamps get the required-stamp judgement every other
+/// uplink builder applies: peers refuse an unbelievable
+/// `acquired_at`/`released_at` whole, so a blank, padded, garbled,
+/// pre-floor, or far-future stamp (a tablet clock reset before the
+/// floor mints exactly that) publishes nothing while the local door
+/// answers Ok -- and the claim returns the refused empty key, so the
+/// matching release withholds too instead of freeing a lease no peer
+/// ever took. A believable stamp publishes canonical, not an offset
+/// spelling receivers compare as text on the wrong side.
+#[test]
+fn lease_claim_and_release_unbelievable_stamp_publish_nothing() {
+    for stamp in [
+        "",
+        "   ",
+        " 2026-12-30T05:05:01.000Z ",
+        "not-a-stamp",
+        "1999-12-31T23:59:59.000Z",
+        "2999-01-01T00:00:00.000Z",
+    ] {
+        let (key, frame) =
+            table_lease_claim_uplink("sale-42", Some("Table 7"), "tablet-7", stamp.to_string());
+        assert!(
+            frame.is_none(),
+            "claim stamp {stamp:?} must publish nothing"
+        );
+        assert_eq!(key, "", "claim stamp {stamp:?} must return refused key");
+        assert!(
+            table_lease_release_uplink("Table 7", "tablet-7", stamp.to_string()).is_none(),
+            "release stamp {stamp:?} must publish nothing"
+        );
+    }
+    let (key, frame) = table_lease_claim_uplink(
+        "sale-42",
+        Some("Table 7"),
+        "tablet-7",
+        "2026-12-30T12:05:01.000+07:00".to_string(),
+    );
+    assert_eq!(key, "Table 7");
+    let v: serde_json::Value = serde_json::from_str(&frame.expect("claim publishes")).unwrap();
+    assert_eq!(v["acquired_at"], "2026-12-30T05:05:01.000Z");
+    let json = table_lease_release_uplink(
+        "Table 7",
+        "tablet-7",
+        "2026-12-30T12:10:01.000+07:00".to_string(),
+    )
+    .expect("release publishes");
+    let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(v["released_at"], "2026-12-30T05:10:01.000Z");
+}
+
 fn line_item() -> kasirmu_core::KdsLineItem {
     kasirmu_core::KdsLineItem {
         id: "line-9".to_string(),
