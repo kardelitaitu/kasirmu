@@ -455,16 +455,16 @@ pub fn run_list_tax_rates(conn: &Connection) -> Result<Vec<TaxRateDto>, CoreErro
             ("legal_entity_id", legal_entity_id),
             ("location_id", location_id),
         ] {
-            if let Some(value) = value {
-                if classify_identity(value).is_err() {
-                    return Err(CoreError::Validation {
-                        field,
-                        message: format!(
-                            "tax rate {id} stores {field} {value:?}, which names no tier; \
-                             NULL means unscoped"
-                        ),
-                    });
-                }
+            if let Some(value) = value
+                && classify_identity(value).is_err()
+            {
+                return Err(CoreError::Validation {
+                    field,
+                    message: format!(
+                        "tax rate {id} stores {field} {value:?}, which names no tier; \
+                         NULL means unscoped"
+                    ),
+                });
             }
         }
     }

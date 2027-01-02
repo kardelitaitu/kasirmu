@@ -2760,7 +2760,8 @@ fn id_less_diagram_element_refuses_instead_of_bricking_the_live_diagram() {
     // Each variant is the legitimate signed diagram with one
     // element the load door cannot key, re-signed so the
     // signature itself is valid.
-    let variants: Vec<(&str, Box<dyn Fn(&mut Value)>)> = vec![
+    type DiagramMutation = Box<dyn Fn(&mut Value)>;
+    let variants: Vec<(&str, DiagramMutation)> = vec![
         (
             "node without id",
             Box::new(|envelope: &mut Value| {

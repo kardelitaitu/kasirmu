@@ -465,22 +465,28 @@ def self_test() -> int:
         # matched nothing at all and escaped the budget entirely. The
         # same held for a default applied conditionally through
         # cfg_attr, which is still a default whenever the feature is on.
-        assert count_defaults(
+        check(count_defaults(
             '#[serde(bound(deserialize = "T: Clone"), default)] '
-            "struct E;") == 1
-        assert count_defaults(
+            "struct E;") == 1,
+            "bound(...) before default must not hide the default")
+        check(count_defaults(
             '#[serde(default, bound(deserialize = "T: Clone"))] '
-            "struct E;") == 1
-        assert count_defaults(
-            '#[serde(bound(deserialize = "T: Clone"))] struct E;') == 0
-        assert count_defaults(
-            '#[cfg_attr(feature = "x", serde(default))] struct E;') == 1
-        assert count_defaults(
+            "struct E;") == 1,
+            "bound(...) after default must not hide the default")
+        check(count_defaults(
+            '#[serde(bound(deserialize = "T: Clone"))] struct E;') == 0,
+            "bound(...) without default counts nothing")
+        check(count_defaults(
+            '#[cfg_attr(feature = "x", serde(default))] struct E;') == 1,
+            "cfg_attr serde(default) must count once")
+        check(count_defaults(
             '#[cfg_attr(feature = "x", serde(rename = "y"))] '
-            "struct E;") == 0
+            "struct E;") == 0,
+            "cfg_attr without default counts nothing")
         # Attribute context only: a plain serde(...) call is not a
         # payload default and must not inflate the budget.
-        assert count_defaults("fn f() { serde(default); }") == 0
+        check(count_defaults("fn f() { serde(default); }") == 0,
+              "plain serde(default) call is not an attribute default")
 
         # Malformed baseline counts must refuse (exit 2), never coerce.
         # load_baseline used to int()-coerce every count: true, 1.0, 1.9

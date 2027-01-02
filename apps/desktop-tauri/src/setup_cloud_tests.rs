@@ -234,7 +234,7 @@ fn configure_does_not_report_the_sync_launchers_as_dead_daemons() {
         .build(tauri::test::mock_context(tauri::test::noop_assets()))
         .expect("build a mock runtime app");
 
-    configure(&mut app).expect("configure wires the cloud phases");
+    configure(&mut app);
 
     let registry = platform_startup::daemon_registry();
     // 30s, not 5: the launchers run on the startup runtime and a

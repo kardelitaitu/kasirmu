@@ -11,6 +11,7 @@ package main
 
 import (
 	"testing"
+	"time"
 
 	"github.com/pocketbase/pocketbase/core"
 )
@@ -31,8 +32,9 @@ func seedQuotaSubscriptionAt(t *testing.T, app core.App, tenantID, tierKey, star
 	rec.Set("allowed_types", "[]")
 	rec.Set("status", "active")
 	rec.Set("starts_at", startsAt)
-	rec.Set("expires_at", "2028-01-01T00:00:00Z")
-	rec.Set("grace_until", "2028-01-15T00:00:00Z")
+	expiresAt := futureTestExpiry()
+	rec.Set("expires_at", expiresAt.Format(time.RFC3339))
+	rec.Set("grace_until", expiresAt.AddDate(0, 0, 14).Format(time.RFC3339))
 	rec.Set("signed_payload", "{}")
 	rec.Set("signature", "dummy-sig")
 	if err := app.Save(rec); err != nil {

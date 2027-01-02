@@ -81,20 +81,27 @@ export function useTableSections({ sessionToken, tables, l10n, addToast, loadTab
     event.preventDefault();
     const trimmed = normalizeSectionName(newSectionInput);
     if (!trimmed || !sessionToken) return;
-    if (sectionsRef.current.includes(trimmed)) {
-      setSection(trimmed);
-      setNewSectionInput('');
-      return;
-    }
     const result = await addSection(trimmed);
-    if (result.ok) {
-      addToast({ message: l10n.getString('tables-toast-section-added', { section: trimmed }), type: 'success' });
-      setSection(trimmed);
-      setNewSectionInput('');
-    } else {
-      addToast({ message: l10nErrorMessage(result.error, l10n, 'tables-action-error'), type: 'error' });
+    switch (result.status) {
+      case 'added':
+        addToast({ message: l10n.getString('tables-toast-section-added', { section: trimmed }), type: 'success' });
+        setSection(trimmed);
+        setNewSectionInput('');
+        break;
+      case 'duplicate':
+        // A duplicate is a selection, not a write.
+        setSection(trimmed);
+        setNewSectionInput('');
+        break;
+      case 'in-flight':
+        // The first submit owns the outcome. Keep the input intact so a
+        // refused write can be retried without retyping the section name.
+        break;
+      case 'failed':
+        addToast({ message: l10nErrorMessage(result.error, l10n, 'tables-action-error'), type: 'error' });
+        break;
     }
-  }, [newSectionInput, sessionToken, addSection, addToast, l10n, sectionsRef]);
+  }, [newSectionInput, sessionToken, addSection, addToast, l10n]);
 
   const handleRenameSection = useCallback(async (oldName: string, newName: string) => {
     const trimmed = normalizedSectionRename(oldName, newName, sectionsRef.current);

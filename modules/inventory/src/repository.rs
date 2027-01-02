@@ -599,22 +599,20 @@ impl<'a> InventoryRepository<'a> {
         // above), and an absent barcode is claimed by nobody, so
         // barcode-less products never collide. The barcode
         // itself is not echoed in the refusal.
-        if let Some(product) = rows.first() {
-            if let Some(barcode) = &product.barcode {
-                let barcode_claimants: Vec<()> = self.ns.own().query(
-                    "SELECT id FROM products
-                     WHERE TRIM(barcode) = ?1 COLLATE BINARY
-                       AND NOT (id = ?2 COLLATE BINARY)
-                     LIMIT 1",
-                    rusqlite::params![barcode.as_str(), id],
-                    |_row| Ok(()),
-                )?;
-                if !barcode_claimants.is_empty() {
-                    return Err(InventoryError::validation(
-                        "barcode",
-                        "multiple products share this barcode; refusing to pick one",
-                    ));
-                }
+        if let Some(barcode) = rows.first().and_then(|product| product.barcode.as_ref()) {
+            let barcode_claimants: Vec<()> = self.ns.own().query(
+                "SELECT id FROM products
+                 WHERE TRIM(barcode) = ?1 COLLATE BINARY
+                   AND NOT (id = ?2 COLLATE BINARY)
+                 LIMIT 1",
+                rusqlite::params![barcode.as_str(), id],
+                |_row| Ok(()),
+            )?;
+            if !barcode_claimants.is_empty() {
+                return Err(InventoryError::validation(
+                    "barcode",
+                    "multiple products share this barcode; refusing to pick one",
+                ));
             }
         }
         Ok(rows.into_iter().next())
