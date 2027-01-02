@@ -529,15 +529,21 @@ impl<'a> CrmRepository<'a> {
         // is a tombstone. Decoding as text would surface that stored
         // corruption as a transient database error a caller retries
         // forever, instead of the permanent refusal below.
+        // Every matching row is judged, not the first the scan
+        // returns: in a rebuilt/restored table without the primary
+        // key a live row can sit beside the tombstone, and reading
+        // only the first row would plant over the erased identity
+        // whenever the live twin scanned first. Any erased row
+        // retires the id, in either scan order.
         let erased = ns.own().query(
             "SELECT erased_at FROM customers WHERE id = ?1 COLLATE BINARY",
             rusqlite::params![customer.id],
             |row| row.get::<_, rusqlite::types::Value>(0),
         )?;
-        if matches!(
-            erased.first(),
-            Some(value) if !matches!(value, rusqlite::types::Value::Null)
-        ) {
+        if erased
+            .iter()
+            .any(|value| !matches!(value, rusqlite::types::Value::Null))
+        {
             return Err(CrmError::validation(
                 "id",
                 format!(
