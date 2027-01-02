@@ -159,3 +159,11 @@ fn malformed_clock_fields_fail_closed() {
         serde_json::from_str(r#"{"counter":18446744073709551615,"terminal_id":"t"}"#).unwrap();
     assert_eq!(clock.counter(), Counter::MAX);
 }
+
+#[test]
+fn constructors_reject_malformed_terminal_identity() {
+    for terminal_id in ["", "  ", "a b", "a\tb", "a\u{7}b"] {
+        assert!(std::panic::catch_unwind(|| LamportClock::new(terminal_id)).is_err());
+        assert!(std::panic::catch_unwind(|| LamportClock::with_counter(1, terminal_id)).is_err());
+    }
+}
