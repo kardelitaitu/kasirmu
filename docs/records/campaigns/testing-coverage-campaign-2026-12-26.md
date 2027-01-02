@@ -21377,3 +21377,11 @@ Added `open_in_browser_refuses_a_non_https_url_before_native_opener` to `apps/mo
 ## Mobile offline retry rejects a poisoned store lock (round 128)
 
 Added `retry_refuses_a_poisoned_store_lock_before_pushing` to `apps/mobile-tauri/src/commands/offline_tests.rs`. A worker thread poisons the store mutex; the retry command returns `AppError::Internal` naming the store DB lock before reaching the HTTP phase. Focused test passed. Clean same-filter pair for `commands::offline::tests` passed 31 tests before and 32 after; `apps/mobile-tauri/src/commands/offline.rs` moved from 225/251 (89.64%) to 226/251 (90.04%), same denominator, +1 line. Reports: `/Volumes/External/kasirmu-tmp/offline128-before.json` and `/Volumes/External/kasirmu-tmp/offline128-after.json`.
+
+## Round 130 — store-scope database open failure (2027-01-02, mobile)
+
+Added `resolve_scope_reports_a_store_database_open_failure` to `apps/mobile-tauri/src/state_tests.rs`. The fixture points `StoreDatabaseManager` at a regular file, inserts a valid session, and verifies `resolve_scope` surfaces the failed store open as `AppError::Internal` with the `opening store db` context. Focused test passed.
+
+Clean archive pair filtered to `state::tests`: 64 tests passed before and 65 after; `apps/mobile-tauri/src/state.rs` moved from 307/363 (84.57%) to 308/363 (84.85%), same denominator, +1 covered line. Reports: `/Volumes/External/kasirmu-tmp/state129-before.json` and `/Volumes/External/kasirmu-tmp/state129-after.json`.
+
+The desktop-link absent-name fallback experiment was discarded after its same-filter pair held at 175/229 on both sides; the existing pairing test still passes.

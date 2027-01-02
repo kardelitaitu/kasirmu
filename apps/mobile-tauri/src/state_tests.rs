@@ -75,6 +75,26 @@ fn resolve_session_expired_token_is_rejected_and_removed() {
 }
 
 #[test]
+fn resolve_scope_reports_a_store_database_open_failure() {
+    let root = scratch_dir("scope-open-failure");
+    let blocked_parent = root.join("not-a-directory");
+    std::fs::write(&blocked_parent, b"file blocks store db directory").unwrap();
+    let manager = StoreDatabaseManager::new(blocked_parent, kasirmu_core::migrations::ALL);
+    let state = AppState::for_test_with_db_manager(manager);
+    insert_session(&state, "tok", ctx_for("user-1", None));
+
+    let err = state
+        .resolve_scope("tok")
+        .expect_err("a file cannot host the store db");
+
+    assert!(
+        matches!(&err, AppError::Internal(message) if message.contains("opening store db")),
+        "the database open failure is surfaced with its scope: {err:?}"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn resolve_scope_isolates_store_databases() {
     let test_dir = super::test_scratch_root().join(format!(
         "kasirmu-mobile-scope-test-{}",
