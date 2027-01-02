@@ -15,6 +15,7 @@ import {
 import { geometryForNewTable, geometryForTableEdit, tablePositionForIndex } from './tableModalGeometry';
 import { availableMoveDestinations, mergeDestinations } from './tableTransferCandidates';
 import { tableStatusMutation } from './tableStatusMutation';
+import { aggregateTables } from './tableAggregation';
 import { TableEditorModal } from './TableEditorModal';
 import { MoveTableModal } from './MoveTableModal';
 import { MergeTableModal } from './MergeTableModal';
@@ -503,21 +504,10 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   );
   const showEmpty = !loading && !error && visibleTables.length === 0;
   const activeTableList = tablePool.length > 0 ? tablePool : tables;
-  const { allTotal, allOccupied, sectionCounts } = useMemo(() => {
-    let occupied = 0;
-    const countsBySection = new Map<string, { total: number; occupied: number }>();
-    for (const table of activeTableList) {
-      const key = table.section || 'Main';
-      const counts = countsBySection.get(key) ?? { total: 0, occupied: 0 };
-      counts.total += 1;
-      if (table.status === 'occupied') {
-        occupied += 1;
-        counts.occupied += 1;
-      }
-      countsBySection.set(key, counts);
-    }
-    return { allTotal: activeTableList.length, allOccupied: occupied, sectionCounts: countsBySection };
-  }, [activeTableList]);
+  const { allTotal, allOccupied, sectionCounts } = useMemo(
+    () => aggregateTables(activeTableList),
+    [activeTableList],
+  );
   const getSectionCounts = useCallback(
     (secName: string) => sectionCounts.get(secName) ?? { total: 0, occupied: 0 },
     [sectionCounts],
