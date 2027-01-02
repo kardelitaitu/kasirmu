@@ -918,6 +918,22 @@ pub const MAX_TAX_RATE_BPS: i64 = 1_000_000;
 /// allocates the whole file before the VM sees a byte.
 pub const MAX_SCRIPT_FILE_SIZE: u64 = 1024 * 1024;
 
+/// Aggregate bounds for one [`LuaRuntime::load_dir`] call,
+/// mirroring the plugin loader's set caps (`MAX_PLUGIN_DIR_ENTRIES`
+/// / `MAX_PLUGINS` / `MAX_TOTAL_SCRIPT_BYTES` in `kasirmu-plugin`,
+/// duplicated for the same no-dependency reason as
+/// [`MAX_SCRIPT_FILE_SIZE`]). The per-file cap bounds one script,
+/// never the set: the scan collected every directory entry into a
+/// `Vec`, then read and executed every `.lua` file, each with a
+/// fresh load budget, so a directory of N near-cap files cost N
+/// MiB of host reads and N load budgets of startup work with no
+/// bound at all. Past any cap the load refuses whole rather than
+/// truncating: dropping the excess silently would disarm whatever
+/// hooks the dropped files define behind an `Ok(())`.
+const MAX_LOAD_DIR_ENTRIES: usize = 1024;
+const MAX_LOAD_DIR_FILES: usize = 128;
+const MAX_LOAD_DIR_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Cap on a plugin-raised error message retained in
 /// [`LuaError::Script`], enforced where an `mlua` error crosses
 /// into Rust. The error string is plugin-controlled: the bridge
@@ -1377,71 +1393,6 @@ impl LuaRuntime {
     /// Access the inner `mlua::Lua` state for advanced operations.
     pub fn inner(&self) -> &mlua::Lua {
         &self.lua
-    }
-
-    /// Load all `.lua` files from a directory (non-recursive).
-    /// The extension match is case-insensitive (`.LUA`/`.Lua`
-    /// load too): on the case-insensitive filesystems merchants
-    /// copy plugin folders from, an uppercase extension is the
-    /// same script kind, and skipping it silently behind an
-    /// `Ok(())` would leave its hooks absent while the load
-    /// reports success.
-    ///
-    /// An absent directory is a healthy no-scripts install and
-    /// loads nothing; a present-but-broken one (a dangling
-    /// symlink, an unreadable entry) errors instead of silently
-    /// loading zero or fewer scripts behind an `Ok(())`.
-    ///
-    /// All-or-nothing w.r.t. top-level definitions: if any file
-    /// fails, globals are restored to their pre-`load_dir` state,
-    /// so an earlier file's hooks do not stay live behind an `Err`.
-    /// (The old shape stopped at the failing file and kept whatever
-    /// alphabetically-earlier files had defined — partial state
-    /// behind an error, with no production caller relying on it;
-    /// the plugin manager loads per-plugin via
-    /// [`load_file_in_env`](LuaRuntime::load_file_in_env) and aborts
-    /// on error.) Same rollback boundary as
-    /// [`load_str`](LuaRuntime::load_str).
-    pub fn load_dir(&self, dir: impl AsRef<Path>) -> Result<(), LuaError> {
-        let dir = dir.as_ref();
-        // Absent is a healthy no-scripts install; present but
-        // broken is not. `Path::exists` follows symlinks, so a
-        // dangling-symlink root read as absent and reported
-        // `Ok(())` with zero scripts loaded -- every hook
-        // silently absent behind a successful load. Judge the
-        // entry itself (`symlink_metadata`): only a genuinely
-        // absent path is the healthy case, anything else that
-        // cannot be read (dangling target, unreadable parent)
-        // errors from `read_dir` below or here.
-        match std::fs::symlink_metadata(dir) {
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(LuaError::Load(format!("read dir {dir:?}: {e}"))),
-        }
-        // Entry errors propagate for the same reason: silently
-        // skipping an unreadable entry is a script that never
-        // loads behind an `Ok(())`.
-        let mut entries: Vec<_> = std::fs::read_dir(dir)
-            .map_err(|e| LuaError::Load(format!("read dir {dir:?}: {e}")))?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| LuaError::Load(format!("read dir {dir:?}: {e}")))?
-            .into_iter()
-            .filter(|e| {
-                e.path()
-                    .extension()
-                    .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("lua"))
-            })
-            .collect();
-        entries.sort_by_key(|e| e.file_name());
-
-        let globals = self.lua.globals();
-        run_atomic(&globals, || {
-            for entry in &entries {
-                self.load_file(entry.path())?;
-            }
-            Ok(())
-        })
     }
 
     /// Legacy hook names that new plugins should avoid (use `oz.register_hook` instead).

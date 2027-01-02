@@ -5568,3 +5568,115 @@ fn mutation_pin_sandbox_census_is_exact() {
         );
     }
 }
+
+// ── load_dir aggregate caps ─────────────────────────────────────────
+// The per-file 1 MiB cap bounds one script, never the set: the scan
+// collected every entry, then read/executed every `.lua` file each
+// with a fresh 2 s load budget, so N near-cap files cost N MiB of
+// host reads and N budgets unbounded. Caps mirror the plugin
+// loader's set bounds and refuse whole before any file loads.
+
+fn load_dir_cap_fixture(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("kasirmu-lua-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn load_dir_caps_mirror_plugin_loader_set_bounds() {
+    assert_eq!(MAX_LOAD_DIR_ENTRIES, 1024);
+    assert_eq!(MAX_LOAD_DIR_FILES, 128);
+    assert_eq!(MAX_LOAD_DIR_TOTAL_BYTES, 64 * 1024 * 1024);
+}
+
+#[test]
+fn load_dir_refuses_past_entry_cap_and_loads_nothing() {
+    // Junk entries count: they cost scan work before any script
+    // gate, exactly as in the plugin loader. Exactly at the cap
+    // stays legal.
+    let dir = load_dir_cap_fixture("entry-cap");
+    std::fs::write(dir.join("a.lua"), "marker = 1").unwrap();
+    std::fs::write(dir.join("junk1.txt"), "x").unwrap();
+    std::fs::write(dir.join("junk2.txt"), "x").unwrap();
+
+    let lua = runtime();
+    let at_cap = lua.load_dir_capped(&dir, 3, 128, MAX_LOAD_DIR_TOTAL_BYTES);
+    let marker: mlua::Value = lua.lua.globals().get("marker").unwrap();
+    assert!(
+        at_cap.is_ok(),
+        "exactly at the entry cap must load: {at_cap:?}"
+    );
+    assert!(matches!(marker, mlua::Value::Integer(1)));
+
+    let lua = runtime();
+    let past_cap = lua.load_dir_capped(&dir, 2, 128, MAX_LOAD_DIR_TOTAL_BYTES);
+    let marker: mlua::Value = lua.lua.globals().get("marker").unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        matches!(past_cap, Err(LuaError::Load(_))),
+        "past the entry cap must refuse as Load, got {past_cap:?}"
+    );
+    assert!(
+        matches!(marker, mlua::Value::Nil),
+        "nothing may load behind the entry-cap refusal"
+    );
+}
+
+#[test]
+fn load_dir_refuses_past_file_cap_and_loads_nothing() {
+    let dir = load_dir_cap_fixture("file-cap");
+    std::fs::write(dir.join("a.lua"), "marker = 1").unwrap();
+    std::fs::write(dir.join("b.lua"), "marker = 2").unwrap();
+    std::fs::write(dir.join("c.lua"), "marker = 3").unwrap();
+
+    let lua = runtime();
+    let at_cap = lua.load_dir_capped(&dir, 1024, 3, MAX_LOAD_DIR_TOTAL_BYTES);
+    assert!(
+        at_cap.is_ok(),
+        "exactly at the file cap must load: {at_cap:?}"
+    );
+
+    let lua = runtime();
+    let past_cap = lua.load_dir_capped(&dir, 1024, 2, MAX_LOAD_DIR_TOTAL_BYTES);
+    let marker: mlua::Value = lua.lua.globals().get("marker").unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        matches!(past_cap, Err(LuaError::Load(_))),
+        "past the file cap must refuse as Load, got {past_cap:?}"
+    );
+    assert!(
+        matches!(marker, mlua::Value::Nil),
+        "the first files must not stay live behind the file-cap refusal"
+    );
+}
+
+#[test]
+fn load_dir_refuses_past_total_bytes_cap_and_loads_nothing() {
+    // Each file is individually legal; only the aggregate is past
+    // the cap. Exactly at the cap stays legal.
+    let dir = load_dir_cap_fixture("bytes-cap");
+    std::fs::write(dir.join("a.lua"), "marker = 1 -- padding padding").unwrap();
+    std::fs::write(dir.join("b.lua"), "marker = 2 -- padding padding").unwrap();
+    let each = std::fs::metadata(dir.join("a.lua")).unwrap().len();
+
+    let lua = runtime();
+    let at_cap = lua.load_dir_capped(&dir, 1024, 128, each * 2);
+    assert!(
+        at_cap.is_ok(),
+        "exactly at the bytes cap must load: {at_cap:?}"
+    );
+
+    let lua = runtime();
+    let past_cap = lua.load_dir_capped(&dir, 1024, 128, each * 2 - 1);
+    let marker: mlua::Value = lua.lua.globals().get("marker").unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        matches!(past_cap, Err(LuaError::Load(_))),
+        "past the total-bytes cap must refuse as Load, got {past_cap:?}"
+    );
+    assert!(
+        matches!(marker, mlua::Value::Nil),
+        "nothing may load behind the total-bytes refusal"
+    );
+}
