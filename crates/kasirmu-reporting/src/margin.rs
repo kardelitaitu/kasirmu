@@ -33,8 +33,11 @@ R-1 RESOLVED 2026-10-04 by documentation, the audit's second option:
 //! the sale tenant's own product when another tenant shares the SKU, the
 //! core reports' rule, so a legacy line never books a foreign tenant's cost.
 //! The legacy join keys on the trimmed SKU (ASCII whitespace, the doors' and
-//! menu engineering's identity rule), so a padded stored spelling still
-//! resolves its product instead of booking cost 0.
+//! menu engineering's identity rule) on BOTH sides, so a padded stored
+//! spelling — on the line or on the product row itself — still resolves
+//! its product instead of booking cost 0. Exact spelling is tried before
+//! the trimmed product side within each tenant scope, so trimming never
+//! fuses an exact product with a padded twin that sorts first.
 //! The display name follows the same rule (REP-05): the
 //! `sale_lines.product_name` snapshot first, then the current product
 //! name, then the SKU — so a rename
@@ -124,7 +127,9 @@ pub fn query_sale_lines_with_margin(
          LEFT JOIN products p
                 ON p.id = COALESCE(sl.product_id,
                                    (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = TRIM(sl.sku, char(9, 10, 11, 12, 13, 32)) AND p2.tenant_id = s.tenant_id),
-                                   (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = TRIM(sl.sku, char(9, 10, 11, 12, 13, 32))))
+                                   (SELECT MIN(p2.id) FROM products p2 WHERE TRIM(p2.sku, char(9, 10, 11, 12, 13, 32)) = TRIM(sl.sku, char(9, 10, 11, 12, 13, 32)) AND p2.tenant_id = s.tenant_id),
+                                   (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = TRIM(sl.sku, char(9, 10, 11, 12, 13, 32))),
+                                   (SELECT MIN(p2.id) FROM products p2 WHERE TRIM(p2.sku, char(9, 10, 11, 12, 13, 32)) = TRIM(sl.sku, char(9, 10, 11, 12, 13, 32))))
          WHERE sl.sale_id = ?1
          ORDER BY sl.line_position",
     )?;

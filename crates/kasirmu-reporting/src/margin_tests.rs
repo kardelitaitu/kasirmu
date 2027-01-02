@@ -699,3 +699,126 @@ fn margin_query_computes_exact_margin_past_sql_integer_overflow() {
         "expected margin_minor validation refusal, got {err:?}"
     );
 }
+
+/// The trimmed-SKU identity cuts both ways: a legacy line whose stored
+/// spelling is exact still names the product whose stored SKU carries
+/// the padding (a restored/imported catalog row; the product doors trim
+/// on write, so the padding arrives with the row, not through them).
+/// Resolution trimmed only the line side, so the product was missed,
+/// cost booked 0, and the whole line total read as profit. Tenant scope
+/// still outranks spelling exactness, an exact-spelling product still
+/// wins over a padded twin in the same tenant, and the unscoped
+/// fallback still resolves a padded product in another tenant.
+#[test]
+fn margin_query_legacy_line_resolves_product_with_padded_stored_sku() {
+    // Padded stored product SKU resolves cost and name.
+    let conn = fresh();
+    seed_product(&conn, "PROD-PAD", 1000, 300);
+    conn.execute(
+        "UPDATE products SET name = 'Pad Tea', sku = ?1 WHERE sku = 'PROD-PAD'",
+        params!["\tPROD-PAD\n"],
+    )
+    .unwrap();
+    let sale_id = complete_sale(&conn, &[("PROD-PAD", 2, 1000)]);
+    conn.execute(
+        "UPDATE sale_lines SET product_name = NULL, cost_minor = NULL, \
+         product_id = NULL WHERE sale_id = ?1",
+        params![sale_id],
+    )
+    .unwrap();
+    let rows = query_sale_lines_with_margin(&conn, &sale_id).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].name, "Pad Tea");
+    assert_eq!(
+        rows[0].unit_cost_minor, 300,
+        "a padded stored product SKU must not book cost 0"
+    );
+    assert_eq!(rows[0].margin_minor, 1400);
+
+    // The sale tenant's padded product wins over another tenant's
+    // exact-spelling product: tenant scope outranks exactness.
+    let conn = fresh();
+    seed_product(&conn, "PROD-PAD2", 1000, 300);
+    let sale_id = complete_sale(&conn, &[("PROD-PAD2", 1, 1000)]);
+    conn.execute(
+        "UPDATE sales SET tenant_id = 't2' WHERE id = ?1",
+        params![sale_id],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE sale_lines SET product_name = NULL, cost_minor = NULL, \
+         product_id = NULL WHERE sale_id = ?1",
+        params![sale_id],
+    )
+    .unwrap();
+    conn.execute("DELETE FROM products WHERE sku = 'PROD-PAD2'", [])
+        .unwrap();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, tenant_id, cost_minor) \
+         VALUES ('a-exact', 'PROD-PAD2', 'Alpha', 1000, 'USD', 't1', 111), \
+                ('z-padded', ' PROD-PAD2 ', 'Zeta', 1000, 'USD', 't2', 900)",
+        [],
+    )
+    .unwrap();
+    let rows = query_sale_lines_with_margin(&conn, &sale_id).unwrap();
+    assert_eq!(rows.len(), 1, "one sale line, one row");
+    assert_eq!(rows[0].name, "Zeta", "the sale tenant's product");
+    assert_eq!(rows[0].unit_cost_minor, 900);
+    assert_eq!(rows[0].margin_minor, 100);
+
+    // Within one tenant an exact-spelling product wins over a padded
+    // twin, even when the padded twin's id sorts first: trimming the
+    // product side must not fuse two stored spellings into whichever
+    // row happens to sort first.
+    let conn = fresh();
+    seed_product(&conn, "PROD-PAD3", 1000, 300);
+    let sale_id = complete_sale(&conn, &[("PROD-PAD3", 1, 1000)]);
+    conn.execute(
+        "UPDATE sale_lines SET product_name = NULL, cost_minor = NULL, \
+         product_id = NULL WHERE sale_id = ?1",
+        params![sale_id],
+    )
+    .unwrap();
+    conn.execute("DELETE FROM products WHERE sku = 'PROD-PAD3'", [])
+        .unwrap();
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, tenant_id, cost_minor) \
+         VALUES ('a-padded', ' PROD-PAD3 ', 'Padded', 1000, 'USD', 'default', 111), \
+                ('z-exact', 'PROD-PAD3', 'Exact', 1000, 'USD', 'default', 900)",
+        [],
+    )
+    .unwrap();
+    let rows = query_sale_lines_with_margin(&conn, &sale_id).unwrap();
+    assert_eq!(rows.len(), 1, "one sale line, one row");
+    assert_eq!(rows[0].name, "Exact", "the exact-spelling product");
+    assert_eq!(rows[0].unit_cost_minor, 900);
+
+    // Sale tenant holds no such product: the unscoped fallback still
+    // resolves a padded product in another tenant.
+    let conn = fresh();
+    seed_product(&conn, "PROD-PAD4", 1000, 300);
+    let sale_id = complete_sale(&conn, &[("PROD-PAD4", 1, 1000)]);
+    conn.execute(
+        "UPDATE sales SET tenant_id = 'no-such-tenant' WHERE id = ?1",
+        params![sale_id],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE sale_lines SET product_name = NULL, cost_minor = NULL, \
+         product_id = NULL WHERE sale_id = ?1",
+        params![sale_id],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE products SET sku = ' PROD-PAD4 ' WHERE sku = 'PROD-PAD4'",
+        [],
+    )
+    .unwrap();
+    let rows = query_sale_lines_with_margin(&conn, &sale_id).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].unit_cost_minor, 300,
+        "fallback resolution must trim the product side too"
+    );
+    assert_eq!(rows[0].margin_minor, 700);
+}
