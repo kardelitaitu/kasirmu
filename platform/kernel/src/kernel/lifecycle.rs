@@ -401,10 +401,32 @@ impl Kernel {
     ///
     /// Auto-loads if `load_all` was not called explicitly.
     ///
+    /// A replay after a fully successful start is refused: every
+    /// module is already [`Started`](ModuleStatus::Started), so
+    /// there is nothing to resume and silently succeeding would
+    /// mask a double boot. A retry after a partial failure is
+    /// different -- `started` is only set once every module and
+    /// service is up -- and resumes where the failed attempt left
+    /// off, skipping modules and services that already started.
+    /// Likewise, a module stopped individually (`stop_module`)
+    /// after a successful start is restarted by the next
+    /// `start_all`, which skips the modules still running.
+    ///
     /// # Errors
     ///
-    /// Propagates errors from module or service start.
+    /// Returns [`KernelError::Internal`] on a double start (see
+    /// above). Propagates errors from module or service start.
     pub fn start_all(&mut self) -> Result<(), KernelError> {
+        if self.started
+            && self
+                .statuses
+                .values()
+                .all(|status| *status == ModuleStatus::Started)
+        {
+            return Err(KernelError::Internal(
+                "kernel is already started; stop_all before starting again".to_string(),
+            ));
+        }
         if !self.loaded {
             self.load_all()?;
         }
