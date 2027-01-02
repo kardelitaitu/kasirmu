@@ -325,7 +325,11 @@ fn classify_anchor_expiry(
         }
         _ => false,
     };
-    if cursor.is_none()
+    // A malformed cursor is decoded as a restart point. Treat it like no
+    // cursor for retention recovery; otherwise a poison cursor would skip
+    // the snapshot path while the SQL restarts from `since`.
+    let has_valid_cursor = matches!(decode_pull_cursor(cursor), (Some(_), Some(_)));
+    if !has_valid_cursor
         && expired
         && let Some(oldest_available) = oldest_available
     {
