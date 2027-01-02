@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { getSettingScoped, setSettingScoped } from '@/api/settings';
 import { listSectionsScoped } from '@/api/tables';
 import { asArray } from '@/utils/ipc-payload';
-import { parseCustomSections } from './sectionListOperations';
+import { mergeSectionLists, parseCustomSections } from './sectionListOperations';
 
 /** Owns section loading, the live list, and serialized persistence writes. */
 export function useSectionListState(sessionToken: string) {
@@ -22,7 +22,7 @@ export function useSectionListState(sessionToken: string) {
       const dbSections = asArray<string>(data);
       const customSections = parseCustomSections(customRaw);
       if (seq !== sectionsSeqRef.current) return;
-      setSections(Array.from(new Set(['Main', ...customSections, ...dbSections])));
+      setSections(mergeSectionLists(customSections, dbSections));
     } catch {
       if (seq === sectionsSeqRef.current) setSections(['Main']);
     }
