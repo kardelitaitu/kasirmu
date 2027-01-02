@@ -318,25 +318,90 @@ fn missing_dependency_names_exact_dep_and_load_recovers_after_registration() {
 }
 
 #[test]
-fn lifecycle_replay_refuses_double_start_and_restarts_after_stop() {
-    // Replay discipline: a second start_all must refuse rather than
-    // re-run on_start, a stray load_all while started must neither
-    // fail nor demote the module, and a stopped module must restart
-    // through a fresh load/start cycle. Registration order is
-    // giftcards-first to pin that dependency order, not registration
-    // order, drives the lifecycle.
+fn lifecycle_replay_is_idempotent_and_restarts_after_stop() {
+    // Replay discipline under the kernel's retry semantics: a retried
+    // start_all skips already-started modules instead of refusing, so
+    // the property that matters is that no lifecycle hook re-runs on
+    // replay -- once issuance/redemption handlers register in on_load
+    // or on_start, a replay that re-ran them could double-register a
+    // redemption handler and debit a card twice for one sale. A stray
+    // load_all while started must neither re-run on_load nor demote
+    // the module, stop must be replayable without re-running on_stop,
+    // and a stopped module must restart through a fresh load/start
+    // cycle with each hook running exactly once more. Registration
+    // order is giftcards-first to pin that dependency order, not
+    // registration order, drives the lifecycle.
+    //
+    // The recording sales dependency is the observable: giftcards'
+    // own hooks are log-only stubs with no counter to read, and a
+    // status check alone cannot distinguish a skipped replay from a
+    // re-run that landed back on Started.
+    #[derive(Debug, Default)]
+    struct HookCounts {
+        loads: std::sync::atomic::AtomicUsize,
+        starts: std::sync::atomic::AtomicUsize,
+        stops: std::sync::atomic::AtomicUsize,
+    }
+
+    #[derive(Debug)]
+    struct RecordingSales(std::sync::Arc<HookCounts>);
+
+    impl Module for RecordingSales {
+        fn id(&self) -> ModuleId {
+            "sales"
+        }
+
+        fn on_load(&mut self) -> ModuleResult {
+            self.0
+                .loads
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn on_start(&mut self) -> ModuleResult {
+            self.0
+                .starts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn on_stop(&mut self) -> ModuleResult {
+            self.0
+                .stops
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    fn counts(hooks: &HookCounts) -> (usize, usize, usize) {
+        use std::sync::atomic::Ordering::SeqCst;
+        (
+            hooks.loads.load(SeqCst),
+            hooks.starts.load(SeqCst),
+            hooks.stops.load(SeqCst),
+        )
+    }
+
+    let hooks = std::sync::Arc::new(HookCounts::default());
     let mut kernel = Kernel::new();
     kernel
         .register(Box::new(GiftCardsModule::new()))
         .expect("register giftcards first");
     kernel
-        .register(Box::new(StubModule("sales")))
+        .register(Box::new(RecordingSales(std::sync::Arc::clone(&hooks))))
         .expect("register sales stub");
 
     kernel.load_all().expect("first load_all");
     kernel.load_all().expect("replayed load_all is idempotent");
+    assert_eq!(
+        counts(&hooks),
+        (1, 0, 0),
+        "replayed load_all must not re-run on_load"
+    );
+
     kernel.start_all().expect("first start_all");
     assert!(kernel.is_started());
+    assert_eq!(counts(&hooks), (1, 1, 0));
 
     kernel
         .load_all()
@@ -346,19 +411,54 @@ fn lifecycle_replay_refuses_double_start_and_restarts_after_stop() {
         kernel.all_statuses().get("giftcards"),
         Some(&platform_kernel::ModuleStatus::Started)
     );
+    assert_eq!(
+        counts(&hooks),
+        (1, 1, 0),
+        "stray load_all while started must not re-run on_load"
+    );
 
-    match kernel.start_all() {
-        Err(platform_kernel::KernelError::Internal(_)) => {}
-        other => panic!("expected Internal refusal on double start, got {other:?}"),
-    }
+    // Replay: the retried start_all succeeds by skipping
+    // already-started modules, without re-running any on_start.
+    kernel
+        .start_all()
+        .expect("replayed start_all is idempotent");
+    kernel
+        .start_all()
+        .expect("second replayed start_all is idempotent");
+    assert!(kernel.is_started());
+    assert_eq!(
+        kernel.all_statuses().get("giftcards"),
+        Some(&platform_kernel::ModuleStatus::Started)
+    );
+    assert_eq!(
+        counts(&hooks),
+        (1, 1, 0),
+        "replayed start_all must not re-run on_start"
+    );
 
     kernel.stop_all().expect("first stop_all");
     assert!(!kernel.is_started());
     kernel.stop_all().expect("replayed stop_all is tolerated");
+    assert_eq!(
+        counts(&hooks),
+        (1, 1, 1),
+        "replayed stop_all must not re-run on_stop"
+    );
 
     kernel.start_all().expect("restart after stop");
     assert!(kernel.is_started());
+    assert_eq!(
+        kernel.all_statuses().get("giftcards"),
+        Some(&platform_kernel::ModuleStatus::Started)
+    );
+    assert_eq!(
+        counts(&hooks),
+        (2, 2, 1),
+        "restart after stop must re-run on_load and on_start exactly once"
+    );
+
     kernel.stop_all().expect("stop after restart");
+    assert_eq!(counts(&hooks), (2, 2, 2));
 }
 
 #[test]
