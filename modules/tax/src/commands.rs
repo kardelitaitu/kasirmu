@@ -309,9 +309,18 @@ fn refuse_garbled_id(field: &'static str, id: &str) -> Result<(), CoreError> {
 /// anywhere while sales fall back untaxed or to another tier;
 /// vending an out-of-bound rate would present a rate the
 /// authoring door rejects as a normal editable row while pricing
-/// from it charges tax nobody authored, or negates it. Archived
-/// rows (`is_active = 0`) are filtered by the core list before
-/// the rate check, so garbage parked on a retired row cannot
+/// from it charges tax nobody authored, or negates it. A stored
+/// active row whose scope id is blank, padded, or control-bearing
+/// likewise refuses with a typed `Validation` naming
+/// `legal_entity_id` / `location_id`: NULL means unscoped, so a
+/// present-but-blank id names no tier (core's scope list would
+/// misreport it as scoped to both), and a padded/control spelling
+/// can never exact-match the tier row the scoped resolver looks
+/// up, so the rate silently never prices its tier while the
+/// listing vends it as scoped — the authoring door already names
+/// the blank target ([`scoped_scope`]), so the stored door names
+/// the same field. Archived rows (`is_active = 0`) are filtered
+/// before every check, so garbage parked on a retired row cannot
 /// block the listing.
 pub fn run_list_tax_rates(conn: &Connection) -> Result<Vec<TaxRateDto>, CoreError> {
     // Exact is_active projection, mirroring the repository door:
@@ -345,6 +354,45 @@ pub fn run_list_tax_rates(conn: &Connection) -> Result<Vec<TaxRateDto>, CoreErro
                     kasirmu_core::db::tax::MAX_TAX_RATE_BPS
                 ),
             });
+        }
+    }
+    // Exact stored-scope projection, for the same reason as the
+    // flag/rate checks above: classify answers None for a blank
+    // scope id exactly as it does for both columns set, so core's
+    // scope list would name a mutual-exclusion fault that does
+    // not exist, and a padded/control spelling classifies as a
+    // tier the resolver's exact match can never reach. Name the
+    // garbled column instead, before the scope join runs.
+    let mut stmt = conn.prepare(
+        "SELECT id, legal_entity_id, location_id FROM tax_rates
+         WHERE is_active = 1 ORDER BY id",
+    )?;
+    let scope_rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    drop(stmt);
+    for (id, legal_entity_id, location_id) in &scope_rows {
+        for (field, value) in [
+            ("legal_entity_id", legal_entity_id),
+            ("location_id", location_id),
+        ] {
+            if let Some(value) = value {
+                if classify_identity(value).is_err() {
+                    return Err(CoreError::Validation {
+                        field,
+                        message: format!(
+                            "tax rate {id} stores {field} {value:?}, which names no tier; \
+                             NULL means unscoped"
+                        ),
+                    });
+                }
+            }
         }
     }
     let scopes = store.list_tax_rate_scopes()?;

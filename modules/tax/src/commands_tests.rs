@@ -2572,3 +2572,67 @@ fn list_refuses_non_boolean_stored_is_active_like_the_repository() {
         "restored boolean lists again"
     );
 }
+
+/// The command list door refuses a stored garbled scope id, naming
+/// the garbled column. NULL means unscoped, so a present-but-blank
+/// `location_id` / `legal_entity_id` names no tier, and a padded or
+/// control-bearing spelling can never exact-match the tier row it
+/// almost names: the scoped resolver matches scope columns exactly,
+/// so such a rate silently never prices its tier while this listing
+/// vended it as scoped (or, for the blank spelling, core's scope
+/// list refused it as "scoped to both", sending the operator to a
+/// mutual-exclusion fault that does not exist). The authoring door
+/// already names the blank target (`scoped_scope`); the stored
+/// door must name the same field. Garbage on an archived row stays
+/// hidden and must not block the live listing.
+#[test]
+fn list_refuses_stored_garbled_scope_id_naming_the_column() {
+    let conn = temp_conn();
+    // FK enforcement would refuse planting the corrupt spellings;
+    // a tampered/restored row is exactly the material under test.
+    conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+    conn.execute(
+        "INSERT INTO tax_rates (id, name, rate_bps, is_default, is_inclusive, is_active,
+                                location_id)
+         VALUES ('t-scope', 'Scoped VAT', 1100, 0, 0, 1, NULL),
+                ('t-arch-scope', 'Archived VAT', 1100, 0, 0, 0, ' default ')",
+        [],
+    )
+    .unwrap();
+    let rows = run_list_tax_rates(&conn).unwrap();
+    assert!(rows.iter().any(|r| r.id == "t-scope"));
+    assert!(
+        rows.iter().all(|r| r.id != "t-arch-scope"),
+        "archived garbage must not block or enter the live listing"
+    );
+
+    for (column, bad) in [
+        ("location_id", ""),
+        ("location_id", " default "),
+        ("legal_entity_id", "  "),
+        ("legal_entity_id", "ent\u{1}1"),
+    ] {
+        conn.execute(
+            &format!("UPDATE tax_rates SET {column} = ?1 WHERE id = 't-scope'"),
+            rusqlite::params![bad],
+        )
+        .unwrap();
+        let err = run_list_tax_rates(&conn).unwrap_err();
+        assert!(
+            matches!(&err, CoreError::Validation { field, message }
+                if *field == column && message.contains("t-scope")),
+            "stored {column}={bad:?} must refuse the list naming the column, got {err:?}"
+        );
+        conn.execute(
+            &format!("UPDATE tax_rates SET {column} = NULL WHERE id = 't-scope'"),
+            [],
+        )
+        .unwrap();
+    }
+    conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+    let rows = run_list_tax_rates(&conn).unwrap();
+    assert!(
+        rows.iter().any(|r| r.id == "t-scope"),
+        "restored unscoped row lists again"
+    );
+}
