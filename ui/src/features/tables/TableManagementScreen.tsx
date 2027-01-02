@@ -19,7 +19,7 @@ import { aggregateTables } from './tableAggregation';
 import { tablesForSection } from './tableVisibility';
 import { activeTables } from './tablePoolSelection';
 import { findTableById } from './tableLookup';
-import { removeTableById, replaceTableById } from './tableStateOperations';
+import { appendTable, removeTableById, replaceTableById } from './tableStateOperations';
 import { TableEditorModal } from './TableEditorModal';
 import { MoveTableModal } from './MoveTableModal';
 import { MergeTableModal } from './MergeTableModal';
@@ -410,8 +410,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           created_at: '',
           updated_at: '',
         });
-        setTables((prev) => [...prev, created]);
-        setTablePool((prev) => [...prev, created]);
+        setTables((prev) => appendTable(prev, created));
+        setTablePool((prev) => appendTable(prev, created));
       }
 
       if (trimmedSection && !sections.includes(trimmedSection)) {
