@@ -253,7 +253,13 @@ impl<'a> CrmRepository<'a> {
     /// trims, so a tab- or NBSP-padded twin cannot slip past a
     /// space-only trim; a padded caller spelling still reads absent,
     /// because the twin predicate trims the stored spelling to the
-    /// exact id presented, never the other way round.
+    /// exact id presented, never the other way round. Edge control
+    /// characters bear the same way — the bearing core the identity
+    /// seam defines strips edge whitespace and edge controls — since
+    /// the create door refuses any control-bearing id, so a stored
+    /// `cust-1<ESC>` is the same non-canonical legacy spelling as a
+    /// padded one; an interior control stays part of the spelling
+    /// and bears on nothing.
     ///
     /// More than one live row carrying the id refuses as an ambiguous
     /// identity, the twin of the terminal lookup: the id column is
@@ -285,11 +291,15 @@ impl<'a> CrmRepository<'a> {
                                      = ?1 COLLATE BINARY)
                              OR (typeof(id) = 'text'
                                  AND id <> ?1 COLLATE BINARY
-                                 AND TRIM(id, char(9, 10, 11, 12, 13, 32, 133, 160,
-                                                   5760, 8192, 8193, 8194, 8195,
-                                                   8196, 8197, 8198, 8199, 8200,
-                                                   8201, 8202, 8232, 8233, 8239,
-                                                   8287, 12288))
+                                 AND TRIM(id, char(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+                                              13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+                                              24, 25, 26, 27, 28, 29, 30, 31, 32, 127, 128,
+                                              129, 130, 131, 132, 133, 134, 135, 136, 137,
+                                              138, 139, 140, 141, 142, 143, 144, 145, 146,
+                                              147, 148, 149, 150, 151, 152, 153, 154, 155,
+                                              156, 157, 158, 159, 160, 5760, 8192, 8193,
+                                              8194, 8195, 8196, 8197, 8198, 8199, 8200,
+                                              8201, 8202, 8232, 8233, 8239, 8287, 12288))
                                      = ?1 COLLATE BINARY))
                         AND erased_at IS NULL),
                     (SELECT COUNT(*) FROM customers
@@ -301,11 +311,15 @@ impl<'a> CrmRepository<'a> {
                                      = ?1 COLLATE BINARY)
                              OR (typeof(id) = 'text'
                                  AND id <> ?1 COLLATE BINARY
-                                 AND TRIM(id, char(9, 10, 11, 12, 13, 32, 133, 160,
-                                                   5760, 8192, 8193, 8194, 8195,
-                                                   8196, 8197, 8198, 8199, 8200,
-                                                   8201, 8202, 8232, 8233, 8239,
-                                                   8287, 12288))
+                                 AND TRIM(id, char(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+                                              13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+                                              24, 25, 26, 27, 28, 29, 30, 31, 32, 127, 128,
+                                              129, 130, 131, 132, 133, 134, 135, 136, 137,
+                                              138, 139, 140, 141, 142, 143, 144, 145, 146,
+                                              147, 148, 149, 150, 151, 152, 153, 154, 155,
+                                              156, 157, 158, 159, 160, 5760, 8192, 8193,
+                                              8194, 8195, 8196, 8197, 8198, 8199, 8200,
+                                              8201, 8202, 8232, 8233, 8239, 8287, 12288))
                                      = ?1 COLLATE BINARY))
                         AND erased_at IS NOT NULL)
              FROM customers WHERE id = ?1 COLLATE BINARY AND erased_at IS NULL LIMIT 1",
@@ -506,11 +520,15 @@ impl<'a> CrmRepository<'a> {
                                  = ?1 COLLATE BINARY)
                          OR (typeof(id) = 'text'
                              AND id <> ?1 COLLATE BINARY
-                             AND TRIM(id, char(9, 10, 11, 12, 13, 32, 133, 160,
-                                               5760, 8192, 8193, 8194, 8195,
-                                               8196, 8197, 8198, 8199, 8200,
-                                               8201, 8202, 8232, 8233, 8239,
-                                               8287, 12288))
+                             AND TRIM(id, char(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
+                                          14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+                                          26, 27, 28, 29, 30, 31, 32, 127, 128, 129, 130,
+                                          131, 132, 133, 134, 135, 136, 137, 138, 139, 140,
+                                          141, 142, 143, 144, 145, 146, 147, 148, 149, 150,
+                                          151, 152, 153, 154, 155, 156, 157, 158, 159, 160,
+                                          5760, 8192, 8193, 8194, 8195, 8196, 8197, 8198,
+                                          8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287,
+                                          12288))
                                  = ?1 COLLATE BINARY))
                     AND erased_at IS NULL",
                 rusqlite::params![id],
@@ -722,7 +740,11 @@ impl<'a> CrmRepository<'a> {
         // is judged the same way for the same reason: it renders as
         // the exact id, no canonical door can name it, and planting
         // beside it (or reusing its erased spelling) would split or
-        // resurrect one rendered identity.
+        // resurrect one rendered identity. An edge-control spelling
+        // (`cust-1<ESC>`) is judged the same way: create refuses any
+        // control-bearing id, so it is equally non-canonical legacy
+        // material bearing on the exact identity, while an interior
+        // control remains part of a distinct spelling.
         let existing_rows = ns.own().query(
             "SELECT erased_at FROM customers
               WHERE id = ?1 COLLATE BINARY
@@ -734,11 +756,14 @@ impl<'a> CrmRepository<'a> {
                          = ?1 COLLATE BINARY)
                  OR (typeof(id) = 'text'
                      AND id <> ?1 COLLATE BINARY
-                     AND TRIM(id, char(9, 10, 11, 12, 13, 32, 133, 160,
-                                       5760, 8192, 8193, 8194, 8195,
-                                       8196, 8197, 8198, 8199, 8200,
-                                       8201, 8202, 8232, 8233, 8239,
-                                       8287, 12288))
+                     AND TRIM(id, char(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                                  16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+                                  30, 31, 32, 127, 128, 129, 130, 131, 132, 133, 134, 135,
+                                  136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146,
+                                  147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157,
+                                  158, 159, 160, 5760, 8192, 8193, 8194, 8195, 8196, 8197,
+                                  8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287,
+                                  12288))
                          = ?1 COLLATE BINARY)",
             rusqlite::params![customer.id],
             |row| row.get::<_, rusqlite::types::Value>(0),
