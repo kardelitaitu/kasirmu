@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { getSettingScoped, setSettingScoped } from '@/api/settings';
 import { listSectionsScoped } from '@/api/tables';
 import { asArray } from '@/utils/ipc-payload';
-import { mergeSectionLists, parseCustomSections } from './sectionListOperations';
+import { appendSectionIfMissing, mergeSectionLists, parseCustomSections } from './sectionListOperations';
 
 /** Owns section loading, the live list, and serialized persistence writes. */
 export function useSectionListState(sessionToken: string) {
@@ -58,7 +58,7 @@ export function useSectionListState(sessionToken: string) {
     if (addingSectionRef.current.has(trimmed)) return { ok: false, error: new Error('section add already in flight') };
     if (sectionsRef.current.includes(trimmed)) return { ok: true };
     addingSectionRef.current.add(trimmed);
-    const updated = Array.from(new Set([...sectionsRef.current, trimmed]));
+    const updated = appendSectionIfMissing(sectionsRef.current, trimmed);
     setSections(updated);
     const writeSeq = sectionListWriteSeqRef.current + 1;
     try {

@@ -2,6 +2,10 @@ export function renameSectionInList(sections: string[], oldName: string, newName
   return sections.map((section) => (section === oldName ? newName : section));
 }
 
+export function appendSectionIfMissing(sections: string[], sectionName: string): string[] {
+  return sections.includes(sectionName) ? sections : [...sections, sectionName];
+}
+
 export function sectionDeletePlan(sections: string[], sectionName: string): { updated: string[]; removedIndex: number } {
   return { updated: removeSectionFromList(sections, sectionName), removedIndex: sections.indexOf(sectionName) };
 }
