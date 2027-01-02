@@ -341,6 +341,32 @@ func machineLimitExceeded(app core.App, tenantID, machineID, tier string, max in
 	), nil
 }
 
+// canonicalMachineID canonicalizes a claimed machine identity to the
+// only shape that can occupy a seat: the tenant_machines record id is
+// exactly 15 chars of ^[a-z0-9]+$ (pb_schema.json), and registerMachine
+// keys the seat on that id. The desktop/mobile producer mints the
+// 15-char lowercase-hex form; legacy ids that ever registered are
+// 15-char lowercase alphanumeric. Trimming and lowercasing fold
+// spelling variants of the same machine onto its one seat (no stored
+// seat can carry an uppercase or padded id, so folding cannot merge
+// two seats). Anything else -- short, oversized, symbolic, control or
+// non-ASCII -- is no producer identity: it can never be stored, so
+// admitting it mints a signed payload with zero registered machines
+// and the seat limit never sees the installation. Returns "" for
+// those shapes; the caller refuses before the key is consumed.
+func canonicalMachineID(id string) string {
+	id = strings.ToLower(strings.TrimSpace(id))
+	if len(id) != 15 {
+		return ""
+	}
+	for _, c := range id {
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+			return ""
+		}
+	}
+	return id
+}
+
 // registerMachine upserts the tenant_machines record for an activation:
 // creates it (with first_seen_at) when absent, else updates last_seen_at.
 //
@@ -736,18 +762,28 @@ func handleActivate(app core.App) func(e *core.RequestEvent) error {
 		// tenants for the same human.
 		req.Email = strings.ToLower(strings.TrimSpace(req.Email))
 
-		// Canonicalize the machine identity the same way pairing/start
-		// does: a whitespace-only machine_id is no identity (it passed
-		// the required check below, minted a payload, and then could
-		// not be stored as a seat, so re-activations read an empty
-		// seat count), and a padded id must name the same seat as its
-		// trimmed form rather than an unregistrable padded row.
-		req.MachineID = strings.TrimSpace(req.MachineID)
+		// Canonicalize the machine identity before it can seat: a
+		// whitespace-only machine_id is no identity (it passed the
+		// required check below, minted a payload, and then could not
+		// be stored as a seat, so re-activations read an empty seat
+		// count), a padded or uppercase id must name the same seat as
+		// its canonical form, and a shape no producer mints (short,
+		// oversized, symbolic) can never be stored as a seat at all --
+		// admitting it would mint an unseated licence the machine
+		// limit cannot count. All refuse here, before the key is
+		// consumed.
+		rawMachineID := req.MachineID
+		req.MachineID = canonicalMachineID(req.MachineID)
 
 		// ── Validate required fields ──────────────────────────────
-		if req.Key == "" || req.Email == "" || req.MachineID == "" {
+		if req.Key == "" || req.Email == "" || strings.TrimSpace(rawMachineID) == "" {
 			return e.JSON(http.StatusBadRequest, map[string]any{
 				"error": "key, email, and machine_id are required",
+			})
+		}
+		if req.MachineID == "" {
+			return e.JSON(http.StatusBadRequest, map[string]any{
+				"error": "machine_id must be the 15-character device identifier",
 			})
 		}
 

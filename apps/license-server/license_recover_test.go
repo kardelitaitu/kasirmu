@@ -235,14 +235,14 @@ func TestActivate_RecoveryCodeWrong(t *testing.T) {
 		t.Fatalf("BuildMux failed: %v", err)
 	}
 
-	code1, resp1 := runRecoveryActivation(t, mux, key1, email, "recoverwrongmac1", "")
+	code1, resp1 := runRecoveryActivation(t, mux, key1, email, "recoverwrongmc1", "")
 	if code1 != http.StatusOK {
 		t.Fatalf("first activation: expected 200, got %d: %v", code1, resp1)
 	}
 
 	resetRateLimiters()
 	// A wrong code must be refused AND must not rotate anything.
-	code2, resp2 := runRecoveryActivation(t, mux, key1, email, "recoverwrongmac1", "000001")
+	code2, resp2 := runRecoveryActivation(t, mux, key1, email, "recoverwrongmc1", "000001")
 	if code2 != http.StatusUnauthorized {
 		t.Fatalf("wrong recovery code: expected 401, got %d: %v", code2, resp2)
 	}

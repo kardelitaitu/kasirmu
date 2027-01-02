@@ -4088,7 +4088,7 @@ func TestActivateHandler_Lifecycle(t *testing.T) {
 			"key": "%s",
 			"email": "%s",
 			"machine_id": "%s"
-		}`, key1, email, "lifecycmac002b"))
+		}`, key1, email, "lifecycmac0002b"))
 		req2 := httptest.NewRequest("POST", "/api/v1/license/activate", body2)
 		req2.Header.Set("Content-Type", "application/json")
 		rec2 := httptest.NewRecorder()
@@ -4129,7 +4129,7 @@ func TestActivateHandler_Lifecycle(t *testing.T) {
 			"key": "%s",
 			"email": "%s",
 			"machine_id": "%s"
-		}`, key1, email, "lifecycmac002c"))
+		}`, key1, email, "lifecycmac0002b"))
 		req := httptest.NewRequest("POST", "/api/v1/license/activate", body)
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
