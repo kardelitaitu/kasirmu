@@ -90,4 +90,4 @@ Registered with the kernel during application setup in
 `platform/startup/src/lib.rs::init_module_system`. The lifecycle hooks
 only log; the domain bodies are called directly by the bridge doors.
 
-The pin/unpin pruning warning is a biconditional with what the next retention sweep actually drops: while a branch carries duplicate revision rows (which make the sweep refuse that branch whole and deflate nothing), unpinning warns of no pruning, however far past the budget the row sits. Pinned by the duplicate-row pin-warning tests in `topology_revision_tests.rs`.
+The pin/unpin pruning warning is a biconditional with what the next retention sweep actually drops: while duplicate revision rows exist at other revisions of the branch (which make the sweep refuse that branch whole and deflate nothing), unpinning warns of no pruning, however far past the budget the row sits. Pinned by the duplicate-row pin-warning tests in `topology_revision_tests.rs`.
