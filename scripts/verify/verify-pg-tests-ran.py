@@ -272,7 +272,16 @@ ARM_FLOOR = 65  # headroom below 97: absorbs a legitimate conversion, fires on d
 # sit in trees the census already walks -- so this is population
 # size, not scope, the silent channel still measures 0, and the
 # floor stays put.
-ARM_BASELINE = 218  # measured 2027-01-02 -- see the census history above
+# +1 measured 2027-01-02 (PR #199): per-file census at the 218 pin
+# (origin/main) vs HEAD attributes the whole delta to one file --
+# apps/desktop-tauri/src/commands/local_api_lan_tests.rs 20 -> 21, the
+# discovery_toggle_audit_binds_to_authorized_store case added by
+# 4b7da5a2c, with the loud eprintln! skip arm this census counts (a host
+# with no assigned private interface prints its skip and returns). The
+# file count holds at 40 and membership is unchanged -- the arm sits in
+# a tree the census already walks -- so this is population size, not
+# scope, the silent channel still measures 0, and the floor stays put.
+ARM_BASELINE = 219  # measured 2027-01-02 -- see the census history above
 # Per-crate membership: each crate that owns arms today must keep at least one.
 # Renaming a file survives this; a whole crate's arms going uncounted does not,
 # which is the "fix landed in one crate, 17 left behind" failure in another form.
