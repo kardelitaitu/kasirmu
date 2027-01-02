@@ -597,8 +597,8 @@ impl Kernel {
                     }
                     // Remove this module's event-bus handlers so a stopped
                     // module doesn't keep receiving events. Done regardless of
-                    // on_stop outcome: stop_all tears down the entire kernel,
-                    // so every module is marked Stopped below.
+                    // on_stop outcome; a failed module keeps its Started
+                    // status below so a later stop_all can retry on_stop.
                     self.event_bus.unsubscribe_module(id);
                 }
             }
@@ -920,9 +920,13 @@ impl Kernel {
             operation: "stop",
             source: e,
         });
-        // Complete teardown even when on_stop fails, matching stop_all:
-        // handlers must be removed and the status must leave Started so a
-        // failed cleanup cannot leave a module receiving events forever.
+        // Complete teardown even when on_stop fails: handlers must be
+        // removed and the status must leave Started so a failed cleanup
+        // cannot leave a module receiving events forever. Unlike
+        // stop_all, which keeps a failed module Started so a later
+        // stop_all can retry it, this marks Stopped -- so callers must
+        // judge the returned error kind, not the status, to tell a
+        // failed on_stop from an already-stopped refusal.
         self.event_bus.unsubscribe_module(id);
         self.statuses.insert(id, ModuleStatus::Stopped);
         info!(module = id, "single module stopped");
