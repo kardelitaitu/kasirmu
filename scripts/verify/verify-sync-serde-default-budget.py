@@ -49,8 +49,9 @@ Exit codes follow the house law: 0 = within budget (or self-test /
 update done), 1 = budget increase, 2 = the scope would not open
 (missing baseline, missing source tree, bad baseline JSON).
 
-Not yet wired into scripts/gates.json / scripts/check.sh -- that is a
-later coordinated step. Run manually:
+Wired as the required `sync-serde-default-budget` gate in
+scripts/gates.json, scripts/check.sh, and dev-ci.yml `static-gates`
+(with `--self-test` beside it in each). Run manually:
     python3.12 scripts/verify/verify-sync-serde-default-budget.py
     python3.12 scripts/verify/verify-sync-serde-default-budget.py --self-test
 """
@@ -322,7 +323,7 @@ def baseline_document(counts: dict[str, int]) -> dict:
         "counts": dict(sorted(counts.items())),
         "total": sum(counts.values()),
         "_note": (
-            "Per-file ceilings for #[serde(default...)] in non-test "
+            "Per-file ceilings for serde `default` (direct `#[serde(...)]` incl. nested-parenthesis arguments, and `#[cfg_attr(..., serde(default))]`) in non-test "
             "platform/sync/src Rust (comments/strings stripped, "
             "*_tests.rs/*_proptests.rs/test_helpers.rs/tests/ excluded, "
             "#[cfg(test)] items removed best-effort). Measured from "
