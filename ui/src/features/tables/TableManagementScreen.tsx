@@ -26,7 +26,7 @@ import { TableLoadError } from './TableLoadError';
 import { FloorplanTableList } from './FloorplanTableList';
 import { TableDetailOverlay } from './TableDetailOverlay';
 import { TableManagementModals } from './TableManagementModals';
-import { combinedGuestCount, heldCartLines, parseHeldCartRecord, reservationSeatMetadata, seatedCartRecord, walkInCartRecord } from './parseHeldCartRecord';
+import { combinedGuestCount, heldCartLines, parseHeldCartRecord, reservationSeatMetadata, seatedCartRecord } from './parseHeldCartRecord';
 import { reservationCartData } from './tableReservationDetails';
 import { useTableSections } from './useTableSections';
 import { useSelectedReservationDetails } from './useSelectedReservationDetails';
@@ -84,7 +84,7 @@ import { mergePriceConflict, MERGE_PRICE_CONFLICT_IDS, readHeldCartPriceSettings
 import { combinedIncludedTaxMinor, heldCartCurrency } from './tableReceiptAmounts';
 import { buildTableTransferHoldArgs } from './tableTransferPayload';
 import { normalizeReservationFields } from './normalizeReservationFields';
-import { buildOpenBillHoldArgs } from './tableOpenBillPayload';
+import { buildOpenBillHoldArgs, walkInTableBillHoldArgs } from './tableOpenBillPayload';
 import './TableManagementScreen.css';
 
 export type { TableModalState, TableReservationModalState } from './tableModalState';
@@ -1287,14 +1287,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       pendingRef.current = table.id;
       setPendingId(table.id);
       try {
-        const walkInPayload = walkInCartRecord(table.name, partySize);
-        const customerName = walkInPayload.customerName;
-        await holdCartScoped(sessionToken, buildOpenBillHoldArgs({
-          label: tableBillLabel(table.name, customerName),
-          cartData: JSON.stringify(walkInPayload),
-          currency: storeCurrency,
-          customerName,
-        }));
+        await holdCartScoped(sessionToken, walkInTableBillHoldArgs(table.name, partySize, storeCurrency));
 
         let updated: Table = table;
         try {

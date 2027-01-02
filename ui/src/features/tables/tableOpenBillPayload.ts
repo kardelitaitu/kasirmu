@@ -1,4 +1,6 @@
 import type { HoldCartArgs } from '@/api/sales';
+import { walkInCartRecord } from './parseHeldCartRecord';
+import { tableBillLabel } from './tableBillLookup';
 
 export interface OpenBillHoldInput {
   label: string;
@@ -8,6 +10,16 @@ export interface OpenBillHoldInput {
   deductionLocationId?: string | null;
   itemCount?: number;
   totalMinor?: number;
+}
+
+export function walkInTableBillHoldArgs(tableName: string, partySize: number, currency: string): HoldCartArgs {
+  const payload = walkInCartRecord(tableName, partySize);
+  return buildOpenBillHoldArgs({
+    label: tableBillLabel(tableName, payload.customerName),
+    cartData: JSON.stringify(payload),
+    currency,
+    customerName: payload.customerName,
+  });
 }
 
 export function buildOpenBillHoldArgs(input: OpenBillHoldInput): HoldCartArgs {
