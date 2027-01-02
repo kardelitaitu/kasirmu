@@ -18,6 +18,7 @@ import { tableStatusMutation } from './tableStatusMutation';
 import { aggregateTables } from './tableAggregation';
 import { tablesForSection } from './tableVisibility';
 import { activeTables } from './tablePoolSelection';
+import { findTableById } from './tableLookup';
 import { TableEditorModal } from './TableEditorModal';
 import { MoveTableModal } from './MoveTableModal';
 import { MergeTableModal } from './MergeTableModal';
@@ -359,7 +360,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       const shape = tableModal.shape || 'circle';
 
       if (tableModal.id) {
-        const existing = tables.find((t) => t.id === tableModal.id);
+        const existing = findTableById(tables, tableModal.id);
         if (!existing) {
           // Deleted on another terminal while this form was open: the plan
           // has already dropped the table, so there is nothing to update.
@@ -614,7 +615,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       return;
     }
     if (!moveTableModal || !selectedDestTableId) return;
-    const destTable = activeTableList.find((t) => t.id === selectedDestTableId);
+    const destTable = findTableById(activeTableList, selectedDestTableId);
     if (!destTable) return;
     const activeBill = getTableBill(moveTableModal.name);
     if (!activeBill) return;
@@ -732,7 +733,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       return;
     }
     if (!mergeTableModal || !selectedMergeDestTableId) return;
-    const destTable = activeTableList.find((t) => t.id === selectedMergeDestTableId);
+    const destTable = findTableById(activeTableList, selectedMergeDestTableId);
     if (!destTable) return;
     const srcBill = getTableBill(mergeTableModal.name);
     const destBill = getTableBill(destTable.name);
