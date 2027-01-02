@@ -13,7 +13,6 @@ import { MergeTableModal } from './MergeTableModal';
 import { ReservationModal } from './ReservationModal';
 import { TableDetailSummary } from './TableDetailSummary';
 import { TabConflictWarning } from './TabConflictWarning';
-import { ReleaseConfirmation } from './ReleaseConfirmation';
 import { DeleteTableConfirmation } from './DeleteTableConfirmation';
 import { QuickSeatSelector } from './QuickSeatSelector';
 import { ReserveTableAction } from './ReserveTableAction';
@@ -25,6 +24,7 @@ import { PrintTableBillAction } from './PrintTableBillAction';
 import { TableTransferActions } from './TableTransferActions';
 import { TableEditDeleteActions } from './TableEditDeleteActions';
 import { CloseTableDetailAction } from './CloseTableDetailAction';
+import { TableActionError } from './TableActionError';
 import { useSectionListState } from './useSectionListState';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -2299,14 +2299,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
               }} />;
             })()}
 
-            {actionError && (
-              <p className="tables-action-error" role="alert">
-                <Localized id="tables-action-error">Could not update this table.</Localized>
-                <span className="tables-action-error-detail">{actionError}</span>
-              </p>
-            )}
+            {actionError && <TableActionError message={actionError} />}
 
-            {showReleaseConfirm && activeBill && <ReleaseConfirmation total={{ minor_units: activeBill.total_minor, currency: activeBill.currency }} pending={pendingId === selected.id} onConfirm={() => { setShowReleaseConfirm(false); void statusAction(selected); }} onCancel={() => setShowReleaseConfirm(false)} />}
 
             {showDeleteConfirm && <DeleteTableConfirmation tableName={selected.name} pending={pendingId === selected.id} onConfirm={() => void handleDeleteTable(selected.id)} onCancel={() => setShowDeleteConfirm(false)} />}
 
