@@ -19,7 +19,7 @@ import { findTableBill, tableBillLabel, tableCustomerName } from './tableBillLoo
 import { tableSectionName } from './tableSectionName';
 import {
   appendTable,
-  removeTableById,
+  removeTableFromCollections,
   replaceTableById,
   replaceTableInCollections,
   updateTableDimensions,
@@ -410,8 +410,9 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     setPendingId(tableId);
     try {
       await deleteTableScoped(sessionToken, tableId);
-      setTables((prev) => removeTableById(prev, tableId));
-      setTablePool((prev) => removeTableById(prev, tableId));
+      const nextCollections = removeTableFromCollections(tables, tablePool, tableId);
+      setTables(nextCollections.tables);
+      setTablePool(nextCollections.tablePool);
       setSelected(null);
       setShowDeleteConfirm(false);
     } catch (err) {

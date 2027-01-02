@@ -31,6 +31,17 @@ export function replaceTableInCollections(
   };
 }
 
+export function removeTableFromCollections(
+  tables: Table[],
+  tablePool: Table[],
+  tableId: string,
+): { tables: Table[]; tablePool: Table[] } {
+  return {
+    tables: removeTableById(tables, tableId),
+    tablePool: removeTableById(tablePool, tableId),
+  };
+}
+
 export function restoreTablePositionIfUnchanged(
   item: Table,
   current: Table,
