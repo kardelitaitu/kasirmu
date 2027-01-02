@@ -1313,3 +1313,41 @@ fn terminal_lines_do_not_refire_their_station() {
         "all-terminal lines resolve to no devices, broadcast included"
     );
 }
+
+#[test]
+fn legacy_ticket_without_lines_still_reaches_broadcast_display() {
+    // Mutation pin: dropping the `had_lines` guard on the
+    // all-terminal-lines early return survived — a legacy
+    // summary-only ticket (created without structured line items)
+    // has no active lines either, so it resolved to nobody and the
+    // expo/broadcast display never received a paid order that only
+    // exists as a summary. No lines is not all-lines-done: the
+    // ticket keeps its broadcast-only resolution, and station
+    // devices still do not claim a ticket naming no station.
+    let (conn, order_id, _grill, _bar) = routed_conn();
+    conn.execute(
+        "DELETE FROM kds_line_items WHERE kds_order_id = ?1",
+        rusqlite::params![order_id],
+    )
+    .unwrap();
+    assert!(
+        resolve_targets(&conn, "pos-main", &order_id)
+            .unwrap()
+            .is_empty(),
+        "station devices do not claim a ticket with no lines"
+    );
+
+    let broadcast = Store::new(&conn)
+        .register_kds_device(kasirmu_core::kds::RegisterKdsDeviceInput {
+            name: "Expo screen".into(),
+            restaurant_pos_id: "pos-main".into(),
+            station_ids: Vec::new(),
+        })
+        .unwrap()
+        .id;
+    assert_eq!(
+        resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+        vec![broadcast],
+        "summary-only ticket still reaches the broadcast display"
+    );
+}
