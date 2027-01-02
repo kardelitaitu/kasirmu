@@ -83,7 +83,7 @@ corrupt bytes or a padded pseudo-terminal), so an older remote write
 cannot overwrite it and an overwrite never keeps the previous writer's
 origin; a pre-origin-stamp table degrades to the unstamped write. Pinned by
 `set_stamps_unpaired_when_stored_terminal_identity_is_not_text`, `set_stamps_unpaired_when_stored_terminal_identity_is_oversized`, `origin_lww_set_stamps_unpaired_when_stored_terminal_identity_is_oversized`, and
-`set_stamps_the_identity_the_canonical_reader_reads`.
+`set_stamps_the_identity_the_canonical_reader_reads`. The stamp is taken with the write lock held, never before `BEGIN IMMEDIATE`, so a write queued behind a rival writer does not age while it waits and lose last-writer-wins to a remote edit stamped during the wait. Pinned by `set_stamps_after_the_write_lock_wait_not_before_it`.
 Pinned by `set_refuses_every_deny_listed_credential_key` and
 `get_refuses_deny_listed_credential_key_even_if_row_exists` in
 `src/repository_tests.rs`.
