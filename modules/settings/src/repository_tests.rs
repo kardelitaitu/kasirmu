@@ -1248,6 +1248,70 @@ fn set_refuses_device_identity_keys_but_get_still_reads_them() {
     );
 }
 
+/// The scoped spelling of a device-identity name is the same
+/// identity under a tenant suffix, exactly as with credentials
+/// above: `device_base` is deliberately suffix-blind, so the
+/// exact-name refusal never sees `machine_id:tenant-a`. Admitted,
+/// the row also escapes the portable-package exclusion, which asks
+/// the same suffix-blind predicate (`load_exportable`): a caller
+/// that reads this install's `machine_id` (identifiers stay
+/// readable) could plant it under a scoped name and ship the KDF
+/// factor / terminal identity to another install in a package the
+/// exact name can never enter. The mirror refuses the scoped
+/// spelling on write, asking `device_base` about the base before
+/// the first colon rather than restating the list. Reads stay
+/// allowed, matching the exact-name door: identifiers are not
+/// credentials. Ordinary scoped keys stay admitted.
+#[test]
+fn set_refuses_scoped_device_identity_names_but_get_still_reads() {
+    use kasirmu_core::settings::keys::NON_EXPORTABLE_DEVICE_KEYS;
+
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    for key in NON_EXPORTABLE_DEVICE_KEYS {
+        let scoped = format!("{key}:tenant-a");
+        let err = repo
+            .set(&scoped, "planted-identity")
+            .expect_err("scoped device identity name must refuse on write");
+        assert!(
+            matches!(err, SettingsError::Validation { field: "key", .. }),
+            "expected key-field validation refusal for {scoped}, got {err:?}"
+        );
+        assert!(
+            !format!("{err}").contains("planted-identity"),
+            "refusal must never echo the value"
+        );
+        // A case variant of the base folds onto the list too.
+        let variant = format!("{}:tenant-a", key.to_ascii_uppercase());
+        assert!(
+            repo.set(&variant, "planted-identity").is_err(),
+            "case-variant scoped device identity name must refuse: {variant}"
+        );
+    }
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(
+        rows, 0,
+        "no scoped identity row may land through the mirror"
+    );
+
+    // A scoped identity row seeded by the owning machinery still
+    // reads back, as the exact name does.
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES ('machine_id:tenant-a', 'm-1')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        repo.get("machine_id:tenant-a").unwrap().as_deref(),
+        Some("m-1"),
+        "scoped identity rows still read back, as on the canonical surface"
+    );
+    // An ordinary scoped key is not an identity and still round-trips.
+    repo.set("store.name:branch-a", "Toko Cabang").unwrap();
+}
+
 /// Peer-named hazard keys (`is_peer_named_hazard_key` in
 /// platform-core) are the names no untrusted lane may plant:
 /// `sync_server_url` is where the sync bearer credential is sent,
