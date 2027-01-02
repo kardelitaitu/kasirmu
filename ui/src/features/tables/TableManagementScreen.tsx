@@ -23,6 +23,7 @@ import { parseHeldCartRecord } from './parseHeldCartRecord';
 import { getTableStatusLabel } from './resolveTableStatusLabel';
 import { useSectionListState } from './useSectionListState';
 import { useSelectedReservationDetails } from './useSelectedReservationDetails';
+import { useTableRealtimeSync } from './useTableRealtimeSync';
 import type { TableModalState, TableReservationModalState } from './tableModalState';
 import { useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -51,7 +52,6 @@ import {
   deleteTableScoped,
   type Table,
 } from '@/api/tables';
-import { listen } from '@/api/tauri';
 import { useTabLeases } from '@/features/sales/hooks/useTabLeases';
 import { matchesTableBill, bareTableNumber, heldCartLabel } from '@/features/sales/utils/tableLabel';
 import { buildPreCheckoutBillReceipt } from '@/features/sales/payment/completedSale';
@@ -282,68 +282,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     void loadTables();
   }, [loadTables, sessionToken, refreshKey]);
 
-  // Real-time floor plan synchronization via Tauri events (emitted locally or received via LAN forwarder)
-  useEffect(() => {
-    let unlistenStatus: (() => void) | undefined;
-    let unlistenDeleted: (() => void) | undefined;
-    let unlistenTabs: (() => void) | undefined;
-    let cancelled = false;
-
-    listen('tabs:changed', () => {
-      void loadTables();
-    })
-      .then((fn) => {
-        if (cancelled) fn();
-        else unlistenTabs = fn;
-      })
-      .catch(() => {});
-
-    listen<Table>('tables:status-changed', (event) => {
-      const updated = event.payload;
-      if (updated && updated.id) {
-        setTables((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-        setTablePool((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-        setSelected((curr) => (curr && curr.id === updated.id ? updated : curr));
-      }
-    })
-      .then((fn) => {
-        if (cancelled) fn();
-        else unlistenStatus = fn;
-      })
-      .catch(() => {});
-
-    listen<{ id: string }>('tables:deleted', (event) => {
-      const { id } = event.payload;
-      if (id) {
-        setTables((prev) => prev.filter((t) => t.id !== id));
-        setTablePool((prev) => prev.filter((t) => t.id !== id));
-        setSelected((curr) => (curr && curr.id === id ? null : curr));
-      }
-    })
-      .then((fn) => {
-        if (cancelled) fn();
-        else unlistenDeleted = fn;
-      })
-      .catch(() => {});
-
-    return () => {
-      cancelled = true;
-      unlistenStatus?.();
-      unlistenDeleted?.();
-      unlistenTabs?.();
-    };
-    // ⚠️ MUST depend on loadTables. This array was `[]`, so the tabs:changed
-    // handler below kept the mount-time `loadTables` — and with it that render's
-    // `sessionToken` and `section`. A cashier who switched store and then had any
-    // other terminal save a tab got the PREVIOUS store's floor plan written over
-    // the one on screen, silently, on the screen they seat people from. The sibling
-    // section effect below already lists its loader for exactly this reason; this
-    // one was the outlier. Same for `section`: the reload used the section it
-    // mounted with.
-    //
-    // Re-subscribing is the point, not a cost: the listeners are cheap, and the
-    // cleanup above unregisters the previous generation before the next registers.
-  }, [loadTables]);
+  // Re-subscribing keeps tabs:changed bound to the current store and section.
+  useTableRealtimeSync(loadTables, setTables, setTablePool, setSelected);
 
   const retry = useCallback(() => setRefreshKey((k) => k + 1), []);
 
