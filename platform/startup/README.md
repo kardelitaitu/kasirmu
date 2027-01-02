@@ -29,7 +29,7 @@ The background sync daemon stays in each shell because it depends on that shell'
 
 - **The module set is pinned by a parity test** against the `modules/` manifest set.
   Adding a module means updating this crate too, and the test fails until you do.
-- **The settings emit callback is invoked outside its registration lock.** `SettingsUpdatedHandler` clones the registered callback and releases the mutex before calling it, so the callback may replace or clear the bridge (`set_settings_emit_fn`/`clear_settings_emit_fn`) without deadlocking. Pinned by `settings_updated_handler_reentrant_callback_does_not_deadlock`.
+- **The settings emit callback is invoked outside its registration lock.** `SettingsUpdatedHandler` clones the registered callback and releases the mutex before calling it, so the callback may replace or clear the bridge (`set_settings_emit_fn`/`clear_settings_emit_fn`) without deadlocking. Pinned by `settings_updated_handler_reentrant_callback_does_not_deadlock`. With no Tokio runtime (synchronous startup/tests) the handler invokes the callback inline instead of panicking in `tokio::spawn`, so a synchronous publisher blocks on the callback; pinned by `settings_handler_is_safe_without_tokio_runtime`.
 - **`init_module_system` fails before it mutates.** The handler DB connection is
   opened and the wiring capabilities are parsed before any module is registered,
   loaded, or started, so a boot DB failure (corrupt, unwritable, locked) or a
@@ -52,8 +52,7 @@ The background sync daemon stays in each shell because it depends on that shell'
   through `init_rate_sync_at`, which discards the daemon handle: dropping
   the handle does not stop the worker (it holds its own shutdown sender),
   so rates keep refreshing and enabling `rate_sync.enabled` after boot
-  takes effect without a restart; `stop()` through a kept handle still
-  ends it. Concurrent `start()` calls on one handle are serialized
+  takes effect without a restart; `stop()` through a kept handle signals shutdown and waits up to 100 ms for the worker to actually exit; if the worker is still blocked past that bound, `stop()` returns with the handle still marked stopping and a restart stays gated until the worker exits and clears it (pinned by `stop_timeout_keeps_stopping_until_blocked_worker_exits`). Concurrent `start()` calls on one handle are serialized
   (`start_gate`): exactly one worker spawns and the rest no-op as
   already-running, so a later `stop()` stops that sole worker (pinned by
   `concurrent_daemon_starts_leave_one_stoppable_worker`); `stop()` itself

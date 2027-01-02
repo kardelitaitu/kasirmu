@@ -21,7 +21,7 @@ startup crate that had to allow its own deny would misstate its stance, so the
 | Item | What it does |
 |---|---|
 | `acquire()` | Claim the instance. Call it first in the shell entry point. |
-| `Acquisition` | The result. `Acquisition::AlreadyRunning` means exit the process. |
+| `Acquisition` / `AcquisitionError` | The result. `AlreadyRunning` means exit 0; `Failed(AcquisitionError::MutexCreationFailed(code))` means the OS could not create/open the named mutex — not contention — and both shells print `failed to acquire single-instance guard: …` to stderr (tracing is not yet initialised) and exit 1. |
 | `InstanceGuard` | Holds the claim for the process lifetime. |
 | `try_lock_exclusive`, `ExclusiveFileLock`, `FileLockError` | Cross-platform exclusive advisory file lock (`flock` / `LockFileEx`), released when the handle closes or the process dies. |
 | `single_instance::PRIMARY_INSTANCE_MUTEX_NAME` | The stable Windows mutex identity (cross-version contract, below). |
@@ -31,7 +31,7 @@ startup crate that had to allow its own deny would misstate its stance, so the
 
 - **Acquire before the runtime, not after.** Both shells do this; a new shell must
   too.
-- **`AlreadyRunning` is an exit, not an error to retry.**
+- **`AlreadyRunning` is an exit, not an error to retry.** A null `CreateMutexW` handle is never reported as contention: it answers `Failed` with the `GetLastError` code (pinned by `mutex_creation_failure_is_not_classified_as_contention`).
 - `#![deny(unsafe_op_in_unsafe_fn)]` at the crate root. This is the one crate
   under `platform/` that may carry `unsafe`, and the reason is documented in its
   module doc.

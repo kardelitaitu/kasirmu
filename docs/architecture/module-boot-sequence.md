@@ -57,7 +57,7 @@ init_module_system(kernel, db_path)          platform/startup/src/lib.rs:110
   │    Kernel::start_all                    platform/kernel/src/kernel/lifecycle.rs:407
   │    per module, in order: on_start
   │
-  ├─ subscribe_gated (12 sites)             platform/kernel/src/kernel/lifecycle.rs:923
+  ├─ subscribe_gated (12 sites)             platform/kernel/src/kernel/lifecycle.rs:958
   │    KernelError::MissingCapability on an ungranted topic
   │
   └─ init_pending_sale_reaper               platform/startup/src/lib.rs:372
@@ -119,13 +119,13 @@ already in `Loaded` or `Started` status, which keeps a retry idempotent and ensu
 
 `Kernel::start_all` (`platform/kernel/src/kernel/lifecycle.rs:407`) then calls
 `on_start` in the same order, auto-loading first if needed. `stop_all`
-(`platform/kernel/src/kernel/lifecycle.rs:490`) runs `on_stop` in reverse, but never re-stops a module already in `Stopped` state (by an earlier `stop_all` or `stop_module`) in either the ordered or the fallback path — shutdown is idempotent, and the already-stopped module's handlers are still unsubscribed. Restarting a single stopped module via `start_module` (`platform/kernel/src/kernel/lifecycle.rs:775`) re-runs `on_load` and re-delivers the capability context through `on_context` (`platform/kernel/src/kernel/lifecycle.rs:825`), mirroring `load_all`, so a module that resets state in `on_load` does not restart holding no grants. <!-- dead-ref: ok: cites the CALL SITE of on_load/stop_all, verified 2026-10-19; the definition line is a different number -->
+(`platform/kernel/src/kernel/lifecycle.rs:518`) runs `on_stop` in reverse, but never re-stops a module already in `Stopped` state (by an earlier `stop_all` or `stop_module`) in either the ordered or the fallback path — shutdown is idempotent, and the already-stopped module's handlers are still unsubscribed. Restarting a single stopped module via `start_module` (`platform/kernel/src/kernel/lifecycle.rs:809`) re-runs `on_load` and re-delivers the capability context through `on_context` (`platform/kernel/src/kernel/lifecycle.rs:859`), mirroring `load_all`, so a module that resets state in `on_load` does not restart holding no grants. <!-- dead-ref: ok: cites the CALL SITE of on_load/stop_all, verified 2026-10-19; the definition line is a different number -->
 
 ## 6. Gated subscriptions
 
 Handler wiring does not use the raw bus. Each of the 12 subscription sites calls
 `Kernel::subscribe_gated`
-(`platform/kernel/src/kernel/lifecycle.rs:923`) with the module id, topic, and the
+(`platform/kernel/src/kernel/lifecycle.rs:958`) with the module id, topic, and the
 `subscribe:<event>` capability it needs:
 
 ```rust
