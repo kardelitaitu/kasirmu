@@ -186,6 +186,18 @@ fn discovery_snapshot_replaces_stale_replica_and_seeds_refusals() {
 }
 
 #[test]
+fn exactly_expired_snapshot_entry_is_skipped_without_seeding_the_tracker() {
+    // Equality reaches the explicit zero-remaining-ttl guard, distinct from
+    // the underflow path exercised by an expiry before the snapshot clock.
+    let mut tracker = TableLeaseTracker::new();
+    let expired = discovered_lease("terminal-a", NOW_MS);
+    let outcome = reconcile_discovered_leases(&mut tracker, &[expired], NOW_MS);
+    assert!(outcome.acquired.is_empty());
+    assert!(outcome.released.is_empty());
+    assert!(tracker.active_leases(NOW_MS).is_empty());
+}
+
+#[test]
 fn expired_or_conflicting_snapshot_entries_are_not_announced() {
     // An already-expired snapshot lease announces nothing and seeds no
     // refusal; conflicting duplicates inside one snapshot refuse every
