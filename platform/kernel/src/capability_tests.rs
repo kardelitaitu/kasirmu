@@ -235,19 +235,20 @@ fn is_granted_distinguishes_grant_from_requirement() {
     assert!(!registry.is_granted("unregistered", &cap("write:sales")));
 }
 
-/// The split is on the FIRST colon: an empty namespace stays empty however
-/// many colons follow, and a trailing colon belongs to the action.
-/// (Mutation survivor: `split_once` weakened to `rsplit_once`, which
-/// accepted `:read:sales` and refused `read:sales:`.)
+/// Capability strings have exactly one namespace/action separator.
+/// Empty halves and extra separators are rejected consistently with manifest
+/// validation.
 #[test]
-fn parse_splits_on_the_first_colon_only() {
-    assert!(matches!(
-        Capability::parse(":read:sales"),
-        Err(KernelError::InvalidCapability { .. })
-    ));
-    let trailing = cap("read:sales:");
-    assert_eq!(trailing.namespace(), "read");
-    assert_eq!(trailing.as_str(), "read:sales:");
+fn parse_rejects_extra_namespace_action_separators() {
+    for value in [":read:sales", "read:sales:", "read:sales:extra"] {
+        assert!(
+            matches!(
+                Capability::parse(value),
+                Err(KernelError::InvalidCapability { .. })
+            ),
+            "malformed capability must be rejected: {value}"
+        );
+    }
 }
 
 /// `missing` is exactly required-minus-granted, in sorted order — not
