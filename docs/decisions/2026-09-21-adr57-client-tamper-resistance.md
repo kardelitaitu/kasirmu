@@ -269,7 +269,7 @@ is distributed across both servers according to the data each naturally holds:
    alert-state collections created before the quota condition existed are
    repaired at boot (previously every quota cooldown write failed validation
    and the alert repeated daily), and a future-dated `last_alert_at` fails
-   open and alerts.
+   open and alerts. Current status (2027-01-02): the detector judges each tenant by its latest active subscription only (by `starts_at`, one entry per tenant), so a stale pre-upgrade row left active by a renewal crash neither false-flags an upgraded tenant nor double-reports one over both caps.
 2. **Cloud Server (`apps/cloud-server/src/quota_detector.rs`)**:
    Implements **Option A**. The cloud server holds the synced entity tables (`products` and `users`)
    and evaluates them directly against the canonical `kasirmu_core::SubscriptionTier` numeric caps
