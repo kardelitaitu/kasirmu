@@ -21369,3 +21369,7 @@ Added lru_restore_skips_a_hash_tracked_again_while_delete_was_pending to apps/mo
 Added `apply_and_list_promotion_wrappers_reach_the_success_path` to `apps/mobile-tauri/src/commands/promotions_tests.rs`. The test creates a real owner promotion, seeds a pending sale in the session store, applies the promotion through the registered command wrapper, and reads the resulting application through `get_sale_promotions_scoped`. Focused run passed (1/1).
 
 A clean same-filter pair over `commands::promotions::tests` passed 8 tests before and 9 after. `apps/mobile-tauri/src/commands/promotions.rs` moved from 61/89 (68.54%) to 72/89 (80.90%), identical denominator, +11 covered lines. Reports: `/Volumes/External/kasirmu-tmp/promo126-before.json` and `/Volumes/External/kasirmu-tmp/promo126-after.json`.
+
+## Mobile browser URL validation refusal (round 127)
+
+Added `open_in_browser_refuses_a_non_https_url_before_native_opener` to `apps/mobile-tauri/src/commands/browser_tests.rs`. The focused test passed and proves URL validation rejects an HTTP URL before native opener access. A clean same-filter pair over `commands::browser::tests` passed 2 tests before and 3 after; `apps/mobile-tauri/src/commands/browser.rs` moved from 8/37 (21.62%) to 15/37 (40.54%), identical denominator, +7 covered lines. Reports: `/Volumes/External/kasirmu-tmp/browser127-before.json` and `/Volumes/External/kasirmu-tmp/browser127-after.json`.
