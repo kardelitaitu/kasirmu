@@ -64,8 +64,12 @@ object QrisNotificationParser {
     // magnitude up `Rp 2 triliun` and its shorthand `Rp2T`, and the
     // colloquial `-an` forms `Rp50ribuan`/`Rp1jtan`, with the
     // possessive `-nya` glued on or hyphenated after either form:
-    // `Rp50rbnya`, `Rp50ribuannya`), separated by
-    // any Unicode whitespace or invisible format character (NBSP,
+    // `Rp50rbnya`, `Rp50ribuannya`), glued to the figure,
+    // separated from it by whitespace, or hyphen-joined to it
+    // (`Rp 1.500-ribu`, en/em-dash and spaced-hyphen spellings
+    // included -- the dash is compound punctuation there, not a
+    // sign or a date separator). The separator run is any Unicode
+    // whitespace or invisible format character (NBSP,
     // em space, zero-width space, as in `Rp 50\u00A0rb` -- `\s`
     // alone matches none of those): the digit capture alone is
     // not the amount (50rb is 50.000, not 50), and the scale is
@@ -75,6 +79,7 @@ object QrisNotificationParser {
     // it is a labelled balance/fee figure set aside there.
     private val MULTIPLIER_SUFFIX_REGEX = Regex(
         "^[\\s\\p{Z}\\p{Cf}]*" +
+            "(?:[-\\u2010-\\u2015\\u2212][\\s\\p{Z}\\p{Cf}]*)?" +
             "(?:rb|rbu|ribu|rebu|jt|juta|miliar|milyar|mio|triliun|trilyun|k|m|t)(?:-?an)?(?:-?nya)?\\b",
         RegexOption.IGNORE_CASE
     )
