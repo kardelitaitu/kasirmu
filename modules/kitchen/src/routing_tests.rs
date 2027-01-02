@@ -1231,3 +1231,85 @@ fn terminal_ticket_resolves_to_no_devices() {
         );
     }
 }
+
+#[test]
+fn terminal_lines_do_not_refire_their_station() {
+    // Line-level twin of the terminal-ticket skip: line bumps do not
+    // derive the order status, so a ticket can stay pending/preparing
+    // while some (or all) of its lines are already served or
+    // cancelled. Resolution names the devices the caller pushes to,
+    // so routing by a done line re-fires food already served (or
+    // never to be cooked) at that station on every replay, and a
+    // ticket whose lines are all done must reach nobody — not even
+    // a broadcast display, which the pure router adds unconditionally.
+    let (conn, order_id, grill, bar) = routed_conn();
+    let store = Store::new(&conn);
+    conn.execute(
+        "INSERT INTO products (id, sku, name, price_minor, currency, category_id, kitchen_zone, created_at, updated_at) VALUES ('FRIES', 'FRIES', 'Fries', 300, 'USD', 'cat-food', 'bar', '2026-08-09T12:00:00.000Z', '2026-08-09T12:00:00.000Z')",
+        [],
+    )
+    .unwrap();
+    store
+        .create_kds_line_items(
+            &order_id,
+            &[kasirmu_core::CreateKdsLineItemInput {
+                sku: "FRIES".into(),
+                display_name: "Fries".into(),
+                qty: 1,
+                course: None,
+                modifiers: Vec::new(),
+            }],
+        )
+        .unwrap();
+    let broadcast = store
+        .register_kds_device(kasirmu_core::kds::RegisterKdsDeviceInput {
+            name: "Expo screen".into(),
+            restaurant_pos_id: "pos-main".into(),
+            station_ids: Vec::new(),
+        })
+        .unwrap()
+        .id;
+    let set_line_status = |sku: &str, status: &str| {
+        conn.execute(
+            "UPDATE kds_line_items SET item_status = ?1 WHERE kds_order_id = ?2 AND sku = ?3",
+            rusqlite::params![status, order_id, sku],
+        )
+        .unwrap();
+    };
+
+    // Mixed ticket: the grill line is done, the bar line still cooks.
+    // Only the bar station (plus the broadcast display) is pushed to.
+    for done in ["served", "cancelled"] {
+        set_line_status("BURGER", done);
+        let mut expected = vec![bar.clone(), broadcast.clone()];
+        expected.sort();
+        assert_eq!(
+            resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+            expected,
+            "{done} grill line must not re-fire the grill station"
+        );
+    }
+
+    // Active line states keep routing to their station.
+    for active in ["pending", "preparing", "ready"] {
+        set_line_status("BURGER", active);
+        let mut expected = vec![grill.clone(), bar.clone(), broadcast.clone()];
+        expected.sort();
+        assert_eq!(
+            resolve_targets(&conn, "pos-main", &order_id).unwrap(),
+            expected,
+            "{active} grill line still routes to the grill station"
+        );
+    }
+
+    // Every line done while the order itself was never bumped:
+    // nobody receives the ticket, broadcast included.
+    set_line_status("BURGER", "served");
+    set_line_status("FRIES", "cancelled");
+    assert!(
+        resolve_targets(&conn, "pos-main", &order_id)
+            .unwrap()
+            .is_empty(),
+        "all-terminal lines resolve to no devices, broadcast included"
+    );
+}
