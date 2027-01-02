@@ -319,7 +319,6 @@ impl<'a> SettingsRepository<'a> {
             ));
         }
         let value = Self::canonical_value(key, value)?;
-        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         // The write handle is rebuilt over the transaction because `Namespace`
         // borrows the connection it was built from, and the transaction is that
         // connection here. The capability set is this module's own manifest,
@@ -392,6 +391,15 @@ impl<'a> SettingsRepository<'a> {
                 .unwrap_or_default(),
             _ => String::new(),
         };
+        // The stamp is taken here, with the write lock held, never
+        // before BEGIN IMMEDIATE: on a busy_timeout connection the
+        // BEGIN can wait behind a rival writer, and a stamp taken
+        // before that wait ages while the write queues — a remote
+        // edit stamped during the wait would then win
+        // last-writer-wins over this later local edit. The
+        // canonical funnel stamps with SQL 'now' inside its
+        // transaction for the same reason.
+        let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let rows = match ns.own().execute(
             "INSERT INTO settings (key, value, updated_at, origin_created_at, origin_terminal_id)
              VALUES (?1, ?2, ?3, ?3, ?4)

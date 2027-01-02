@@ -2299,3 +2299,91 @@ fn set_stamps_unpaired_when_stored_terminal_identity_is_oversized() {
         "an at-cap identity still stamps; the bound is the gate's own"
     );
 }
+
+/// The origin stamp is the last-writer-wins clock for this row: a
+/// remote write stamped older than the local edit must not overwrite
+/// it on arrival. The canonical funnel stamps with SQL
+/// `strftime(..., 'now')` inside its write transaction, so its stamp
+/// is the instant the write lands. This mirror computed `now` in Rust
+/// BEFORE `BEGIN IMMEDIATE`: on a connection carrying the production
+/// 5 s busy_timeout, a rival writer holding the reserved lock makes
+/// the mirror wait inside BEGIN while its stamp ages, so the row
+/// lands with a stamp from before the wait — and a remote edit made
+/// during the wait (stamped after the mirror's stale stamp, committed
+/// before the mirror's write) wins LWW over the later local edit,
+/// silently discarding it. The stamp must be taken once the write
+/// lock is held, never before the wait for it.
+#[test]
+fn set_stamps_after_the_write_lock_wait_not_before_it() {
+    let dir = std::env::temp_dir().join(format!(
+        "kasirmu-settings-mirror-stamp-wait-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("settings.sqlite");
+    let _ = std::fs::remove_file(&path);
+
+    let setup = Connection::open(&path).unwrap();
+    setup
+        .execute_batch(
+            "CREATE TABLE settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                origin_created_at TEXT,
+                origin_terminal_id TEXT
+            )",
+        )
+        .unwrap();
+    drop(setup);
+
+    // The rival holds the reserved lock; the mirror writer must wait
+    // for it inside BEGIN IMMEDIATE (busy_timeout), exactly as a
+    // production connection waits behind a concurrent writer.
+    let rival = Connection::open(&path).unwrap();
+    rival.execute_batch("BEGIN IMMEDIATE").unwrap();
+
+    let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+    let writer_path = path.clone();
+    let writer = std::thread::spawn(move || {
+        let conn = Connection::open(&writer_path).unwrap();
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        let repo = SettingsRepository::new(&conn);
+        started_tx.send(()).unwrap();
+        repo.set("store.name", "Toko").map_err(|e| e.to_string())
+    });
+    started_rx.recv().unwrap();
+    // Hold the lock long enough that a stamp taken before the wait
+    // is unambiguously older than the release instant.
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    let released_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    rival.execute_batch("COMMIT").unwrap();
+    writer
+        .join()
+        .unwrap()
+        .expect("the waiting write lands once the lock frees");
+
+    let conn = Connection::open(&path).unwrap();
+    let (updated_at, origin_created_at): (String, String) = conn
+        .query_row(
+            "SELECT updated_at, origin_created_at FROM settings WHERE key = 'store.name'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert!(
+        origin_created_at >= released_at,
+        "origin stamp {origin_created_at} predates the lock release \
+         {released_at}: it was taken before the write-lock wait, so a \
+         remote edit stamped during the wait would win LWW over this \
+         later local edit"
+    );
+    assert!(
+        updated_at >= released_at,
+        "updated_at {updated_at} predates the lock release {released_at}"
+    );
+    drop(conn);
+    drop(rival);
+    let _ = std::fs::remove_dir_all(&dir);
+}
