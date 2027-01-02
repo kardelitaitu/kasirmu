@@ -771,3 +771,39 @@ fn believable_snapshot_table_stamps_land_canonical() {
     assert_eq!(landed[3].created_at, "2027-01-01T00:00:00.000Z");
     assert_eq!(landed[3].updated_at, "2027-01-01T00:00:00.000Z");
 }
+
+/// The desktop producer publishes only active tables (`list_tables`
+/// filters `active = 1`), and the snapshot apply is monotonic: it
+/// creates unknown rows and updates known ones when newer, never
+/// deletes. An `active = false` row therefore has no legitimate
+/// producer, yet core stores the flag verbatim -- so a forged or
+/// garbled inactive row with a newer stamp soft-deleted a live
+/// (even occupied) table off the tablet floor plan, an unknown
+/// inactive row squatted its id against a later unstamped create,
+/// and an inactive twin incriminated its clean copy under the
+/// duplicate verdict. Refuse it per row, like every other shape
+/// no producer can mint; the clean rows beside it still land.
+#[test]
+fn inactive_snapshot_table_rows_are_refused_per_row() {
+    let mut inactive = snapshot_table();
+    inactive.active = false;
+    assert!(
+        !discovered_table_may_apply(&inactive),
+        "an inactive row must be refused before the store"
+    );
+    let mut clean = snapshot_table();
+    clean.id = "table-2".into();
+    let landed = applyable_discovered_tables(&[inactive, clean]);
+    assert_eq!(landed.len(), 1, "the clean row beside it must still land");
+    assert_eq!(landed[0].id, "table-2");
+
+    // An inactive copy must not incriminate its clean twin: refusal
+    // is judged per row before duplication, so the live copy of
+    // the same table still lands.
+    let mut inactive_twin = snapshot_table();
+    inactive_twin.active = false;
+    let landed = applyable_discovered_tables(&[inactive_twin, snapshot_table()]);
+    assert_eq!(landed.len(), 1, "the clean twin must still land");
+    assert_eq!(landed[0].id, "table-1");
+    assert!(landed[0].active);
+}
