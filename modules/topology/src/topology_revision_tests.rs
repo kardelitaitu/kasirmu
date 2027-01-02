@@ -1705,3 +1705,186 @@ fn revision_actor_falls_back_to_publisher_and_explicit_actor_wins() {
     assert_eq!(actor, "user-bimo");
     assert_eq!(org, "org-hq");
 }
+
+/// Rebuild `topology_revisions` the way a restore/rebuild outside the
+/// writers could leave it: identity columns declaring a loosened
+/// collation, and no UNIQUE(branch_id, revision) unless asked for.
+fn rebuild_revisions_table(conn: &rusqlite::Connection, collation: &str, unique: bool) {
+    let unique_clause = if unique {
+        ", UNIQUE (branch_id, revision)"
+    } else {
+        ""
+    };
+    conn.execute_batch(&format!(
+        "DROP TABLE topology_revisions;
+         CREATE TABLE topology_revisions (
+             id TEXT PRIMARY KEY,
+             branch_id TEXT NOT NULL DEFAULT '' COLLATE {collation},
+             tenant_id TEXT NOT NULL DEFAULT 'default' COLLATE {collation},
+             org_id TEXT NOT NULL DEFAULT 'default' COLLATE {collation},
+             revision INTEGER NOT NULL,
+             change_note TEXT NOT NULL DEFAULT '',
+             diagram TEXT,
+             workspace_creations INTEGER NOT NULL DEFAULT 0,
+             workspace_updates INTEGER NOT NULL DEFAULT 0,
+             workspace_archives INTEGER NOT NULL DEFAULT 0,
+             node_count INTEGER NOT NULL DEFAULT 0,
+             wire_count INTEGER NOT NULL DEFAULT 0,
+             contract_schema_version INTEGER NOT NULL DEFAULT 2,
+             pinned INTEGER NOT NULL DEFAULT 0,
+             published_at TEXT NOT NULL DEFAULT '',
+             published_by TEXT NOT NULL DEFAULT '',
+             actor TEXT NOT NULL DEFAULT '',
+             key_id TEXT NOT NULL DEFAULT '',
+             signature TEXT NOT NULL DEFAULT '',
+             base_revision INTEGER
+             {unique_clause}
+         );"
+    ))
+    .unwrap();
+}
+
+fn insert_revision_row(conn: &rusqlite::Connection, id: &str, branch_id: &str, revision: i64) {
+    conn.execute(
+        "INSERT INTO topology_revisions
+            (id, branch_id, tenant_id, org_id, revision, change_note, diagram,
+             published_at, published_by, actor)
+         VALUES (?1, ?2, 'tenant-a', 'org-hq', ?3, 'note', '{}',
+                 '2027-01-02T00:00:00.000Z', 'user-rina', 'user-rina')",
+        rusqlite::params![id, branch_id, revision],
+    )
+    .unwrap();
+}
+
+/// The branch identity match must not depend on the collation a
+/// rebuilt/restored `topology_revisions` table declares, the twin of
+/// the staff/crm exact-id pins: under `COLLATE NOCASE` a case-variant
+/// branch spelling would otherwise list, load (restore), and pin
+/// another branch's revision history, and the retention sweep would
+/// rank two branches as one and deflate the other's snapshot. The
+/// exact spelling still resolves on the same rebuilt schema, so the
+/// refusal is the spelling, not the schema.
+#[test]
+fn revision_doors_match_branch_identity_exactly_not_by_column_collation() {
+    let conn = fresh_conn();
+    rebuild_revisions_table(&conn, "NOCASE", true);
+    insert_revision_row(&conn, "row-1", "branch-case", 1);
+    insert_revision_row(&conn, "row-2", "branch-case", 2);
+    insert_revision_row(&conn, "row-3", "BRANCH-CASE", 3);
+    insert_revision_row(&conn, "row-4", "BRANCH-CASE", 4);
+
+    assert!(
+        list_topology_revision_summaries(&conn, "Branch-Case", 10)
+            .unwrap()
+            .is_empty(),
+        "case-variant branch must list no history even under COLLATE NOCASE"
+    );
+    assert_eq!(
+        list_topology_revision_summaries(&conn, "branch-case", 10)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(
+        list_topology_revision_summaries_scoped(&conn, "branch-case", "TENANT-A", "org-hq", 10)
+            .unwrap()
+            .is_empty(),
+        "case-variant tenant must list no history even under COLLATE NOCASE"
+    );
+    assert!(
+        list_topology_revision_summaries_scoped(&conn, "branch-case", "tenant-a", "ORG-HQ", 10)
+            .unwrap()
+            .is_empty(),
+        "case-variant org must list no history even under COLLATE NOCASE"
+    );
+    assert_eq!(
+        list_topology_revision_summaries_scoped(&conn, "branch-case", "tenant-a", "org-hq", 10)
+            .unwrap()
+            .len(),
+        2
+    );
+
+    assert!(matches!(
+        load_topology_revision_row(&conn, "Branch-Case", 1).unwrap(),
+        TopologyRevisionLookup::NotFound
+    ));
+    assert!(matches!(
+        load_topology_revision_row(&conn, "branch-case", 1).unwrap(),
+        TopologyRevisionLookup::Restorable { .. }
+    ));
+
+    let pin = set_topology_revision_pinned(&conn, "Branch-Case", 1, true).unwrap();
+    assert_eq!(pin.status, "not-found");
+    let pinned: i64 = conn
+        .query_row(
+            "SELECT pinned FROM topology_revisions WHERE id = 'row-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(pinned, 0, "case-variant pin must not pin the exact row");
+
+    // Retention ranks each branch alone: keeping 1 restorable deflates
+    // branch-case revision 1 and BRANCH-CASE revision 3; each branch's
+    // newest snapshot survives. A DISTINCT that merges the spellings
+    // would visit only one branch and leave the other's row-3 live.
+    cleanup_old_topology_revisions(&conn, 1).unwrap();
+    let survivor: Option<String> = conn
+        .query_row(
+            "SELECT diagram FROM topology_revisions WHERE id = 'row-3'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        survivor, None,
+        "sweep must visit BRANCH-CASE as its own branch and deflate row-3"
+    );
+    let other_kept: Option<String> = conn
+        .query_row(
+            "SELECT diagram FROM topology_revisions WHERE id = 'row-4'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(other_kept.as_deref(), Some("{}"));
+    let deflated: Option<String> = conn
+        .query_row(
+            "SELECT diagram FROM topology_revisions WHERE id = 'row-1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(deflated, None);
+    let kept: Option<String> = conn
+        .query_row(
+            "SELECT diagram FROM topology_revisions WHERE id = 'row-2'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        kept.as_deref(),
+        Some("{}"),
+        "merged ranking would deflate the exact branch's newest-but-one too"
+    );
+}
+
+/// Two rows carrying one (branch_id, revision) identity — only
+/// possible when the table was rebuilt/restored without its UNIQUE
+/// constraint — must refuse as ambiguous instead of first-row-wins:
+/// the rows can disagree on the diagram a restore would publish.
+#[test]
+fn duplicate_revision_rows_refuse_instead_of_first_row_wins() {
+    let conn = fresh_conn();
+    rebuild_revisions_table(&conn, "BINARY", false);
+    insert_revision_row(&conn, "row-1", "branch-case", 1);
+    insert_revision_row(&conn, "row-2", "branch-case", 1);
+
+    let err = load_topology_revision_row(&conn, "branch-case", 1)
+        .expect_err("duplicate revision identity must refuse, not pick a row");
+    assert!(
+        matches!(err, TopologyError::Invalid(_)),
+        "ambiguous identity refusal, got {err:?}"
+    );
+}

@@ -380,8 +380,12 @@ pub fn get_local_topology_watermark(
 ) -> Result<u64, rusqlite::Error> {
     let rev: Option<i64> = conn
         .query_row(
+            // Exact branch identity, not the column's declared
+            // collation (see `load_topology_revision_row`): a loosened
+            // match would let another branch's revisions raise this
+            // branch's watermark and wedge its replication.
             "SELECT revision FROM topology_revisions
-             WHERE branch_id = ?1
+             WHERE branch_id = ?1 COLLATE BINARY
              ORDER BY revision DESC LIMIT 1",
             params![branch_id],
             |row| row.get(0),
@@ -800,30 +804,43 @@ fn check_duplicate_revision_content(
         i64,
         i64,
     );
-    let stored: Option<StoredRow> = conn
-        .query_row(
-            "SELECT diagram, base_revision, key_id, signature,
-                    actor, published_by, change_note,
-                    workspace_creations, workspace_updates, workspace_archives
-             FROM topology_revisions
-             WHERE branch_id = ?1 AND revision = ?2",
-            params![item.branch_id, item.revision],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                    row.get(7)?,
-                    row.get(8)?,
-                    row.get(9)?,
-                ))
-            },
-        )
-        .optional()?;
+    // Exact branch identity (COLLATE BINARY, see
+    // `load_topology_revision_row`), and at most two rows read: a
+    // duplicate (branch, revision) identity — possible only without
+    // the UNIQUE constraint — must refuse rather than let the first
+    // row vouch for a divergent second row as a duplicate skip.
+    let mut stmt = conn.prepare(
+        "SELECT diagram, base_revision, key_id, signature,
+                actor, published_by, change_note,
+                workspace_creations, workspace_updates, workspace_archives
+         FROM topology_revisions
+         WHERE branch_id = ?1 COLLATE BINARY AND revision = ?2
+         LIMIT 2",
+    )?;
+    let mut rows = stmt.query_map(params![item.branch_id, item.revision], |row| {
+        Ok((
+            row.get(0)?,
+            row.get(1)?,
+            row.get(2)?,
+            row.get(3)?,
+            row.get(4)?,
+            row.get(5)?,
+            row.get(6)?,
+            row.get(7)?,
+            row.get(8)?,
+            row.get(9)?,
+        ))
+    })?;
+    let stored: Option<StoredRow> = rows.next().transpose()?;
+    if rows.next().transpose()?.is_some() {
+        return Err(TopologyReplicationError::InvalidTopology {
+            revision: item.revision,
+            reason: format!(
+                "revision {} matches more than one applied row; identity is ambiguous",
+                item.revision
+            ),
+        });
+    }
     let Some((
         stored_diagram,
         stored_base,
@@ -965,7 +982,7 @@ pub fn apply_single_replicated_revision(
         if item.pinned {
             tx.execute(
                 "UPDATE topology_revisions SET pinned = 1
-                 WHERE branch_id = ?1 AND revision = ?2",
+                 WHERE branch_id = ?1 COLLATE BINARY AND revision = ?2",
                 params![item.branch_id, item.revision],
             )?;
         }
@@ -1058,7 +1075,7 @@ pub fn apply_single_replicated_revision(
     if item.pinned {
         tx.execute(
             "UPDATE topology_revisions SET pinned = 1
-             WHERE branch_id = ?1 AND revision = ?2",
+             WHERE branch_id = ?1 COLLATE BINARY AND revision = ?2",
             params![item.branch_id, incoming_rev as i64],
         )?;
     }
