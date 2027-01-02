@@ -563,6 +563,37 @@ async fn default_does_not_move_when_the_caller_passes_rows_unordered() {
 }
 
 #[tokio::test]
+async fn concurrent_reloads_never_leave_a_partial_terminal_configuration() {
+    // Each reload is a complete desired state. Interleaving the stale
+    // previous_ids snapshot with another reload can delete both reloads' rows,
+    // leaving only the default alias or one arbitrary row.
+    let registry = std::sync::Arc::new(DriverRegistry::default());
+    let left = [
+        row("left-1", "wired", "serial", "COM1"),
+        row("left-2", "wired", "serial", "COM2"),
+    ];
+    let right = [
+        row("right-1", "wired", "serial", "COM3"),
+        row("right-2", "wired", "serial", "COM4"),
+    ];
+
+    for _ in 0..100 {
+        let a = register_card_terminals(&registry, &left);
+        let b = register_card_terminals(&registry, &right);
+        tokio::join!(a, b);
+        let ids = registry.terminal_ids().await;
+        let left_complete =
+            ids.iter().any(|id| id == "left-1") && ids.iter().any(|id| id == "left-2");
+        let right_complete =
+            ids.iter().any(|id| id == "right-1") && ids.iter().any(|id| id == "right-2");
+        assert!(
+            left_complete || right_complete,
+            "concurrent reloads left a partial configuration: {ids:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn wireless_transports_map_to_their_own_targets() {
     let registry = DriverRegistry::default();
     let rows = [
