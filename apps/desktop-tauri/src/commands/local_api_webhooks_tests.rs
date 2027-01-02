@@ -926,6 +926,106 @@ async fn delivery_log_hides_rows_whose_endpoint_is_bound_elsewhere() {
 }
 
 #[tokio::test]
+async fn delivery_log_limit_clamps_and_endpoint_id_normalizes() {
+    // The door contract the UI relies on: `limit` defaults to 50
+    // and clamps to 1..=200 (a 0/negative limit is one row, never
+    // an empty log or an error; a huge limit is the 200 cap, never
+    // an unbounded scan), and `endpoint_id` is judged after
+    // trimming -- padded names the endpoint, blank means
+    // unfiltered like `None`, and an unknown id is an empty log,
+    // not the whole log. None of these boundaries were pinned:
+    // the existing log tests pass only `Some(2)`, `None`, and an
+    // exact endpoint id.
+    let app = webhook_app().await;
+    let state = app.state::<crate::state::AppState>();
+    let seeded = seed(&state, "store-1").await;
+    {
+        let (conn, _path) =
+            local_api::open_api_store_connection(&state.db_manager, "store-1").unwrap();
+        let conn = conn.lock().await;
+        for i in 0..205 {
+            let at = format!("2026-12-30T12:{:02}:{:02}.000Z", i / 60, i % 60);
+            conn.execute(
+                "INSERT INTO webhook_events (id, type, entity_id, endpoint_id, store_id, \
+                 occurred_at, body, created_at) \
+                 VALUES (?1, 'sale.completed', ?2, NULL, 'store-1', ?3, '{\"id\":\"x\"}', ?3)",
+                rusqlite::params![format!("evt-{i}"), format!("sale-{i}"), at],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO webhook_deliveries \
+                 (id, endpoint_id, event_id, status, attempts, next_attempt_at, lease_until, \
+                  last_error, window_started_at, delivered_at, created_at, updated_at) \
+                 VALUES (?1, ?2, ?3, 'pending', 1, '2026-12-30T13:00:00.000Z', NULL, \
+                         NULL, ?4, NULL, ?4, ?4)",
+                rusqlite::params![
+                    format!("del-{i:03}"),
+                    seeded.endpoint.id,
+                    format!("evt-{i}"),
+                    at
+                ],
+            )
+            .unwrap();
+        }
+    }
+    let ids = |log: &[WebhookDeliveryDto]| log.iter().map(|d| d.id.clone()).collect::<Vec<_>>();
+    // Default limit: newest 50 of 205.
+    let log = list_webhook_deliveries_door(&state, "reader-token", "store-1", None, None)
+        .await
+        .unwrap();
+    assert_eq!(log.len(), 50);
+    assert_eq!(log.first().unwrap().id, "del-204");
+    assert_eq!(log.last().unwrap().id, "del-155");
+    // Floor: 0 and negative clamp to exactly the newest row.
+    for limit in [Some(0), Some(-7)] {
+        let log = list_webhook_deliveries_door(&state, "reader-token", "store-1", None, limit)
+            .await
+            .unwrap();
+        assert_eq!(ids(&log), ["del-204"], "limit {limit:?}");
+    }
+    // Cap: an unbounded request stops at 200, newest first.
+    let log = list_webhook_deliveries_door(&state, "reader-token", "store-1", None, Some(i64::MAX))
+        .await
+        .unwrap();
+    assert_eq!(log.len(), 200);
+    assert_eq!(log.first().unwrap().id, "del-204");
+    assert_eq!(log.last().unwrap().id, "del-005");
+    // Padded endpoint id still names the endpoint.
+    let log = list_webhook_deliveries_door(
+        &state,
+        "reader-token",
+        "store-1",
+        Some(format!("  {}  ", seeded.endpoint.id)),
+        Some(2),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ids(&log), ["del-204", "del-203"]);
+    // Blank endpoint id is unfiltered, exactly like `None`.
+    let log = list_webhook_deliveries_door(
+        &state,
+        "reader-token",
+        "store-1",
+        Some("   ".into()),
+        Some(2),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ids(&log), ["del-204", "del-203"]);
+    // Unknown endpoint id is an empty log, never the whole log.
+    let log = list_webhook_deliveries_door(
+        &state,
+        "reader-token",
+        "store-1",
+        Some("no-such-endpoint".into()),
+        Some(2),
+    )
+    .await
+    .unwrap();
+    assert!(log.is_empty(), "{log:?}");
+}
+
+#[tokio::test]
 async fn requeue_door_dead_letter_only_audited_and_branch_scoped() {
     let app = webhook_app().await;
     let state = app.state::<crate::state::AppState>();
