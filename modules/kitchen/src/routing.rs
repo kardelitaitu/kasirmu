@@ -32,7 +32,7 @@ fn is_invisible_format(c: char) -> bool {
     )
 }
 
-fn has_invisible_edge(value: &str) -> bool {
+pub(crate) fn has_invisible_edge(value: &str) -> bool {
     value.chars().next().is_some_and(is_invisible_format)
         || value.chars().last().is_some_and(is_invisible_format)
 }
