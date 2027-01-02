@@ -788,8 +788,10 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       const deductionLocationId = destFull.deduction_location_id || srcFull.deduction_location_id;
       // Trimmed like mergePriceConflict reads them: a whitespace-only code
       // is blank (store currency), not a code to stamp on the combined tab.
-      const combinedCurrency =
-        destFull.currency.trim() || srcFull.currency.trim() || storeCurrency;
+      const combinedCurrency = heldCartCurrency(
+        destFull.currency.trim() || srcFull.currency.trim(),
+        storeCurrency,
+      );
 
       // CREATE FIRST, DELETE SECOND — same fix as handleMoveTable above.
       //
