@@ -34,7 +34,11 @@ use crate::error::KitchenError;
 /// 3. Catch-all — if any station has no claiming device, broadcast to all
 ///
 /// The returned device ids are sorted, so resolving the same order
-/// twice yields the identical list.
+/// twice yields the identical list. A terminal (served/cancelled)
+/// ticket resolves to no devices: it must not be re-fired. The
+/// same holds per line — served/cancelled lines of an active
+/// ticket do not route to their station, and a ticket whose
+/// lines are all terminal resolves to no devices either.
 ///
 /// # Errors
 ///
@@ -64,10 +68,39 @@ pub fn resolve_targets(
     let store = Store::new(conn);
 
     // Validate the order exists and get its line items.
-    store
+    let order = store
         .get_kds_order(order_id)?
         .ok_or_else(|| KitchenError::OrderNotFound(order_id.to_owned()))?;
+    // A terminal ticket receives nothing: resolution names the
+    // devices the caller pushes the order to, so resolving a served
+    // or cancelled ticket to its station would re-fire food already
+    // served (or never to be cooked) on every replay — the same
+    // reason chit auto-print skips terminal tickets. An unknown
+    // stored status is not active either, so it routes nowhere
+    // rather than broadcasting a ticket nobody can classify.
+    if !matches!(order.status.as_str(), "pending" | "preparing" | "ready") {
+        return Ok(Vec::new());
+    }
     let line_items = store.get_kds_order_lines(order_id)?;
+    // The line-level twin of the terminal-ticket skip above: line
+    // bumps do not derive the order status, so an active ticket can
+    // carry lines already served or cancelled. Routing by a done
+    // line would re-fire food already served (or never to be
+    // cooked) at its station on every replay, so only active lines
+    // bear on resolution — including the stored-identity gates
+    // below, which a done line must not trip for the lines still
+    // cooking. A ticket whose lines are all done reaches nobody,
+    // not even a broadcast display (the pure router adds those
+    // unconditionally); a ticket with no lines at all keeps its
+    // previous broadcast-only resolution.
+    let had_lines = !line_items.is_empty();
+    let line_items: Vec<_> = line_items
+        .into_iter()
+        .filter(|item| matches!(item.item_status.as_str(), "pending" | "preparing" | "ready"))
+        .collect();
+    if had_lines && line_items.is_empty() {
+        return Ok(Vec::new());
+    }
 
     let devices = store.list_kds_devices_for_restaurant(restaurant_pos_id)?;
 

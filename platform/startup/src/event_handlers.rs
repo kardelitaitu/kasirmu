@@ -579,6 +579,17 @@ impl EventHandler<SettingsUpdated> for SettingsUpdatedHandler {
         let changed_keys = event.changed_keys.clone();
         let terminal_id = event.terminal_id.clone();
 
+        // Snapshot the callback at publish time. The notification may run
+        // later on a spawned task; looking up the mutable global then would
+        // route an earlier event to a callback installed by a later reload.
+        // Clone while holding the mutex, then invoke outside it so callbacks
+        // can replace or clear the bridge safely.
+        let emit = SETTINGS_EMIT_FN
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .cloned();
+
         // Spawn non-blocking when a runtime is present. EventBus is also usable
         // synchronously during startup/tests, where there may be no runtime;
         // execute inline there instead of letting `tokio::spawn` panic.
@@ -587,16 +598,7 @@ impl EventHandler<SettingsUpdated> for SettingsUpdatedHandler {
                 "changed_keys": changed_keys.clone(),
                 "terminal_id": terminal_id.clone(),
             });
-            // Clone the callback while holding the mutex, then release the
-            // lock before invoking application code. The callback may replace
-            // or clear the global bridge; calling it under this mutex would
-            // deadlock on that legitimate reconfiguration path.
-            let emit = SETTINGS_EMIT_FN
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_ref()
-                .cloned();
-            if let Some(emit) = emit {
+            if let Some(emit) = emit.clone() {
                 emit("settings_updated", payload);
             } else {
                 tracing::debug!(

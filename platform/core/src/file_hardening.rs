@@ -127,7 +127,35 @@ pub fn secure_delete_file(path: &Path) -> std::io::Result<()> {
 /// failed copy or verification removes the partial new file and leaves
 /// the legacy file in place.
 pub fn migrate_legacy_db(old_db: &Path, new_db: &Path) -> std::io::Result<bool> {
-    if new_db.exists() || !old_db.exists() {
+    // Refuse links at both ends before copying: fs::copy follows a
+    // symlink, which could import an unrelated file or overwrite its target.
+    let old_meta = match std::fs::symlink_metadata(old_db) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    if old_meta.file_type().is_symlink() || !old_meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "refusing to migrate non-regular legacy database {}",
+                old_db.display()
+            ),
+        ));
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(new_db) {
+        if meta.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "refusing to migrate over symlink destination {}",
+                    new_db.display()
+                ),
+            ));
+        }
+        return Ok(false);
+    }
+    if new_db.exists() {
         return Ok(false);
     }
     if let Some(parent) = new_db.parent()

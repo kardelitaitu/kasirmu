@@ -79,6 +79,19 @@ fn profile_path_uses_terminal_id() {
 }
 
 #[test]
+fn profile_path_keeps_traversal_ids_inside_profile_directory() {
+    let dir = temp_dir();
+    let base = dir.path();
+    let path = TerminalProfile::profile_path(base, "../outside");
+    TerminalProfile::default().save(&path).unwrap();
+    assert!(
+        !base.join("outside.json").exists(),
+        "terminal profile path escaped its directory: {}",
+        path.display()
+    );
+}
+
+#[test]
 fn ensure_default_creates_profile() {
     let dir = temp_dir();
     let created = TerminalProfile::ensure_default(dir.path(), "new-term").unwrap();

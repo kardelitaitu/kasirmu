@@ -1909,3 +1909,68 @@ fn unbelievable_placed_line_shape_publishes_no_frame() {
         }
     }
 }
+
+/// The bump target is judged like the mobile line-bump uplink:
+/// core line writer mints only the KdsStatus vocabulary and every
+/// peer receive door refuses anything else, so a row carrying an
+/// unknown, blank, padded, or garbled item_status publishes
+/// nothing rather than a frame every peer refuses while the local
+/// bump answers Ok. Every vocabulary status still publishes
+/// verbatim, including same-state spellings the writer answers
+/// Ok for.
+#[test]
+fn line_bump_with_unknown_to_status_publishes_no_frame() {
+    let at = "2027-01-02T06:16:00Z".to_string();
+    for status in ["pending", "preparing", "ready", "served", "cancelled"] {
+        let mut line = carried_line();
+        line.item_status = status.into();
+        match kds_line_bumped_event(&line, "sale-1", Some(vec![]), None, at.clone()) {
+            Some(KdsSyncEvent::LineItemBumped(e)) => assert_eq!(e.to_status, status),
+            other => panic!("to_status {status} must publish a bump frame: {other:?}"),
+        }
+    }
+    for status in ["", "   ", " ready ", "READY", "done", "ready\u{7}"] {
+        let mut line = carried_line();
+        line.item_status = status.into();
+        assert!(
+            kds_line_bumped_event(&line, "sale-1", Some(vec![]), None, at.clone()).is_none(),
+            "to_status {status:?} must publish no bump frame"
+        );
+    }
+}
+
+/// The builder judges `bumped_by` itself, like every other
+/// identity it carries: peers bind the claimed bumper exactly
+/// (the LAN identity-binding gate refuses a claim naming no
+/// bound terminal whole), so a padded spelling must publish
+/// trimmed and a blank or garbled one absent — an unattributed
+/// bump still publishes — instead of a frame refused whole
+/// while the local bump answers Ok. The producer normalising
+/// the cached terminal id first does not excuse the seam.
+#[test]
+fn line_bump_bumped_by_is_judged_in_the_builder() {
+    let at = "2027-01-02T13:46:00Z".to_string();
+    for (bumped_by, expected) in [
+        (Some("desktop-7".to_string()), Some("desktop-7")),
+        (Some("  desktop-7  ".to_string()), Some("desktop-7")),
+        (Some(String::new()), None),
+        (Some("   ".to_string()), None),
+        (Some("desk\u{7}top".to_string()), None),
+        (None, None),
+    ] {
+        match kds_line_bumped_event(
+            &carried_line(),
+            "sale-1",
+            Some(vec![]),
+            bumped_by.clone(),
+            at.clone(),
+        ) {
+            Some(KdsSyncEvent::LineItemBumped(e)) => assert_eq!(
+                e.bumped_by.as_deref(),
+                expected,
+                "bumped_by {bumped_by:?} must publish as {expected:?}"
+            ),
+            other => panic!("bumped_by {bumped_by:?} still publishes a bump frame: {other:?}"),
+        }
+    }
+}

@@ -269,6 +269,26 @@ fn a_leftover_lock_file_from_a_crashed_boot_does_not_block() {
     assert_eq!(store_name(&db).as_deref(), Some("Backup Store"));
 }
 
+/// A non-file boot lock path is unusable and must refuse before reading or swapping.
+#[test]
+fn an_unusable_boot_lock_path_refuses_without_touching_the_request() {
+    let dir = scratch("unusable_lock");
+    let db = dir.path().join("kasir.db");
+    let candidate = dir.path().join("kasir.db.backup.db");
+    migrated_db(&db, "Tablet Store");
+    migrated_db(&candidate, "Backup Store");
+    write_request(&db, &candidate);
+    let before = std::fs::read(&db).expect("read live database");
+    std::fs::create_dir(lock_path_for(&db)).expect("occupy the lock path");
+
+    match consume_pending_restore(&db) {
+        Outcome::Refused { reason } => assert!(!reason.is_empty()),
+        other => panic!("expected Refused for unusable boot lock, got {other:?}"),
+    }
+    assert_eq!(std::fs::read(&db).expect("read live database"), before);
+    assert!(request_path_for(&db).is_file());
+}
+
 /// Consuming the same request twice is not a second restore.
 #[test]
 fn a_consumed_request_is_not_consumed_again() {

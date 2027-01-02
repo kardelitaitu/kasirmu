@@ -21424,3 +21424,11 @@ Open objectives: continue improving test coverage.
 Added sweep_expired_sessions_prunes_a_healthy_store to apps/mobile-tauri/src/setup_daemons_tests.rs. The test uses a healthy RwLock<HashMap<...>>, verifies one expired session is removed, and confirms a live session remains; this covers the normal Ok(guard) branch alongside the existing poisoned-lock recovery test.
 
 Focused test passed 1/1. Clean archive pair filtered to setup_daemons::tests passed 11 tests before and 12 after; apps/mobile-tauri/src/setup_daemons.rs moved from 87/125 (69.60%) to 88/125 (70.40%), identical denominator, +1 covered line. Reports: /Volumes/External/kasirmu-tmp/daemon135-before.json and /Volumes/External/kasirmu-tmp/daemon135-after.json.
+
+## Round 137 — unusable boot lock refuses before restore (2027-01-02, mobile)
+
+Added `an_unusable_boot_lock_path_refuses_without_touching_the_request` to `apps/mobile-tauri/src/recovery_tests.rs`. The fixture occupies the boot lock path with a directory, proving `consume_pending_restore` returns `Outcome::Refused` before reading or swapping, leaves the live database byte-identical, and preserves the request for retry.
+
+Focused test passed 1/1. Clean archive pair filtered to `recovery::tests` passed 26 tests before and 27 after; `apps/mobile-tauri/src/recovery.rs` moved from 212/239 (88.70%) to 214/239 (89.54%), identical denominator, +2 covered lines. Reports: `/Volumes/External/kasirmu-tmp/recovery137-before.json` and `/Volumes/External/kasirmu-tmp/recovery137-after.json`.
+
+Open objectives: continue improving test coverage.

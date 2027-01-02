@@ -193,8 +193,31 @@ pub(crate) fn server_addr_from_read<E>(
 /// peer; on a keyed LAN it is a handshake that can never succeed
 /// against the desktop the operator meant. A trailing dot does not
 /// rescue a numeric host either: `192.168.1.50.` is neither the
-/// quad nor a name any resolver answers.
+/// quad nor a name any resolver answers. A canonical quad (or
+/// bracketed IPv6) that names no single host is refused on the
+/// same grounds: unspecified and the `0.0.0.0/8` source-only range
+/// (a connect to either lands on this tablet, not the desktop --
+/// cleartext to whatever local service answers, on an unset-key
+/// LAN), the limited broadcast, multicast, and the reserved
+/// `240.0.0.0/4` block -- IANA-reserved and never assigned to a
+/// host, so no desktop can ever hold one -- including the
+/// IPv4-mapped spellings of each. Loopback still dials (a
+/// same-device server is a real peer), a `.255` host still
+/// dials (directed broadcast cannot be told from a host without
+/// the subnet), and so do link-local `169.254.0.0/16` (a desktop
+/// whose DHCP failed self-assigns an APIPA address and is a real
+/// peer on the same link) and CGNAT `100.64.0.0/10` (where
+/// overlay networks address real peers): neither is a
+/// never-a-peer range, and refusing APIPA would kill LAN sync in
+/// exactly the degraded-network case this product must survive.
 fn dialable_server_addr(addr: &str) -> bool {
+    // An IPv4 address that names no single host: the 0.0.0.0/8
+    // source-only range (0.0.0.0 itself included), the limited
+    // broadcast, multicast, or the reserved 240.0.0.0/4 block
+    // (first octet >= 240; `Ipv4Addr::is_reserved` is unstable).
+    fn never_a_peer_v4(ip: std::net::Ipv4Addr) -> bool {
+        ip.octets()[0] == 0 || ip.is_broadcast() || ip.is_multicast() || ip.octets()[0] >= 240
+    }
     fn dialable_port(port: &str) -> bool {
         !port.is_empty()
             && port.bytes().all(|b| b.is_ascii_digit())
@@ -206,8 +229,11 @@ fn dialable_server_addr(addr: &str) -> bool {
     if let Some(rest) = addr.strip_prefix('[') {
         return match rest.split_once(']') {
             Some((host, suffix)) => {
-                host.parse::<std::net::Ipv6Addr>().is_ok()
-                    && suffix.strip_prefix(':').is_some_and(dialable_port)
+                host.parse::<std::net::Ipv6Addr>().is_ok_and(|ip| {
+                    !ip.is_unspecified()
+                        && !ip.is_multicast()
+                        && ip.to_ipv4_mapped().is_none_or(|v4| !never_a_peer_v4(v4))
+                }) && suffix.strip_prefix(':').is_some_and(dialable_port)
             }
             None => false,
         };
@@ -231,7 +257,11 @@ fn dialable_server_addr(addr: &str) -> bool {
                     (octet.len() == 1 || !octet.starts_with('0')) && octet.parse::<u8>().is_ok()
                 });
             !labels.iter().any(|label| label.is_empty())
-                && (!numeric_host || canonical_quad)
+                && (!numeric_host
+                    || (canonical_quad
+                        && host
+                            .parse::<std::net::Ipv4Addr>()
+                            .is_ok_and(|ip| !never_a_peer_v4(ip))))
                 && !host.contains(['/', '\\', '@', '#', '?', '[', ']'])
                 && dialable_port(port)
         }

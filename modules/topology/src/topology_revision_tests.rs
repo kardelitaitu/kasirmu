@@ -477,6 +477,58 @@ fn a_revision_counter_at_the_i64_ceiling_refuses_instead_of_wrapping_negative() 
 }
 
 #[test]
+fn insert_door_refuses_revision_zero_and_impossible_base_revision() {
+    // Revisions are minted from 1: 0 is the "nothing applied"
+    // watermark sentinel, and the replication door already refuses
+    // a remote revision below 1 whole. The insert door is the
+    // producer twin of that gate (and of the i64-ceiling refusal
+    // above): landing a revision-0 row stores history no producer
+    // minted, at a number the watermark reads as absent, so the
+    // next save re-mints 1 beside it and a restore lookup can
+    // publish the sentinel row. The signed base is the predecessor
+    // counter, so a present base must satisfy 0 <= base < revision:
+    // a negative, self, or future base stored verbatim makes the
+    // legitimate replay diverge from the stored row forever.
+    // Absent base stays legitimate (legacy rows carry none).
+    for (revision, base) in [
+        (0, None),
+        (0, Some(0)),
+        (1, Some(1)),
+        (2, Some(2)),
+        (2, Some(3)),
+        (2, Some(-1)),
+    ] {
+        let conn = fresh_conn();
+        let mut context = ctx("impossible ordering", "user-a");
+        context.base_revision = base;
+        let tx = conn.unchecked_transaction().unwrap();
+        let result = insert_topology_revision(&tx, "", revision, &EMPTY_GRAPH, &context);
+        assert!(
+            matches!(result, Err(TopologyError::Invalid(_))),
+            "revision={revision} base={base:?} must refuse, got {result:?}"
+        );
+        drop(tx);
+        assert_eq!(revision_count(&conn), 0, "a refused insert writes no row");
+    }
+
+    // Controls: genesis with base 0 or absent, a legacy absent base
+    // past genesis, and the ordinary predecessor all still land.
+    for (revision, base) in [(1, Some(0)), (1, None), (2, None), (43, Some(42))] {
+        let conn = fresh_conn();
+        let mut context = ctx("possible ordering", "user-a");
+        context.base_revision = base;
+        let tx = conn.unchecked_transaction().unwrap();
+        insert_topology_revision(&tx, "", revision, &EMPTY_GRAPH, &context).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(
+            revision_count(&conn),
+            1,
+            "revision={revision} base={base:?}"
+        );
+    }
+}
+
+#[test]
 fn pinned_revisions_survive_and_do_not_consume_the_budget() {
     let conn = fresh_conn();
     apply_n_times(&conn, 25);

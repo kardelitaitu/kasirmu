@@ -679,6 +679,27 @@ pub fn insert_topology_revision_scoped(
             "topology revision {revision} exceeds the i64 revision ceiling"
         ))
     })?;
+    // Refuse the sentinel and impossible predecessors, the floor
+    // twin of the ceiling guard above: revisions are minted from
+    // 1 (0 is the "nothing applied" watermark, and the replication
+    // door refuses a remote revision below 1 whole), and a present
+    // base is the predecessor counter, so it must satisfy
+    // 0 <= base < revision. Landing either shape stores history
+    // no producer minted; a poisoned base then makes the
+    // legitimate replay diverge from the stored row forever.
+    // Absent base stays legitimate: legacy rows carry none.
+    if revision == 0 {
+        return Err(TopologyError::Invalid(
+            "topology revision must be at least 1".into(),
+        ));
+    }
+    if let Some(base) = ctx.base_revision
+        && (base < 0 || base >= revision)
+    {
+        return Err(TopologyError::Invalid(format!(
+            "topology base revision {base} is not a predecessor of revision {revision}"
+        )));
+    }
     let published_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let org_id = ctx.org_id.unwrap_or("default");
     let actor = ctx.actor.unwrap_or(ctx.published_by);

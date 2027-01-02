@@ -2591,3 +2591,67 @@ fn set_refuses_token_revocation_record_but_get_still_reads_it() {
         Some("ordinary")
     );
 }
+
+/// Audit-owned security state in the settings table must refuse on
+/// the mirror write door, like the token-revocation record above:
+/// `audit.chain.anchor` is the hash-chain re-anchor point chain
+/// verification starts from, `audit.chain.head.v1` is the keyed head
+/// checkpoint, and `audit.rate_limit.*` holds the limiter window,
+/// count, dropped total, and gap marker. No canonical predicate the
+/// mirror asks names them (not credentials, not manager-owned apart
+/// from the sweep marker, not device identity, not peer hazards),
+/// so one unpermissioned write could re-anchor or decapitate chain
+/// verification, saturate the limiter to drop non-security audit
+/// writes, or falsify the dropped/gap accounting. Exact names
+/// folded, seeded rows survive, reads stay open (hashes and counters
+/// are not credentials), and merely similar ordinary keys write.
+#[test]
+fn set_refuses_audit_owned_security_state_but_get_still_reads_it() {
+    let conn = fresh();
+    let repo = SettingsRepository::new(&conn);
+    let seeded = [
+        ("audit.chain.anchor", "anchor-hash"),
+        ("audit.chain.head.v1", "head-checkpoint"),
+        ("audit.rate_limit.count", "7"),
+        ("audit.rate_limit.window_start", "1700000000"),
+        ("audit.rate_limit.dropped_total", "3"),
+        ("audit.rate_limit.gap_window", "1700000000"),
+    ];
+    for (key, value) in seeded {
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+            rusqlite::params![key, value],
+        )
+        .unwrap();
+    }
+
+    for (key, _) in seeded {
+        for spelling in [key.to_owned(), key.to_ascii_uppercase()] {
+            let err = repo
+                .set(&spelling, "999999")
+                .expect_err("audit-owned security state must refuse on the mirror write door");
+            assert!(
+                matches!(err, SettingsError::Validation { field: "key", .. }),
+                "expected key-field validation refusal for {spelling}, got {err:?}"
+            );
+        }
+    }
+
+    for (key, value) in seeded {
+        assert_eq!(
+            repo.get(key).unwrap().as_deref(),
+            Some(value),
+            "the seeded {key} row survives every refused overwrite"
+        );
+    }
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM settings", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 6, "no variant row may land through the mirror");
+
+    repo.set("audit.chain.anchor_note", "ordinary").unwrap();
+    assert_eq!(
+        repo.get("audit.chain.anchor_note").unwrap().as_deref(),
+        Some("ordinary")
+    );
+}

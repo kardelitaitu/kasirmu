@@ -131,7 +131,8 @@ impl<'a> LoyaltyRepository<'a> {
     /// UPDATE ... WHERE id with no row-count guard — would act on
     /// both rows. The twin count deliberately uses the column's own
     /// equality, the same match those id-keyed doors make, and reads
-    /// at most two twin rows.
+    /// at most two twin rows. A blank stored id refuses likewise:
+    /// the handle must be an identity before it can name one row.
     pub fn get_account_by_customer(
         &self,
         customer_id: &str,
@@ -168,6 +169,18 @@ impl<'a> LoyaltyRepository<'a> {
         let Some(account) = rows.into_iter().next() else {
             return Ok(None);
         };
+        // The handle must be a handle at all: `id TEXT PRIMARY KEY`
+        // admits blank spellings, so a corrupt row can carry a real
+        // customer_id under an effectively blank id. Projecting it
+        // would present points keyed by a handle the id-keyed earn
+        // and reversal doors cannot honestly act on — and, at the
+        // card door, by a guessable blank credential.
+        if is_blank_balance_identity(&account.id) {
+            return Err(LoyaltyError::validation(
+                "id",
+                "account id is blank; handle is not an identity",
+            ));
+        }
         // The handle must name one row: a second row carrying this id
         // (under the column's own equality, the match id-keyed doors
         // make) makes every id-keyed write act on both holders.
@@ -206,7 +219,8 @@ impl<'a> LoyaltyRepository<'a> {
     /// an ambiguous handle, and the id-keyed status flips and
     /// transaction history downstream would act on both cards. The
     /// twin count uses the column's own equality and reads at most
-    /// two twin rows.
+    /// two twin rows. A blank stored id refuses likewise, as at the
+    /// account door.
     pub fn get_gift_card_by_number(
         &self,
         card_number: &str,
@@ -248,6 +262,18 @@ impl<'a> LoyaltyRepository<'a> {
         let Some(card) = rows.into_iter().next() else {
             return Ok(None);
         };
+        // The handle must be a handle at all, as at the account
+        // door: the core spend door accepts the id itself as a
+        // credential behind only a trim-blank guard, so an
+        // invisible-only id is a guessable blank credential, and
+        // a whitespace id presents a balance the id-keyed doors
+        // refuse to act on. Never echo the id or the number.
+        if is_blank_balance_identity(&card.id) {
+            return Err(LoyaltyError::validation(
+                "id",
+                "card id is blank; handle is not an identity",
+            ));
+        }
         // The handle must name one row, as at the account door.
         // namespace: cross-vertical read gift_cards granted (same grant as the lookup above)
         let id_rows = self.ns.read(GIFTCARDS)?.query_try(

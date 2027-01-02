@@ -1133,8 +1133,9 @@ fn get_product_refuses_a_stored_image_hash_outside_the_hash16_grammar() {
 /// verbatim (a miss silently falls through to the default tax
 /// rate and drops KDS category routing), and supplier lookup keys
 /// on `default_supplier_id` verbatim. Both columns are FKs, so a
-/// blank, padded, or control-bearing spelling can only arrive via
-/// a restored/imported row written with FKs off — but this door
+/// blank, padded, control-bearing, or invisible-only spelling
+/// can only arrive via a restored/imported row written with FKs
+/// off — but this door
 /// forwarded it as a sellable product whose category tax and
 /// supplier silently resolve to nothing. Refuse by field name
 /// without echoing the stored value; absent (NULL) and canonical
@@ -1151,7 +1152,14 @@ fn get_product_refuses_noncanonical_stored_reference_ids() {
     let repo = InventoryRepository::new(&conn);
 
     for field in ["category_id", "default_supplier_id"] {
-        for bad in ["", "   ", " ref-9 ", "ref\u{7}9"] {
+        for bad in [
+            "",
+            "   ",
+            " ref-9 ",
+            "ref\u{7}9",
+            "\u{200b}",
+            "\u{feff}\u{00ad}",
+        ] {
             conn.execute(
                 &format!("UPDATE products SET {field} = ?1 WHERE id = 'p-ref'"),
                 rusqlite::params![bad],
@@ -1189,6 +1197,20 @@ fn get_product_refuses_noncanonical_stored_reference_ids() {
         .expect("canonical reference ids must still read back");
     assert_eq!(p.category_id.as_deref(), Some("cat 9"));
     assert_eq!(p.default_supplier_id.as_deref(), Some("sup-9"));
+
+    // A visible character alongside format characters is a real,
+    // byte-exact reference and still reads back verbatim.
+    conn.execute(
+        "UPDATE products SET category_id = ?1, default_supplier_id = ?2 WHERE id = 'p-ref'",
+        rusqlite::params!["cat\u{200b}9", "sup\u{2060}9"],
+    )
+    .unwrap();
+    let p = repo
+        .get_product("p-ref")
+        .unwrap()
+        .expect("visible-plus-format reference ids must still read back");
+    assert_eq!(p.category_id.as_deref(), Some("cat\u{200b}9"));
+    assert_eq!(p.default_supplier_id.as_deref(), Some("sup\u{2060}9"));
 
     conn.execute(
         "UPDATE products SET category_id = NULL, default_supplier_id = NULL WHERE id = 'p-ref'",

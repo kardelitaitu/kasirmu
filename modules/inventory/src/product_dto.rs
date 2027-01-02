@@ -42,12 +42,14 @@ use kasirmu_core::db::{ProductWithDetails, Store};
 /// carrying two products under one id, one SKU, or one barcode
 /// rather than forwarding an ambiguous catalog identity, and a
 /// product carrying one tax rate assigned twice or under a
-/// blank/padded/control-bearing id rather than forwarding a
-/// catalog that would charge that tax twice or silently fall
+/// blank/padded/control-bearing/invisible-only id rather than
+/// forwarding a catalog that would charge that tax twice or
+/// silently fall
 /// through to the category/default rate, and a product under a
 /// blank/padded/control-bearing id rather than forwarding an
 /// identity no exact-match door can resolve, and a product
-/// under a blank/padded/control-bearing `category_id` or
+/// under a blank/padded/control-bearing/invisible-only
+/// `category_id` or
 /// `default_supplier_id` reference rather than forwarding a
 /// sellable entry whose category tax / supplier silently
 /// resolve to nothing, and a `category_id` whose joined
@@ -171,9 +173,10 @@ pub fn map_pwd_to_dto(
 /// grammar, naming `image_hash` when the mirror disagrees with
 /// the slot-1 image assignment, naming `tax_rate_ids` when one
 /// tax rate is assigned more than once or under a
-/// blank/padded/control-bearing id, naming `category_id` /
-/// `default_supplier_id` when either reference is blank,
-/// padded, or control-bearing, naming `category` when the
+/// blank/padded/control-bearing/invisible-only id, naming
+/// `category_id` / `default_supplier_id` when either reference
+/// is blank, padded, control-bearing, or only invisible
+/// characters, naming `category` when the
 /// category id and joined category name disagree or the joined
 /// name is blank, control-bearing, or only invisible
 /// characters, and naming
@@ -236,16 +239,31 @@ fn product_dto(
     // The values themselves are not echoed: they are
     // caller-controlled and may carry control characters into
     // logs and the wire. Absent references and a legacy
-    // interior-space spelling stay legitimate.
+    // interior-space spelling stay legitimate. The
+    // invisible-only supplement (`is_blank_identity`, twin of
+    // the id guard above) covers format characters (zero-width
+    // space, BOM, soft hyphen, word joiner), which are neither
+    // whitespace nor controls: a reference built only from them
+    // renders blank, names no category/supplier any exact-match
+    // lookup can find, and visually duplicates every other
+    // invisible-only spelling while the category tax silently
+    // falls through to the default rate. A visible character
+    // alongside format characters stays a real, byte-exact
+    // reference.
     if foundation::validate_optional_identity_exact(
         "category_id",
         pwd.product.category_id.as_deref(),
     )
     .is_err()
+        || pwd
+            .product
+            .category_id
+            .as_deref()
+            .is_some_and(foundation::identity::is_blank_identity)
     {
         return Err(CoreError::Validation {
             field: "category_id",
-            message: "product category id must not be blank, padded, or contain control characters; refusing to forward a catalog entry whose category tax cannot resolve".to_string(),
+            message: "product category id must not be blank, padded, control-bearing, or only invisible characters; refusing to forward a catalog entry whose category tax cannot resolve".to_string(),
         });
     }
     if foundation::validate_optional_identity_exact(
@@ -253,10 +271,15 @@ fn product_dto(
         pwd.product.default_supplier_id.as_deref(),
     )
     .is_err()
+        || pwd
+            .product
+            .default_supplier_id
+            .as_deref()
+            .is_some_and(foundation::identity::is_blank_identity)
     {
         return Err(CoreError::Validation {
             field: "default_supplier_id",
-            message: "product default supplier id must not be blank, padded, or contain control characters; refusing to forward a catalog entry whose supplier cannot resolve".to_string(),
+            message: "product default supplier id must not be blank, padded, control-bearing, or only invisible characters; refusing to forward a catalog entry whose supplier cannot resolve".to_string(),
         });
     }
     // Category mirror-agreement guard, twin of the image_hash
@@ -577,13 +600,21 @@ fn product_dto(
         // the sale-tax resolver can find. The resolver silently
         // skips the miss and falls through to the category/default
         // rate, so the till charges a different tax than the
-        // product assignment claims. Refuse by field name; the id
-        // itself is not echoed, as it is caller-controlled and may
-        // carry control characters into logs and the wire.
-        if foundation::validate_identity_exact("tax_rate_ids", tax_rate_id).is_err() {
+        // product assignment claims. The invisible-only
+        // supplement (`is_blank_identity`) covers format
+        // characters, neither whitespace nor controls: an
+        // assignment built only from them renders blank and
+        // names no rate, yet passed the exact-identity check.
+        // Refuse by field name; the id itself is not echoed, as
+        // it is caller-controlled and may carry control
+        // characters into logs and the wire. A visible character
+        // alongside format characters stays legitimate.
+        if foundation::validate_identity_exact("tax_rate_ids", tax_rate_id).is_err()
+            || foundation::identity::is_blank_identity(tax_rate_id)
+        {
             return Err(CoreError::Validation {
                 field: "tax_rate_ids",
-                message: "tax rate assignment id must not be blank, padded, or contain control characters; refusing to forward a catalog whose assigned tax cannot resolve".to_string(),
+                message: "tax rate assignment id must not be blank, padded, control-bearing, or only invisible characters; refusing to forward a catalog whose assigned tax cannot resolve".to_string(),
             });
         }
         if !seen_tax_rate_ids.insert(tax_rate_id.as_str()) {

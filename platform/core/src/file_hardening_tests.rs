@@ -108,6 +108,28 @@ fn migrate_legacy_db_copies_verifies_and_removes_legacy() {
     assert_eq!(std::fs::read(&new_db).unwrap(), b"legacy-bytes");
 }
 
+#[cfg(unix)]
+#[test]
+fn migrate_legacy_db_refuses_symlink_without_creating_destination() {
+    let (_g, dir) = scratch("fh-migrate-symlink");
+    let old_dir = dir.join("legacy");
+    let new_dir = dir.join("new");
+    std::fs::create_dir_all(&old_dir).unwrap();
+    let target = dir.join("outside.db");
+    std::fs::write(&target, b"outside").unwrap();
+    let old_db = old_dir.join("oz-pos.db");
+    std::os::unix::fs::symlink(&target, &old_db).unwrap();
+    let new_db = new_dir.join("kasir.db");
+
+    assert!(migrate_legacy_db(&old_db, &new_db).is_err());
+    assert!(
+        !new_db.exists(),
+        "refused symlink must not leave a copied destination"
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"outside");
+    assert!(old_db.exists(), "refused symlink must remain untouched");
+}
+
 #[test]
 fn secure_delete_refuses_a_directory_without_touching_it() {
     // The non-regular refusal is what stands between a planted path and

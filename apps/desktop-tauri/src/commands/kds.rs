@@ -263,7 +263,16 @@ fn kds_placed_event(
 
 /// Build the line-bump frame, or `None` when a carried identity is
 /// blank/garbled: an unattributable bump publishes nothing, the
-/// same rule as a missing parent order.
+/// same rule as a missing parent order. The bump target is judged
+/// like the mobile line-bump uplink: core line writer mints only
+/// the `KdsStatus` vocabulary and every peer receive door refuses
+/// anything else, so an unknown, blank, padded, or garbled
+/// `item_status` publishes nothing rather than a frame every peer
+/// refuses while the local bump answers Ok. `bumped_by` is judged
+/// here too, not only at the producer: peers bind the claimed
+/// bumper exactly, so padding publishes trimmed and a blank or
+/// garbled claim publishes absent (the bump still goes out
+/// unattributed) rather than verbatim into a refused frame.
 fn kds_line_bumped_event(
     item: &kasirmu_core::KdsLineItem,
     sale_id: &str,
@@ -271,13 +280,16 @@ fn kds_line_bumped_event(
     bumped_by: Option<String>,
     occurred_at: String,
 ) -> Option<KdsSyncEvent> {
+    if kasirmu_core::KdsStatus::from_str(&item.item_status).is_none() {
+        return None;
+    }
     Some(KdsSyncEvent::LineItemBumped(KdsLineItemBumped {
         kds_order_id: carried_identity(&item.kds_order_id)?,
         sale_id: carried_identity(sale_id)?,
         line_item_id: carried_identity(&item.id)?,
         stations: carried_stations(stations)?,
         to_status: item.item_status.clone(),
-        bumped_by,
+        bumped_by: trimmed_identity_strict_control(bumped_by),
         occurred_at,
     }))
 }

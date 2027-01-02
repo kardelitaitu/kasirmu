@@ -12,6 +12,14 @@ import { availableMoveDestinations, mergeDestinations } from './tableTransferCan
 import { tableStatusMutation } from './tableStatusMutation';
 import { aggregateTables } from './tableAggregation';
 import { activeTables } from './tablePoolSelection';
+import { findTableById } from './tableLookup';
+import {
+  appendTable,
+  removeTableById,
+  replaceTableById,
+  updateTableDimensions,
+  updateTablePosition,
+} from './tableStateOperations';
 import { getReservationDetails } from './tableReservationDetails';
 import { parseHeldCartRecord } from './parseHeldCartRecord';
 import { getTableStatusLabel } from './resolveTableStatusLabel';
@@ -2676,7 +2684,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       const trimmedSection = fields.section;
 
       if (tableModal.id) {
-        const existing = tables.find((t) => t.id === tableModal.id);
+        const existing = findTableById(tables, tableModal.id);
         if (!existing) {
           // Deleted on another terminal while this form was open: the plan
           // has already dropped the table, so there is nothing to update.
@@ -2686,13 +2694,13 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           return;
         }
         const updated = await updateTableScoped(sessionToken, editedTableDraft(existing, fields));
-        setTables((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-        setTablePool((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+        setTables((prev) => replaceTableById(prev, updated));
+        setTablePool((prev) => replaceTableById(prev, updated));
         setSelected((curr) => (curr && curr.id === updated.id ? updated : curr));
       } else {
         const created = await createTableScoped(sessionToken, newTableDraft(fields, tables.length));
-        setTables((prev) => [...prev, created]);
-        setTablePool((prev) => [...prev, created]);
+        setTables((prev) => appendTable(prev, created));
+        setTablePool((prev) => appendTable(prev, created));
       }
 
       if (trimmedSection && !sections.includes(trimmedSection)) {
@@ -2718,8 +2726,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     setPendingId(tableId);
     try {
       await deleteTableScoped(sessionToken, tableId);
-      setTables((prev) => prev.filter((t) => t.id !== tableId));
-      setTablePool((prev) => prev.filter((t) => t.id !== tableId));
+      setTables((prev) => removeTableById(prev, tableId));
+      setTablePool((prev) => removeTableById(prev, tableId));
       setSelected(null);
       setShowDeleteConfirm(false);
     } catch (err) {
@@ -2754,8 +2762,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         // exact TBL-02 stale-data class). Patching is also cheaper — the
         // mutation never changes `section`, so the table stays in the right
         // filtered list.
-        setTables((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-        setTablePool((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+        setTables((prev) => replaceTableById(prev, updated));
+        setTablePool((prev) => replaceTableById(prev, updated));
       } catch (err) {
         setActionError(l10nErrorMessage(err, l10n, 'app-error-generic'));
       } finally {
@@ -2837,7 +2845,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       return;
     }
     if (!moveTableModal || !selectedDestTableId) return;
-    const destTable = activeTableList.find((t) => t.id === selectedDestTableId);
+    const destTable = findTableById(activeTableList, selectedDestTableId);
     if (!destTable) return;
     const activeBill = getTableBill(moveTableModal.name);
     if (!activeBill) return;
@@ -2933,7 +2941,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       return;
     }
     if (!mergeTableModal || !selectedMergeDestTableId) return;
-    const destTable = activeTableList.find((t) => t.id === selectedMergeDestTableId);
+    const destTable = findTableById(activeTableList, selectedMergeDestTableId);
     if (!destTable) return;
     const srcBill = getTableBill(mergeTableModal.name);
     const destBill = getTableBill(destTable.name);
@@ -3083,8 +3091,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         });
 
         const updated = await updateTableStatusScoped(sessionToken, table.id, 'reserved');
-        setTables((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-        setTablePool((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+        setTables((prev) => replaceTableById(prev, updated));
+        setTablePool((prev) => replaceTableById(prev, updated));
         setSelected((curr) => (curr && curr.id === updated.id ? updated : curr));
 
         addToast({
@@ -3204,8 +3212,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         }
 
         const updated = await occupyOrAvailable(sessionToken, table.id);
-        setTables((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-        setTablePool((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+        setTables((prev) => replaceTableById(prev, updated));
+        setTablePool((prev) => replaceTableById(prev, updated));
         setSelected(null);
 
         addToast({
@@ -3277,10 +3285,10 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     );
 
     setTables((prev) =>
-      prev.map((item) => (item.id === t.id ? { ...item, pos_x: snappedX, pos_y: snappedY } : item)),
+      updateTablePosition(prev, t.id, snappedX, snappedY),
     );
     setTablePool((prev) =>
-      prev.map((item) => (item.id === t.id ? { ...item, pos_x: snappedX, pos_y: snappedY } : item)),
+      updateTablePosition(prev, t.id, snappedX, snappedY),
     );
   }, [arrangeMode, draggingTableId]);
 
@@ -3372,10 +3380,10 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     );
 
     setTables((prev) =>
-      prev.map((item) => (item.id === t.id ? { ...item, width: newW, height: newH } : item)),
+      updateTableDimensions(prev, t.id, newW, newH),
     );
     setTablePool((prev) =>
-      prev.map((item) => (item.id === t.id ? { ...item, width: newW, height: newH } : item)),
+      updateTableDimensions(prev, t.id, newW, newH),
     );
   }, [resizingTableId]);
 
@@ -3452,11 +3460,11 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       currentTable.height ?? 8,
     );
     const updated: Table = { ...currentTable, shape: newShape, width: w, height: h };
-    setTables((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
-    setTablePool((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    setTables((prev) => replaceTableById(prev, updated));
+    setTablePool((prev) => replaceTableById(prev, updated));
     // Mirror synchronously (see handleAdjustArrangeSize): a second inspector
     // tap dispatched before the re-render reads tablesRef, not state.
-    tablesRef.current = tablesRef.current.map((item) => (item.id === updated.id ? updated : item));
+    tablesRef.current = replaceTableById(tablesRef.current, updated);
     try {
       await updateTableScoped(sessionToken, updated);
     } catch (err) {
@@ -3477,15 +3485,15 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       deltaH,
     );
     const updated: Table = { ...currentTable, width: newW, height: newH };
-    setTables((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
-    setTablePool((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    setTables((prev) => replaceTableById(prev, updated));
+    setTablePool((prev) => replaceTableById(prev, updated));
     // Mirror the optimistic step into tablesRef NOW, not on the re-render
     // that assigns it from state: the next tap reads its base width from
     // tablesRef, so two taps dispatched before that render both stepped
     // from the same stale row, sent the identical width twice, and one
     // step was silently lost. rollbackArrangeGeometry already restores
     // the ref the same way when a write is refused.
-    tablesRef.current = tablesRef.current.map((item) => (item.id === updated.id ? updated : item));
+    tablesRef.current = replaceTableById(tablesRef.current, updated);
     try {
       await updateTableScoped(sessionToken, updated);
     } catch (err) {
@@ -3510,8 +3518,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       setPendingId(table.id);
       try {
         const updated = await updateTableStatusScoped(sessionToken, table.id, 'available');
-        setTables((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-        setTablePool((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+        setTables((prev) => replaceTableById(prev, updated));
+        setTablePool((prev) => replaceTableById(prev, updated));
         setSelected(null);
         addToast({
           message: l10n.getString('tables-toast-cleaned', { table: table.name }),
@@ -3564,8 +3572,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           // TBL-01 fallback: table remains 'available' with the open bill attached
           updated = table;
         }
-        setTables((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
-        setTablePool((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+        setTables((prev) => replaceTableById(prev, updated));
+        setTablePool((prev) => replaceTableById(prev, updated));
         setSelected(null);
 
         addToast({
