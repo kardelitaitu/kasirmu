@@ -165,6 +165,14 @@ pub fn consume_pending_restore(db_path: &Path) -> Outcome {
         };
     }
 
+    // A non-regular sidecar beside the LIVE database refuses here,
+    // before the request is archived: the swap snapshots the live
+    // database through its wal with a read-only open, and that open
+    // blocks forever on a FIFO `-wal`/`-journal`.
+    if let Err(reason) = refuse_non_regular_live_sidecars(db_path) {
+        return Outcome::Refused { reason };
+    }
+
     // Move the request aside before the swap (see the module doc):
     // consumption is recorded first, so a completed restore can
     // never be replayed by a later boot, and a request that cannot
@@ -283,8 +291,11 @@ fn verify_candidate_pin(candidate: &Path, request: &RestoreRequest) -> Result<()
     // database. Refuse until the candidate is a single self-contained
     // file again and the restore is re-prepared. (An empty journal and
     // a stray `-shm` without a wal hold no pages, so they do not
-    // refuse.) Canonicalize first: SQLite puts the sidecars beside the
-    // real file behind a symlinked candidate, not beside the link name.
+    // refuse.) A non-regular sidecar refuses regardless of length:
+    // a FIFO or device reports length zero, yet the read-only opens
+    // below block on it forever instead of refusing. Canonicalize
+    // first: SQLite puts the sidecars beside the real file behind a
+    // symlinked candidate, not beside the link name.
     let resolved = std::fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_owned());
     for (sidecar, description, remedy) in [
         (
@@ -299,12 +310,21 @@ fn verify_candidate_pin(candidate: &Path, request: &RestoreRequest) -> Result<()
         ),
     ] {
         let path = with_suffix(&resolved, sidecar);
-        if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > 0) {
-            return Err(format!(
-                "candidate {} carries {description} the hash pin does not cover; \
-                 refusing to promote it ({remedy})",
-                candidate.display()
-            ));
+        if let Ok(meta) = std::fs::metadata(&path) {
+            if !meta.is_file() {
+                return Err(format!(
+                    "candidate {} carries {description} that is not a regular file; \
+                     refusing to open it ({remedy})",
+                    candidate.display()
+                ));
+            }
+            if meta.len() > 0 {
+                return Err(format!(
+                    "candidate {} carries {description} the hash pin does not cover; \
+                     refusing to promote it ({remedy})",
+                    candidate.display()
+                ));
+            }
         }
     }
     let pinned = request
@@ -353,6 +373,33 @@ fn verify_candidate_pin(candidate: &Path, request: &RestoreRequest) -> Result<()
                 "candidate {} no longer carries the confirmed store name; refusing to promote it",
                 candidate.display()
             ));
+        }
+    }
+    Ok(())
+}
+
+/// Refuse a non-regular `-wal`/`-journal` beside the live database.
+///
+/// `restore_from` snapshots the live database through its wal with a
+/// read-only open before deleting those sidecars, and a read-only
+/// open blocks forever on a FIFO sidecar -- after the request has
+/// been archived, so the boot wedges with the restore half-consumed.
+/// A regular sidecar of any size is the ordinary hot wal/journal the
+/// snapshot exists to capture, and metadata follows symlinks, so a
+/// link to a regular sidecar passes. Both the lexical path (whose
+/// sidecars the swap deletes) and the resolved path (whose sidecars
+/// SQLite opens behind a symlinked database) are checked.
+fn refuse_non_regular_live_sidecars(db_path: &Path) -> Result<(), String> {
+    let resolved = std::fs::canonicalize(db_path).unwrap_or_else(|_| db_path.to_owned());
+    for base in [db_path, resolved.as_path()] {
+        for suffix in ["-wal", "-journal"] {
+            let sidecar = with_suffix(base, suffix);
+            if std::fs::metadata(&sidecar).is_ok_and(|meta| !meta.is_file()) {
+                return Err(format!(
+                    "the live database carries a '{suffix}' sidecar that is not a regular file; \
+                     refusing to open it for the pre-restore snapshot"
+                ));
+            }
         }
     }
     Ok(())
