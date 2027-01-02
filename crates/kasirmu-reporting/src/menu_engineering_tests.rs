@@ -2516,3 +2516,66 @@ fn menu_engineering_legacy_line_and_refund_prefer_their_own_tenant_product() {
         "one net unit at the t2 cost: 1000 - 900"
     );
 }
+
+/// SKU identity is trimmed equality at both refund doors
+/// (`create_refund` and the sync applier compare `trim()`ed SKUs and
+/// store the caller's spelling verbatim), so a refund line stored as
+/// ` REF-PAD ` is the same product as the sale line's `REF-PAD`.
+/// Menu netting matched the raw strings, so that refund never netted:
+/// the returned unit stayed counted as sold at full revenue and
+/// margin, lifting the product's volume, quadrant and the medians.
+/// The mirror case (padded sale-line SKU, unpadded refund) is the
+/// same identity rule from the other side.
+#[test]
+fn menu_engineering_nets_refund_whose_sku_spelling_is_padded() {
+    // Padded refund SKU against an unpadded sale line.
+    let conn = fresh();
+    seed_product(&conn, "REF-PAD", 1000, 300);
+    let sale_id = complete_sale(&conn, "REF-PAD", 2, 1000);
+    seed_refund(
+        &conn,
+        "rf-pad",
+        &sale_id,
+        &line_id_of(&conn, &sale_id),
+        " REF-PAD ",
+        1,
+        1000,
+    );
+    let result = query_menu_engineering(&conn, "2000-01-01", "2099-12-31").unwrap();
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(result.rows[0].sku, "REF-PAD");
+    assert_eq!(
+        result.rows[0].total_volume, 1,
+        "2 sold minus 1 refunded under a padded SKU spelling"
+    );
+    assert_eq!(result.rows[0].total_revenue_minor, 1000);
+    assert_eq!(result.rows[0].total_margin_minor, 700);
+
+    // Padded sale-line SKU against an unpadded refund.
+    let conn = fresh();
+    seed_product(&conn, "SALE-PAD", 1000, 300);
+    let sale_id = complete_sale(&conn, "SALE-PAD", 2, 1000);
+    conn.execute(
+        "UPDATE sale_lines SET sku = ' SALE-PAD ' WHERE sale_id = ?1",
+        params![sale_id],
+    )
+    .unwrap();
+    seed_refund(
+        &conn,
+        "rf-sale-pad",
+        &sale_id,
+        &line_id_of(&conn, &sale_id),
+        "SALE-PAD",
+        1,
+        1000,
+    );
+    let result = query_menu_engineering(&conn, "2000-01-01", "2099-12-31").unwrap();
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(result.rows[0].sku, "SALE-PAD");
+    assert_eq!(
+        result.rows[0].total_volume, 1,
+        "2 sold under a padded SKU spelling minus 1 refunded"
+    );
+    assert_eq!(result.rows[0].total_revenue_minor, 1000);
+    assert_eq!(result.rows[0].total_margin_minor, 700);
+}

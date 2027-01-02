@@ -215,8 +215,8 @@ impl MenuEngineeringResult {
 /// shared a sku into one row labelled with whichever product still existed.
 ///
 /// // REP-A, C22 and O-M54 comments live at the call site below.
-const MENU_ENGINEERING_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, sl.sku) AS product_id, sl.sku AS sku,
-                COALESCE(sl.product_name, p.name, sl.sku) AS name,
+const MENU_ENGINEERING_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, TRIM(sl.sku)) AS product_id, TRIM(sl.sku) AS sku,
+                COALESCE(sl.product_name, p.name, TRIM(sl.sku)) AS name,
                 UPPER(TRIM(sl.currency)) AS currency,
                 COALESCE(SUM(sl.qty), 0) AS total_volume,
                 sl.unit_minor AS unit_price_minor,
@@ -228,13 +228,13 @@ const MENU_ENGINEERING_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, sl.sku)
          JOIN sales s ON sl.sale_id = s.id
          LEFT JOIN products p
                 ON p.id = COALESCE(sl.product_id,
-                                   (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = sl.sku AND p2.tenant_id = s.tenant_id),
-                                   (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = sl.sku))
+                                   (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = TRIM(sl.sku) AND p2.tenant_id = s.tenant_id),
+                                   (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = TRIM(sl.sku)))
          WHERE s.status = 'completed'
            AND s.created_at >= ?1 AND s.created_at < ?2
-         GROUP BY COALESCE(sl.product_id, p.id, sl.sku), UPPER(TRIM(sl.currency)), sl.unit_minor,
+         GROUP BY COALESCE(sl.product_id, p.id, TRIM(sl.sku)), UPPER(TRIM(sl.currency)), sl.unit_minor,
                   COALESCE(sl.cost_minor, p.cost_minor, 0),
-                  COALESCE(sl.product_name, p.name, sl.sku), sl.sku
+                  COALESCE(sl.product_name, p.name, TRIM(sl.sku)), TRIM(sl.sku)
          ORDER BY total_revenue_minor DESC, product_id, sku, currency, name,\
                   unit_price_minor, unit_cost_minor";
 
@@ -247,12 +247,18 @@ const MENU_ENGINEERING_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, sl.sku)
 /// (`reports/revenue.rs`), and the cost reversed is the SALE LINE's snapshot
 /// (`sl.cost_minor`), never today's product cost.
 ///
+/// SKU identity is TRIMMED equality — the rule both refund doors enforce
+/// (`create_refund` and the sync applier compare trimmed SKUs) while
+/// storing the caller's spelling verbatim — so both aggregates key on
+/// `TRIM(sku)`: matching raw strings left a refund stored as ` TEA `
+/// un-netted, its unit still counted as sold at full revenue and margin.
+///
 /// The product join repeats the scoped rule the sales query uses: the sale line's
 /// snapshot when present, then the refund tenant's own product for a legacy
 /// line, then one deterministic legacy row — so it resolves the same product
 /// identity the sales aggregate resolved and the refund actually nets.
-const REFUNDED_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, rl.sku) AS product_id,
-                rl.sku AS sku,
+const REFUNDED_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, TRIM(rl.sku)) AS product_id,
+                TRIM(rl.sku) AS sku,
                 UPPER(TRIM(rl.currency)) AS currency,
                 COALESCE(SUM(rl.qty), 0) AS refunded_volume,
                 COALESCE(SUM(rl.line_minor), 0) AS refunded_revenue_minor,
@@ -260,9 +266,9 @@ const REFUNDED_SQL: &str = "SELECT COALESCE(sl.product_id, p.id, rl.sku) AS prod
          FROM refund_lines rl
          JOIN refunds r ON r.id = rl.refund_id
          LEFT JOIN sale_lines sl ON sl.id = rl.sale_line_id
-         LEFT JOIN products p ON p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = rl.sku AND p2.tenant_id = r.tenant_id), (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = rl.sku))
+         LEFT JOIN products p ON p.id = COALESCE(sl.product_id, (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = TRIM(rl.sku) AND p2.tenant_id = r.tenant_id), (SELECT MIN(p2.id) FROM products p2 WHERE p2.sku = TRIM(rl.sku)))
          WHERE r.created_at >= ?1 AND r.created_at < ?2
-         GROUP BY COALESCE(sl.product_id, p.id, rl.sku), UPPER(TRIM(rl.currency)), rl.sku";
+         GROUP BY COALESCE(sl.product_id, p.id, TRIM(rl.sku)), UPPER(TRIM(rl.currency)), TRIM(rl.sku)";
 
 /// Refuse a stored currency code that is not a real ISO-4217 shape
 /// (three ASCII letters, the `Currency::from_str` rule) instead of
