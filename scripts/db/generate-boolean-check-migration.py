@@ -32,6 +32,7 @@ Usage:
     python3 scripts/db/generate-boolean-check-migration.py           # write
     python3 scripts/db/generate-boolean-check-migration.py --check   # drift guard
     python3 scripts/db/generate-boolean-check-migration.py --timing  # fixture timing
+    python3 scripts/db/generate-boolean-check-migration.py --self-test  # refusal cases
 
 --timing applies the migration to a seeded file-backed fixture (50k
 products, 10k users, 50k kds_orders, WAL + synchronous=NORMAL like the
@@ -346,7 +347,115 @@ def timing() -> int:
     return 0
 
 
+def self_test() -> int:
+    """Prove the drift guard and the fail-closed DDL rewrite can REFUSE.
+
+    Until now this script had no self-test at all: --check was the only
+    guard on a generated migration, and nothing proved it exits non-zero
+    on a hand-edited file rather than blessing it. Every case here runs
+    on synthetic fixtures (an in-memory DDL string, a temp committed
+    file, render() stubbed to a constant) -- the real migrations tree
+    is never read, so the verdict cannot depend on checkout state.
+    """
+    import contextlib
+    import io
+
+    bad: list[str] = []
+    cases = 0
+
+    def expect_refusal(label: str, ddl: str, columns: list[str], needle: str) -> None:
+        nonlocal cases
+        cases += 1
+        try:
+            checked_ddl("widgets", ddl, columns)
+        except SystemExit as exc:
+            if needle not in str(exc):
+                bad.append(f"{label}: refusal {exc!r} does not name {needle!r}")
+        else:
+            bad.append(f"{label}: checked_ddl accepted the bad DDL")
+
+    good_ddl = (
+        "CREATE TABLE widgets (\n"
+        "    id TEXT PRIMARY KEY,\n"
+        "    is_active INTEGER NOT NULL DEFAULT 1\n"
+        ")"
+    )
+    cases += 1
+    rewritten = checked_ddl("widgets", good_ddl, ["is_active"])
+    if "CREATE TABLE widgets_new" not in rewritten or \
+            "CHECK (is_active IN (0, 1))" not in rewritten:
+        bad.append(f"good DDL not rewritten with the CHECK: {rewritten!r}")
+
+    # A boolean column that is not INTEGER NOT NULL DEFAULT 0|1 must fail
+    # closed, never be rewritten by guessing.
+    expect_refusal(
+        "text boolean column",
+        good_ddl.replace("INTEGER NOT NULL DEFAULT 1", "TEXT NOT NULL DEFAULT 1"),
+        ["is_active"], "widgets.is_active")
+    expect_refusal(
+        "default outside {0, 1}",
+        good_ddl.replace("DEFAULT 1", "DEFAULT 2"),
+        ["is_active"], "widgets.is_active")
+    expect_refusal(
+        "pending column absent from the DDL",
+        good_ddl, ["is_enabled"], "widgets.is_enabled")
+    expect_refusal(
+        "DDL that cannot be renamed to <table>_new",
+        good_ddl.replace("CREATE TABLE widgets", "CREATE TABLE gadgets"),
+        ["is_active"], "cannot rename")
+
+    # The --check shell itself, driven through main() with render()
+    # stubbed and DST pointed at a temp file: a matching committed file
+    # passes, a hand-edited (drifted) one and a missing one are refused.
+    real_render, real_dst = render, DST
+    try:
+        with tempfile.TemporaryDirectory(prefix="bool-check-selftest-") as td:
+            committed = Path(td) / MIGRATION_ID
+            globals()["render"] = lambda: "generated body\n"
+            globals()["DST"] = committed
+
+            def run_main(argv: list[str]) -> int:
+                with contextlib.redirect_stdout(io.StringIO()), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    return main(argv)
+
+            committed.write_text("generated body\n", encoding="utf-8")
+            cases += 1
+            if run_main(["--check"]) != 0:
+                bad.append("--check refused a committed file matching the generator")
+            committed.write_text("hand-edited body\n", encoding="utf-8")
+            cases += 1
+            if run_main(["--check"]) == 0:
+                bad.append("--check accepted a drifted committed file")
+            committed.unlink()
+            cases += 1
+            if run_main(["--check"]) == 0:
+                bad.append("--check accepted a missing committed file")
+            # An unknown flag must refuse, not fall through to the write
+            # path and regenerate the migration as a side effect.
+            cases += 1
+            if run_main(["--bogus"]) == 0 or committed.exists():
+                bad.append("unknown argument was not refused without writing")
+    finally:
+        globals()["render"] = real_render
+        globals()["DST"] = real_dst
+
+    if bad:
+        print("SELF-TEST WRONG: " + "; ".join(bad), file=sys.stderr)
+        return 2
+    print(f"SELF-TEST OK ({cases} cases, synthetic fixtures only)")
+    return 0
+
+
 def main(argv: list[str]) -> int:
+    unknown = [a for a in argv if a not in ("--check", "--timing", "--self-test")]
+    if unknown:
+        print(f"error: unknown argument(s): {' '.join(unknown)}; expected "
+              "--check, --timing, --self-test, or no argument to regenerate",
+              file=sys.stderr)
+        return 2
+    if "--self-test" in argv:
+        return self_test()
     if "--timing" in argv:
         return timing()
     body = render()
