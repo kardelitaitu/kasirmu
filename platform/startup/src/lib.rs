@@ -500,7 +500,7 @@ fn spawn_watched_registered(
     } else {
         DaemonKind::OneShot
     };
-    registry.register_named(name, kind);
+    let generation = registry.register_named(name, kind);
 
     let registry = registry.clone();
     spawn_detached(async move {
@@ -519,7 +519,7 @@ fn spawn_watched_registered(
                     DaemonState::Panicked
                 }
             };
-            registry.record(name, state);
+            registry.record_generation(name, generation, state);
         });
 
         // Run the task.  If it panics, the `tx` drop during unwind
