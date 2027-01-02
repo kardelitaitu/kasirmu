@@ -13,6 +13,7 @@ import {
   rollbackRenamedSection,
 } from './sectionListOperations';
 import { geometryForNewTable, geometryForTableEdit, tablePositionForIndex } from './tableModalGeometry';
+import { availableMoveDestinations, mergeDestinations } from './tableTransferCandidates';
 import { TableEditorModal } from './TableEditorModal';
 import { MoveTableModal } from './MoveTableModal';
 import { MergeTableModal } from './MergeTableModal';
@@ -612,9 +613,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   }, [getTableBill, sessionToken, addToast, l10n, storeCurrency, storeTz, numLocale]);
 
   const handleOpenMoveTable = useCallback((t: Table) => {
-    const available = activeTableList.filter(
-      (tbl) => tbl.id !== t.id && tbl.status === 'available',
-    );
+    const available = availableMoveDestinations(activeTableList, t.id);
     setSelectedDestTableId(available[0]?.id ?? '');
     setMoveTableModal(t);
   }, [activeTableList]);
@@ -732,9 +731,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   }, [moveTableModal, selectedDestTableId, sessionToken, activeTableList, getTableBill, loadTables, addToast, l10n, closeDetail, storeCurrency]);
 
   const handleOpenMergeTable = useCallback((t: Table) => {
-    const candidates = activeTableList.filter(
-      (tbl) => tbl.id !== t.id && Boolean(getTableBill(tbl.name)),
-    );
+    const candidates = mergeDestinations(activeTableList, t.id, (tableName) => Boolean(getTableBill(tableName)));
     setSelectedMergeDestTableId(candidates[0]?.id ?? '');
     setMergeTableModal(t);
   }, [activeTableList, getTableBill]);
