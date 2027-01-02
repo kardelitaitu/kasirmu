@@ -438,14 +438,49 @@ describe('ShiftManagementScreen write and dismissal flows', () => {
     // The two reads are handed to settleRead, which cannot reject -- but the
     // call itself can throw synchronously (a missing session token does). That
     // throw never becomes a promise, so it reaches load()'s catch, not the
-    // settled-read branches.
+    // settled-read branches. Neither read was answered, so the catch must
+    // record BOTH as unknown: a toast beside the no-active banner still
+    // invites opening a second shift, and beside the empty history it still
+    // claims the store has none.
+    const user = userEvent.setup();
     mockListShifts.mockImplementation(() => { throw new Error('no session'); });
 
     renderScreen();
 
     await waitFor(() => {
-      expect(screen.getByText('Failed to load shifts')).toBeInTheDocument();
+      expect(screen.getAllByText('Failed to load shifts').length).toBeGreaterThanOrEqual(1);
     });
+    expect(screen.queryByText('No active shift')).not.toBeInTheDocument();
+    expect(screen.queryByText('Open Shift')).not.toBeInTheDocument();
+    expect(screen.queryByText('No shifts recorded yet.')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(2);
+
+    // The unknown state is not sticky: once the read can be asked again and
+    // answers "none", the no-active banner is an honest claim again.
+    mockListShifts.mockResolvedValue([]);
+    await user.click(screen.getAllByRole('button', { name: 'Retry' })[0]!);
+    await waitFor(() => {
+      expect(screen.getByText('No active shift')).toBeInTheDocument();
+    });
+  });
+
+  it('records both reads unknown when the SECOND read throws synchronously', async () => {
+    // The list call is evaluated first and its promise exists, but the
+    // active-shift call throwing while the Promise.all argument is built
+    // discards that answer unapplied -- so the list is just as unanswered
+    // on screen as the active shift is, and neither empty claim may render.
+    mockListShifts.mockResolvedValue([]);
+    mockGetActiveShift.mockImplementation(() => { throw new Error('no session'); });
+
+    renderScreen();
+
+    await waitFor(() => {
+      expect(screen.getAllByText('Failed to load shifts').length).toBeGreaterThanOrEqual(1);
+    });
+    expect(screen.queryByText('No active shift')).not.toBeInTheDocument();
+    expect(screen.queryByText('Open Shift')).not.toBeInTheDocument();
+    expect(screen.queryByText('No shifts recorded yet.')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(2);
   });
 
   it('opens a shift once for a double click while the first is in flight', async () => {
