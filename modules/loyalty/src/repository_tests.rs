@@ -2600,3 +2600,83 @@ fn spendable_points_beside_an_erased_holder_refuse_as_forfeited() {
     let live = repo.get_account_by_customer("cust-live").unwrap().unwrap();
     assert_eq!(live.points, 500);
 }
+
+// -- Bug: a type-variant erased holder escaped the forfeit check --------
+//
+// The erased-holder refusal above matches the holder with a TEXT-only
+// exact comparison, so an erased row whose id wears a non-text SQLite
+// type -- a BLOB in the TEXT primary key, or an INTEGER / integral REAL
+// in a rebuilt customers table whose id column lost its type name --
+// never matched, and spendable points beside the tombstone projected
+// as a live balance. That is the same rendered identity the CRM door
+// already judges a type variant of (an erased variant retires the
+// identity there); erasure forfeits the points whatever type the
+// tombstone's id is stored as. A live variant holder and a zero
+// balance beside a variant tombstone still project, and a fractional
+// REAL id is a different identity that matches nothing.
+#[test]
+fn type_variant_erased_holder_forfeits_spendable_points() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF;
+         DROP TABLE customers;
+         CREATE TABLE customers (id, name TEXT, erased_at TEXT);
+         INSERT INTO customers (id, name, erased_at) VALUES
+             (CAST('cust-blob-erased' AS BLOB), 'Blob', '2026-01-01T00:00:00.000Z'),
+             (1234, 'Int', '2026-01-01T00:00:00.000Z'),
+             (5678.0, 'Real', '2026-01-01T00:00:00.000Z'),
+             (CAST('cust-blob-live' AS BLOB), 'Live', NULL),
+             (CAST('cust-blob-zero' AS BLOB), 'Zero', '2026-01-01T00:00:00.000Z'),
+             (9999.5, 'Fraction', '2026-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    // The variant seeds really are stored non-text, or this proves nothing.
+    for (probe, expected) in [
+        ("cust-blob-erased", "blob"),
+        ("1234", "integer"),
+        ("5678", "real"),
+    ] {
+        let stored_type: String = conn
+            .query_row(
+                "SELECT typeof(id) FROM customers WHERE CAST(id AS TEXT) = ?1 \
+                 OR (typeof(id) = 'real' AND CAST(CAST(id AS INTEGER) AS TEXT) = ?1)",
+                rusqlite::params![probe],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            stored_type, expected,
+            "seed for {probe} must store {expected}"
+        );
+    }
+    seed_loyalty_account(&conn, "acct-blob-erased", "cust-blob-erased", 500, 2000);
+    seed_loyalty_account(&conn, "acct-int-erased", "1234", 500, 2000);
+    seed_loyalty_account(&conn, "acct-real-erased", "5678", 500, 2000);
+    seed_loyalty_account(&conn, "acct-blob-live", "cust-blob-live", 500, 2000);
+    seed_loyalty_account(&conn, "acct-blob-zero", "cust-blob-zero", 0, 2000);
+    seed_loyalty_account(&conn, "acct-fraction", "9999", 500, 2000);
+    let repo = LoyaltyRepository::new(&conn);
+
+    for customer_id in ["cust-blob-erased", "1234", "5678"] {
+        let err = repo.get_account_by_customer(customer_id).unwrap_err();
+        assert!(
+            matches!(err, LoyaltyError::Validation { field, .. } if field == "customer_id"),
+            "forfeited points beside a type-variant erased holder {customer_id} \
+             must refuse, got {err:?}"
+        );
+    }
+
+    let live = repo
+        .get_account_by_customer("cust-blob-live")
+        .unwrap()
+        .unwrap();
+    assert_eq!(live.points, 500);
+    let zeroed = repo
+        .get_account_by_customer("cust-blob-zero")
+        .unwrap()
+        .unwrap();
+    assert_eq!(zeroed.points, 0);
+    assert_eq!(zeroed.lifetime_points, 2000);
+    let fraction = repo.get_account_by_customer("9999").unwrap().unwrap();
+    assert_eq!(fraction.points, 500);
+}

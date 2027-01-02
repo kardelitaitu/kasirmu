@@ -147,7 +147,12 @@ impl<'a> LoyaltyRepository<'a> {
     /// scrub and must not project as a live balance. The refusal
     /// is scoped to the forfeit: a zero balance beside an erased
     /// holder still projects, since `lifetime_points` is aggregate
-    /// accounting the erasure deliberately keeps.
+    /// accounting the erasure deliberately keeps. The tombstone
+    /// match also judges a stored id wearing a non-text SQLite
+    /// type (BLOB, INTEGER, integral REAL) as the same rendered
+    /// identity, the twin of the CRM door's type-variant erased
+    /// refusal: a TEXT-only match let forfeited points project
+    /// beside such a tombstone.
     pub fn get_account_by_customer(
         &self,
         customer_id: &str,
@@ -213,16 +218,24 @@ impl<'a> LoyaltyRepository<'a> {
         // Erasure forfeits the balance: spendable points beside an
         // erased holder bypassed the scrub that zeroes them, so
         // they are not a live balance this door may project. The
-        // holder match is exact (`COLLATE BINARY`, TEXT stored id)
-        // like the account match above, and `erased_at` non-NULL is
-        // the only erased spelling. A zero balance skips the read:
-        // nothing spendable survived, and lifetime accounting is
-        // the erasure's to keep.
+        // holder match is exact (`COLLATE BINARY`) like the account
+        // match above, widened only to the same rendered identity
+        // stored in a non-text type (BLOB/INTEGER/integral REAL),
+        // as the CRM door judges its type-variant tombstones, and
+        // `erased_at` non-NULL is the only erased spelling. A zero
+        // balance skips the read: nothing spendable survived, and
+        // lifetime accounting is the erasure's to keep.
         if account.points > 0 {
             // namespace: cross-vertical read customers granted (loyalty judges holder erasure but crm owns the table)
             let erased = self.ns.read(CRM)?.query_try(
                 "SELECT 1 FROM customers
-                 WHERE typeof(id) = 'text' AND id = ?1 COLLATE BINARY
+                 WHERE (id = ?1 COLLATE BINARY
+                        OR (typeof(id) <> 'text'
+                            AND CAST(id AS TEXT) = ?1 COLLATE BINARY)
+                        OR (typeof(id) = 'real'
+                            AND id = CAST(id AS INTEGER)
+                            AND CAST(CAST(id AS INTEGER) AS TEXT)
+                                = ?1 COLLATE BINARY))
                    AND erased_at IS NOT NULL LIMIT 1",
                 rusqlite::params![customer_id],
                 |row| -> Result<i64, LoyaltyError> { Ok(row.get(0)?) },
