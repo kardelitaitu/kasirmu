@@ -26,6 +26,7 @@ import {
   replaceTableById,
   replaceTableInCollections,
   updateTableDimensions,
+  tablesWithSection,
   updateTablePosition,
   restoreTableDimensionsIfUnchanged,
   restoreTableGeometryInCollections,
@@ -1460,7 +1461,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           // unknowable in the catch and the rollback could miss one.
           const results = await Promise.allSettled(
             tablesInSection.map((t) =>
-              updateTableScoped(sessionToken, { ...t, section: trimmed }),
+              updateTableScoped(sessionToken, tablesWithSection([t], trimmed)[0]!),
             ),
           );
           for (const result of results) {
@@ -1512,7 +1513,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           // and the still-open edit's retry re-moves it either way.
           await Promise.allSettled(
             movedTables.map((t) =>
-              updateTableScoped(sessionToken, { ...t, section: oldName }),
+              updateTableScoped(sessionToken, tablesWithSection([t], oldName)[0]!),
             ),
           );
         }
@@ -1593,7 +1594,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         // the restored section offers re-moves it either way.
         await Promise.allSettled(
           movedTables.map((t) =>
-            updateTableScoped(sessionToken, { ...t, section: secName }),
+            updateTableScoped(sessionToken, tablesWithSection([t], secName)[0]!),
           ),
         );
       };
@@ -1603,7 +1604,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         // unknowable and the move-back could miss one.
         const results = await Promise.allSettled(
           tablesInSection.map((t) =>
-            updateTableScoped(sessionToken, { ...t, section: 'Main' }),
+            updateTableScoped(sessionToken, tablesWithSection([t], 'Main')[0]!),
           ),
         );
         for (const result of results) {

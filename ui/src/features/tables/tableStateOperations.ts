@@ -1,5 +1,9 @@
 import type { Table } from '@/api/tables';
 
+export function tablesWithSection(tables: Table[], section: string): Table[] {
+  return tables.map((table) => ({ ...table, section }));
+}
+
 export function appendTable(tables: Table[], created: Table): Table[] {
   return [...tables, created];
 }
