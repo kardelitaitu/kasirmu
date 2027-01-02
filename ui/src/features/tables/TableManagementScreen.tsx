@@ -29,6 +29,7 @@ import { TableArrangeInspector } from './TableArrangeInspector';
 import { TableLoadError } from './TableLoadError';
 import { TableCapacityBadge } from './TableCapacityBadge';
 import { TableIdentityLabel } from './TableIdentityLabel';
+import { TableStatusLabel } from './TableStatusLabel';
 import { TableReservationBadge } from './TableReservationBadge';
 import { TableJoinedBadge } from './TableJoinedBadge';
 import { TableBillBadge } from './TableBillBadge';
@@ -2130,7 +2131,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
             >
               <TableCapacityBadge capacity={t.capacity} />
               <TableIdentityLabel name={t.name} />
-              <span className="tables-table-status">
+              <TableStatusLabel>
                 {reservation ? (
                   <TableReservationBadge guestName={reservation.guestName} time={reservation.time} testId={`tables-reservation-tag-${t.name}`} />
                 ) : bill ? (
@@ -2138,7 +2139,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
                 ) : (
                   statusLabel(t.status)
                 )}
-              </span>
+              </TableStatusLabel>
               {joinedTable && (
                 <TableJoinedBadge joinedTable={joinedTable} testId={`tables-joined-tag-${t.name}`} />
               )}
