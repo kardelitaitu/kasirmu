@@ -3019,3 +3019,70 @@ fn duplicate_same_card_splits_in_one_settlement_debit_once_but_tender_twice() {
         "two cards conserve: every recorded tender was debited"
     );
 }
+
+#[test]
+fn issue_door_admits_invisible_or_control_only_created_by() {
+    // Hazard pin, not a contract: the issue door judges `created_by`
+    // by `trim().is_empty()` alone, so an issuer identity made only
+    // of invisible or control characters -- or carrying them, or
+    // edge-padded -- mints stored value. `created_by` is
+    // caller-supplied (the bridge issue command does not stamp the
+    // session user over it) and core stores it verbatim, so the
+    // audit trail for minted value can name an issuer nobody can
+    // read, a padded spelling no exact staff-id lookup matches, or
+    // an invisible-bearing twin of a real staff id. The card-number
+    // door beside it refuses exactly these shapes since the
+    // control/invisible card-number fix; the issuer door was not
+    // tightened with it. The durable fix judges `created_by` with
+    // the same identity classifiers (blank-identity plus
+    // control/invisible refusal, exact spelling) in the foundation
+    // validator, and stamps the session user at the bridge; when
+    // it lands, the Ok assertions below flip deliberately.
+    let base = IssueGiftCardInput {
+        card_number: "GC-1".into(),
+        initial_amount_minor: 5_000,
+        currency: "IDR".into(),
+        issued_to: None,
+        created_by: "staff-1".into(),
+        expiry_date: None,
+    };
+    let with_created_by = |created_by: &str| {
+        let mut input = base.clone();
+        input.created_by = created_by.into();
+        models::validate_issue_input(&input)
+    };
+
+    for created_by in [
+        // Invisible-only and control-only: an issuer nobody can
+        // read, which `trim()` cannot see as blank.
+        "\u{200b}",
+        "\u{feff}",
+        "\u{1b}",
+        "\u{1b}[31m",
+        // Invisible/control-bearing twins of a real staff id.
+        "staff\u{200b}-1",
+        "staff\n-1",
+        // Edge-padded: stored verbatim, so it names no staff id
+        // an exact lookup would find.
+        " staff-1 ",
+    ] {
+        assert_eq!(
+            with_created_by(created_by).unwrap(),
+            "IDR",
+            "hazard: created_by {created_by:?} mints stored value"
+        );
+    }
+    assert_ne!("staff\u{200b}-1", "staff-1");
+
+    // Controls: a whitespace-only issuer still refuses on
+    // `created_by`, and the plain spelling issues, so the
+    // admissions above are the identity shape, not a blanket Ok.
+    for blank in ["", "  "] {
+        assert_eq!(
+            refusal_field(with_created_by(blank)),
+            "created_by",
+            "blank created_by {blank:?} refuses"
+        );
+    }
+    assert_eq!(with_created_by("staff-1").unwrap(), "IDR");
+}

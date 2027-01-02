@@ -70,6 +70,8 @@ Issue refuses a control- or invisible-bearing card number (`Validation` on `card
 
 Known hazard, pinned not fixed: unfreeze judges the status string alone (no expiry), so a frozen card past expiry — or with unparseable expiry, which money doors read as expired — reactivates to `active` while redemption and top-up still refuse it; no value moves, but `active` presents as spendable. The durable fix gives the unfreeze rule the card/expiry and refuses `expiry_date` as top-up does. Pinned by `unfreeze_reactivates_expired_card_the_top_up_door_refuses_to_reactivate`.
 
+Known hazard, pinned not fixed: the issue door judges `created_by` by `trim().is_empty()` alone, so an invisible-only, control-only, invisible/control-bearing, or edge-padded issuer identity mints stored value. `created_by` is caller-supplied (the bridge issue command does not stamp the session user over it) and core stores it verbatim, so minted value can be attributed to an issuer nobody can read, a padded spelling no exact staff-id lookup matches, or an invisible-bearing twin of a real staff id -- the issuer twin of the control/invisible card number the issue door now refuses. The durable fix judges `created_by` with the same identity classifiers in the foundation validator and stamps the session user at the bridge. Pinned by `issue_door_admits_invisible_or_control_only_created_by`.
+
 ## Promotion Checklist
 
 - [x] Domain surface in `models.rs` — the six `GiftCard*` types and the pure
