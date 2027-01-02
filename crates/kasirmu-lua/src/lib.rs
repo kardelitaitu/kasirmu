@@ -648,6 +648,19 @@ fn check_sort_budget(table: &mlua::Table, comparator: Option<&mlua::Value>) -> m
         return refuse("the array has a metatable");
     }
     let n = table.raw_len();
+    // The scan below is uninterruptible Rust work after the
+    // deadline check at the door, so a refusal the length alone
+    // already decides must not pay for it: the estimate only grows
+    // with the longest string and the `__lt` charge, so an array
+    // whose zero-string estimate exceeds the budget refuses no
+    // matter what the scan would find. Measured, scanning 524288
+    // references to one metatable-bearing table (a `raw_get`, a
+    // metatable lookup, and an `__lt` lookup per element) burned
+    // about 700 ms past the door check for a refusal certain from
+    // the length -- nearly three hook budgets in one call.
+    if sort_work_estimate(n, 0) > MAX_SORT_WORK {
+        return refuse("estimated comparison work exceeds the sandbox budget");
+    }
     let mut max_string_len = 0usize;
     let mut has_lua_lt = false;
     for i in 1..=n {
@@ -664,6 +677,21 @@ fn check_sort_budget(table: &mlua::Table, comparator: Option<&mlua::Value>) -> m
                         mlua::Value::Nil => {}
                         mlua::Value::Function(f) if f.info().what == "Lua" => {
                             has_lua_lt = true;
+                            // Same early exit one arm down: without
+                            // a Lua comparator the first Lua `__lt`
+                            // already charges the memory cap per
+                            // comparison (see the effective-length
+                            // charge below), so when that charge
+                            // alone exceeds the budget the refusal
+                            // is certain and the rest of the scan
+                            // is the same uninterruptible waste.
+                            if !has_lua_comparator
+                                && sort_work_estimate(n, MEMORY_LIMIT) > MAX_SORT_WORK
+                            {
+                                return refuse(
+                                    "estimated comparison work exceeds the sandbox budget",
+                                );
+                            }
                         }
                         _ => return refuse("an element comparison is not a Lua function"),
                     }

@@ -3106,6 +3106,75 @@ fn sandbox_keeps_legitimate_sort_working() {
     assert!(result.is_ok(), "legitimate sort use must work: {result:?}");
 }
 
+/// The sort guard's own element scan is uninterruptible Rust work:
+/// it runs after the deadline check at the door and no hook fires
+/// inside it. An array large enough that the estimate floor alone
+/// (zero-length strings, no `__lt` charge) already exceeds the
+/// budget is refused no matter what the scan would find, so
+/// scanning every element first only burns time past the hook
+/// deadline -- measured about 700 ms of scan for 524288 references
+/// to one metatable-bearing table (a `raw_get`, a metatable lookup,
+/// and an `__lt` lookup per element) against a 250 ms hook budget,
+/// for a refusal that was certain from the length alone. The
+/// refusal must be decided from the length before the scan, and
+/// stay catchable so the hook can fall back.
+#[test]
+fn sandbox_refuses_oversized_sort_without_scanning_every_element() {
+    let lua = runtime();
+    lua.load_str(
+        "local e = setmetatable({}, {__lt = function(a, b) return false end}) \
+         local t = {e} \
+         for _ = 1, 19 do table.move(t, 1, #t, #t + 1) end \
+         big = t \
+         function validate_order(lines, total_minor, currency) \
+           local ok = pcall(table.sort, big) \
+           assert(ok == false) \
+           return {} \
+         end",
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let result = lua.validate_order(&[], 0, "USD");
+    assert!(
+        result.is_ok(),
+        "the caught refusal must let the hook fall back: {result:?}"
+    );
+    assert!(
+        started.elapsed() < HOOK_BUDGET,
+        "oversized sort refusal must land inside the hook budget, took {:?}",
+        started.elapsed()
+    );
+
+    // The same early exit one arm down: 65536 elements pass the
+    // length floor, but the first Lua `__lt` already charges the
+    // memory cap per comparison, so the refusal is certain at the
+    // first element and the remaining scan must not run either.
+    let lua = LuaRuntime::with_hook_budget(std::time::Duration::from_millis(50)).unwrap();
+    lua.load_str(
+        "local e = setmetatable({}, {__lt = function(a, b) return false end}) \
+         local t = {e} \
+         for _ = 1, 16 do table.move(t, 1, #t, #t + 1) end \
+         big = t \
+         function validate_order(lines, total_minor, currency) \
+           local ok = pcall(table.sort, big) \
+           assert(ok == false) \
+           return {} \
+         end",
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let result = lua.validate_order(&[], 0, "USD");
+    assert!(
+        result.is_ok(),
+        "the caught __lt refusal must let the hook fall back: {result:?}"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(50),
+        "__lt sort refusal must land inside the hook budget, took {:?}",
+        started.elapsed()
+    );
+}
+
 /// Like the pattern door, the sort door checks the invocation
 /// deadline before delegating: a sort is one C call, so a hook
 /// already past its deadline must abort instead of starting it.
