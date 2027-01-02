@@ -6,27 +6,17 @@ import { TableStatusLegend } from './TableStatusLegend';
 import { FloorplanState } from './FloorplanState';
 import { TableScreenHeader } from './TableScreenHeader';
 import { SectionManager } from './SectionManager';
-import {
-  sectionDeletePlan,
-  normalizeSectionName,
-  normalizedSectionRename,
-  renameSectionInList,
-  restoreSectionAt,
-  rollbackRenamedSection,
-} from './sectionListOperations';
 import { geometryForNewTable, geometryForTableEdit, tablePositionForIndex } from './tableModalGeometry';
 import { normalizeTableModalState } from './tableModalState';
 import { occupyTableWithFallback, tableStatusMutation } from './tableStatusMutation';
 import { findTableById } from './tableLookup';
 import { findTableBill, mergedTableCustomerName, reservationBillLabel, tableBillLabel, tableCustomerName } from './tableBillLookup';
-import { tablesForSection } from './tableVisibility';
 import {
   appendTableToCollections,
   removeTableFromCollections,
   replaceTableById,
   replaceTableInCollections,
   updateTableDimensions,
-  tablesWithSection,
   updateTablePosition,
   restoreTableDimensionsIfUnchanged,
   restoreTableGeometryInCollections,
@@ -47,7 +37,7 @@ import { FloorplanTableCard } from './FloorplanTableCard';
 import { TableDetailActions } from './TableDetailActions';
 import { combinedGuestCount, heldCartLines, parseHeldCartRecord, reservationSeatMetadata, seatedCartRecord, walkInCartRecord } from './parseHeldCartRecord';
 import { reservationCartData } from './tableReservationDetails';
-import { useSectionListState } from './useSectionListState';
+import { useTableSections } from './useTableSections';
 import { useSelectedReservationDetails } from './useSelectedReservationDetails';
 import { useTableRealtimeSync } from './useTableRealtimeSync';
 import { useTableDataLoader } from './useTableDataLoader';
@@ -125,7 +115,6 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const numLocale = Array.from((l10n.bundles ?? []) as Iterable<{ locales?: string[] }>)[0]?.locales?.[0] ?? 'en-US';
   const [tables, setTables] = useState<Table[]>([]);
   const [tablePool, setTablePool] = useState<Table[]>([]);
-  const { sections, setSections, sectionsRef, sectionListWriteSeqRef, persistSectionList, addSection } = useSectionListState(sessionToken);
   const [openBills, setOpenBills] = useState<HeldCartRow[]>([]);
   /** The open-bill/tab read failed, so `openBills` is NOT authoritative.
    *
@@ -139,7 +128,6 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
    *  instead of asserting empty. */
   const [billsUnknown, setBillsUnknown] = useState(false);
   const [selected, setSelected] = useState<Table | null>(null);
-  const [section, setSection] = useState<string | null>(null);
   const toastCtx = useOptionalToast();
   const toastRef = useRef(toastCtx);
   toastRef.current = toastCtx;
@@ -162,22 +150,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   const [reserveModal, setReserveModal] = useState<TableReservationModalState | null>(null);
   const [reservingTable, setReservingTable] = useState(false);
   const reservingTableRef = useRef(false);
-  /** In-flight section renames, keyed by the section's current name. The
-   *  rename Save button has no busy/disabled state and the edit stays open
-   *  until the writes settle, so a double tap re-ran the rename: every table
-   *  in the section was written a second time from the pre-rename row spread
-   *  (a whole-row update, so the replay can revert a status/position change
-   *  that landed between the taps) and the section list persisted twice.
-   *  Keyed so a deliberate rename of another section mid-flight is not
-   *  swallowed; released in `finally` so a refused rename can be retried. */
-  const renamingSectionRef = useRef<Set<string>>(new Set());
-  // Section list writes are serialized by useSectionListState.
   const [arrangeMode, setArrangeMode] = useState(false);
   const [draggingTableId, setDraggingTableId] = useState<string | null>(null);
-  const [showManageSections, setShowManageSections] = useState(false);
-  const [newSectionInput, setNewSectionInput] = useState('');
-  const [editingSectionName, setEditingSectionName] = useState<string | null>(null);
-  const [editSectionInput, setEditSectionInput] = useState('');
   const [arrangeSelectedTableId, setArrangeSelectedTableId] = useState<string | null>(null);
   const [resizingTableId, setResizingTableId] = useState<string | null>(null);
   const resizeStartPos = useRef<{
@@ -252,6 +226,14 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     setTableTransferEnabled,
   });
 
+  const loadTablesRef = useRef<() => Promise<unknown>>(async () => undefined);
+
+  const {
+    sections, setSections, section, setSection, showManageSections, newSectionInput, editingSectionName, editSectionInput,
+    pendingSectionDelete, deletingSection, openManageSections, closeManageSections, setNewSectionInput, setEditSectionInput,
+    startRenameSection, cancelRenameSection, handleAddSection, handleRenameSection, handleDeleteSection, confirmDeleteSection, cancelDeleteSection,
+  } = useTableSections({ sessionToken, tables, l10n, addToast, loadTablesRef });
+
   const loadTables = useTableDataLoader({
     sessionToken,
     section,
@@ -263,6 +245,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     setLoading,
     setError,
   });
+  loadTablesRef.current = loadTables;
 
   useEffect(() => {
     if (!sessionToken) return;
@@ -1386,299 +1369,6 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     [sessionToken, addToast, l10n, onSelectTable, loadTables, storeCurrency, tables, tablePool],
   );
 
-  const handleAddSection = useCallback(
-    async (e: React.FormEvent) => {
-      e.preventDefault();
-      const trimmed = normalizeSectionName(newSectionInput);
-      if (!trimmed || !sessionToken) return;
-      if (sectionsRef.current.includes(trimmed)) {
-        setSection(trimmed);
-        setNewSectionInput('');
-        return;
-      }
-      const result = await addSection(trimmed);
-      if (result.ok) {
-        addToast({ message: l10n.getString('tables-toast-section-added', { section: trimmed }), type: 'success' });
-        setSection(trimmed);
-        setNewSectionInput('');
-      } else {
-        addToast({ message: l10nErrorMessage(result.error, l10n, 'tables-action-error'), type: 'error' });
-      }
-    },
-    [newSectionInput, sessionToken, addSection, addToast, l10n, sectionsRef],
-  );
-
-
-  const handleRenameSection = useCallback(
-    async (oldName: string, newName: string) => {
-      const trimmed = normalizedSectionRename(oldName, newName, sectionsRef.current);
-      if (!trimmed || !sessionToken) {
-        setEditingSectionName(null);
-        return;
-      }
-      // A name another section already carries is refused BEFORE any write,
-      // and the edit stays open so the operator can pick a different name.
-      // Without this, renaming Terrace to Main moved its tables into Main and
-      // persisted ["Main", "Main"] -- a silent, irreversible section merge
-      // from a dialog that only offered a rename. `handleAddSection` already
-      // treats a duplicate as "that section exists"; rename must not be the
-      // one path that creates the duplicate. Read the live mirror, not the
-      // closure, for the same reason the replacement array below does.
-      // Re-entry guard, taken AFTER every refusal above so an ordinary tap
-      // still reaches it; see renamingSectionRef.
-      if (renamingSectionRef.current.has(oldName)) return;
-      renamingSectionRef.current.add(oldName);
-      // Only a refusal BEFORE the setting write lands earns the rollback in
-      // the catch below: once it lands the rename is persisted, and a later
-      // `loadTables` failure must not resurrect the old name locally.
-      // `writeSeq` stays null until the optimistic list replacement, so a
-      // refused table-row update rolls back no list (it was never touched,
-      // edit still open) — but the rows that DID move before the refusal
-      // are tracked in `movedTables` and moved back, whichever write was
-      // refused. Without that, a refused rename split the section: rows in
-      // the new name, persisted list still naming the old one, so on reload
-      // the old section came back empty and its tables sat under no chip
-      // unless the operator happened to retry the same rename.
-      let persisted = false;
-      let writeSeq: number | null = null;
-      const movedTables: Table[] = [];
-      try {
-        const tablesInSection = tablesForSection(tables, oldName);
-        if (tablesInSection.length > 0) {
-          // allSettled, not all: `all` rejects on the first refusal while
-          // sibling writes are still landing, so which rows moved would be
-          // unknowable in the catch and the rollback could miss one.
-          const results = await Promise.allSettled(
-            tablesInSection.map((t) =>
-              updateTableScoped(sessionToken, tablesWithSection([t], trimmed)[0]!),
-            ),
-          );
-          for (const result of results) {
-            if (result.status === 'fulfilled') movedTables.push(result.value);
-          }
-          const refused = results.find(
-            (r): r is PromiseRejectedResult => r.status === 'rejected',
-          );
-          if (refused) throw refused.reason;
-        }
-        // ⚠️ READ FROM THE LIVE MIRROR, not from the render closure. The awaits
-        // above (`updateTableScoped` per table) keep the screen live, and
-        // `handleAddSection` can run inside that window — a separate control on
-        // the same modal that nothing disables while a rename is in flight. `sections`
-        // is the closure captured BEFORE those awaits, and `setSections(updated)`
-        // REPLACES the array, so a section added during the rename was absent from it
-        // and was DROPPED with no message. MEASURED: add 'Teras' mid-rename, release,
-        // and 'Teras' is gone.
-        //
-        // Same shape as the round-201 `handleSendToKitchen` defect that
-        // scripts/checks/check-state-closure-after-await.py exists to flag, and this line is
-        // one of the two it reports.
-        //
-        // The setting write needs the resulting array, so the next list is computed
-        // from `sectionsRef` and then stored: one value, no dependence on WHEN React
-        // happens to run an updater. A functional updater is the wrong tool here —
-        // its result is not readable on the same pass once the fiber has pending
-        // lanes, and this handler queues state of its own (`setEditingSectionName`).
-        const updated = renameSectionInList(sectionsRef.current, oldName, trimmed);
-        setSections(updated);
-        writeSeq = sectionListWriteSeqRef.current + 1;
-        await persistSectionList(sessionToken, updated);
-        persisted = true;
-        if (section === oldName) setSection(trimmed);
-        setEditingSectionName(null);
-        await loadTables();
-        addToast({
-          message: l10n.getString('tables-toast-section-renamed', { section: trimmed }),
-          type: 'success',
-        });
-      } catch (err) {
-        if (!persisted && movedTables.length > 0) {
-          // MOVE THE ROWS BACK. They were written to the new name before
-          // whichever write was refused (a sibling row, or the section
-          // list), so rolling back only the list would strand them in a
-          // section the persisted list does not name. Best-effort behind
-          // the reported refusal, like the corrective list write below:
-          // a row whose move-back is also refused stays in the new name,
-          // and the still-open edit's retry re-moves it either way.
-          await Promise.allSettled(
-            movedTables.map((t) =>
-              updateTableScoped(sessionToken, tablesWithSection([t], oldName)[0]!),
-            ),
-          );
-        }
-        if (writeSeq !== null && !persisted) {
-          // PUT THE OLD NAME BACK. The list was replaced optimistically
-          // above, so a refused write left the new name on screen with
-          // nothing persisted — and no way to retry: the edit row is keyed
-          // by the old name, so it vanished with it, and re-saving the
-          // phantom name would hit the duplicate guard against the
-          // optimistic entry itself. Rolling back restores the edit row
-          // (still carrying the attempted name) and frees the retry.
-          // Functional, like the add/delete rollbacks: a section added
-          // while the write was in flight survives, and if the old name
-          // was re-added meanwhile the refused name is dropped instead of
-          // duplicating the old one. The selected-section filter needs no
-          // rollback: it only moves to the new name after the write lands.
-          setSections((prev) => rollbackRenamedSection(prev, oldName, trimmed));
-          // Same corrective write as handleAddSection/confirmDeleteSection:
-          // a later snapshot queued before this refusal still names the
-          // refused name, and landing last it would persist the rename the
-          // backend just refused while the screen shows the old name.
-          // Mirror the rollback above on the live list; best-effort behind
-          // the reported refusal.
-          if (sectionListWriteSeqRef.current > writeSeq) {
-            const live = sectionsRef.current;
-            const corrected = rollbackRenamedSection(live, oldName, trimmed);
-            await persistSectionList(sessionToken, corrected).catch(() => undefined);
-          }
-        }
-        addToast({
-          message: l10nErrorMessage(err, l10n, 'tables-action-error'),
-          type: 'error',
-        });
-      } finally {
-        renamingSectionRef.current.delete(oldName);
-      }
-    },
-    // `sections` is deliberately ABSENT: both handlers now read the live array
-    // through the updater, never the render closure, so depending on it would only
-    // re-create the callbacks (and re-arm the very staleness this guards against).
-    [sessionToken, tables, section, loadTables, addToast, l10n, persistSectionList, sectionsRef, sectionListWriteSeqRef, setSections],
-  );
-
-  // CONSENT IS THE DESIGNED DIALOG, NOT AN OS ONE.
-  //
-  // This used to be `window.confirm()`, which the native-dialog guard flags for the
-  // reason it states: an OS modal is off-design, unlocalized by the app's own bundles,
-  // and BLOCKS the event loop. On a tablet mid-service that last property is the
-  // operational one -- the whole till freezes behind the dialog.
-  //
-  // Split into a request and the work: `handleDeleteSection` records WHAT to delete and
-  // opens the dialog; `confirmDeleteSection` runs the same body it always did once the
-  // operator agrees. The work is unchanged, including the ref-carried result and the
-  // state-closure reasoning it documents -- only the way consent is asked has moved.
-  const [pendingSectionDelete, setPendingSectionDelete] = useState<string | null>(null);
-  const [deletingSection, setDeletingSection] = useState(false);
-
-  const confirmDeleteSection = useCallback(
-    async (secName: string) => {
-      if (!sessionToken || secName === 'Main') return;
-      const tablesInSection = tablesForSection(tables, secName);
-      // Rows that DID move before a refusal are tracked and moved back,
-      // whichever write was refused — the same rollback
-      // `handleRenameSection` performs. Without it a refused delete
-      // restored the section chip while its tables stayed in Main: the
-      // operator was told the delete failed, yet the section came back
-      // empty on reload and abandoning the retry left the tables
-      // permanently re-homed by a delete that never persisted.
-      const movedTables: Table[] = [];
-      const moveRowsBack = async () => {
-        if (movedTables.length === 0) return;
-        // Best-effort behind the reported refusal, like rename's: a row
-        // whose move-back is also refused stays in Main, and the retry
-        // the restored section offers re-moves it either way.
-        await Promise.allSettled(
-          movedTables.map((t) =>
-            updateTableScoped(sessionToken, tablesWithSection([t], secName)[0]!),
-          ),
-        );
-      };
-      if (tablesInSection.length > 0) {
-        // allSettled, not all: `all` rejects on the first refusal while
-        // sibling writes are still landing, so which rows moved would be
-        // unknowable and the move-back could miss one.
-        const results = await Promise.allSettled(
-          tablesInSection.map((t) =>
-            updateTableScoped(sessionToken, tablesWithSection([t], 'Main')[0]!),
-          ),
-        );
-        for (const result of results) {
-          if (result.status === 'fulfilled') movedTables.push(result.value);
-        }
-        const refused = results.find(
-          (r): r is PromiseRejectedResult => r.status === 'rejected',
-        );
-        if (refused) {
-          await moveRowsBack();
-          addToast({
-            message: l10nErrorMessage(refused.reason, l10n, 'tables-action-error'),
-            type: 'error',
-          });
-          return;
-        }
-      }
-      // ⚠️ COMPUTED FROM THE LIVE MIRROR — same rule and same reason as
-      // `handleRenameSection` above. The `updateTableScoped` awaits above leave the
-      // screen interactive, so a section added during them must survive this
-      // replacement; `check-state-closure-after-await.py` reports this line as its
-      // second candidate. And the deferral is CERTAIN here rather than hypothetical:
-      // the consent dialog sets `pendingSectionDelete` and `deletingSection`
-      // immediately before calling this handler, so the fiber has pending lanes and
-      // a functional updater's result would still be unreadable. MEASURED
-      // 2026-12-26: the functional form wrote `[]` and wiped every section.
-      const { removedIndex, updated } = sectionDeletePlan(sectionsRef.current, secName);
-      setSections(updated);
-      // Only a refused SETTING write earns the rollback below: once it
-      // lands the deletion is persisted, and a later `loadTables` failure
-      // must not resurrect the section locally.
-      let persisted = false;
-      const writeSeq = sectionListWriteSeqRef.current + 1;
-      try {
-        await persistSectionList(sessionToken, updated);
-        persisted = true;
-        if (section === secName) setSection(null);
-        await loadTables();
-        addToast({
-          message: l10n.getString('tables-toast-section-deleted', { section: secName }),
-          type: 'success',
-        });
-      } catch (err) {
-        // PUT THE SECTION BACK. It was removed optimistically above, so a
-        // refused write left it deleted only on this screen while this
-        // handler never persisted the deletion: absent an intervening
-        // section-list write it resurrects on reload, and with the row
-        // gone there was no retry the toast could invite to make the
-        // deletion converge. Its rows move back first (moveRowsBack
-        // above), or the restored section returns empty with its tables
-        // stranded in Main. Restore functionally at its old position
-        // — and only if it is still absent — so a section added (or this
-        // name re-added) while the write was in flight is not clobbered or
-        // duplicated by the rollback. Same guard shape as the arrange
-        // geometry rollback and `handleAddSection` above.
-        if (!persisted) {
-          await moveRowsBack();
-          setSections((prev) => restoreSectionAt(prev, secName, removedIndex));
-          // Same corrective write as handleAddSection: a later snapshot
-          // queued before this refusal omits the restored section, and
-          // landing last it would delete the section from the setting
-          // while it sits back on screen. Mirror the rollback above on
-          // the live list; best-effort behind the reported refusal.
-          if (sectionListWriteSeqRef.current > writeSeq) {
-            const live = sectionsRef.current;
-            const corrected = restoreSectionAt(live, secName, removedIndex);
-            await persistSectionList(sessionToken, corrected).catch(() => undefined);
-          }
-        }
-        addToast({
-          message: l10nErrorMessage(err, l10n, 'tables-action-error'),
-          type: 'error',
-        });
-      }
-    },
-    // `sections` is deliberately ABSENT: both handlers now read the live array
-    // through the updater, never the render closure, so depending on it would only
-    // re-create the callbacks (and re-arm the very staleness this guards against).
-    [sessionToken, tables, section, loadTables, addToast, l10n, persistSectionList, sectionsRef, sectionListWriteSeqRef, setSections],
-  );
-
-  // The REQUEST half. It asks; it does not delete. Kept as its own callback so every
-  // existing caller (`onClick={() => void handleDeleteSection(name)}` at the section
-  // chips) keeps working unchanged while the consent step is inserted ahead of the work.
-  const handleDeleteSection = useCallback((secName: string) => {
-    if (secName === 'Main') return;
-    setPendingSectionDelete(secName);
-  }, []);
-
   const [showLegend, setShowLegend] = useState(false);
 
   return (
@@ -1701,7 +1391,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         allOccupied={allOccupied}
         getSectionCounts={getSectionCounts}
         onSelectSection={setSection}
-        onManageSections={() => setShowManageSections(true)}
+        onManageSections={openManageSections}
         manageSectionsLabel={l10n.getString('tables-manage-sections')}
       />
 
@@ -1818,12 +1508,12 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           editingSectionName={editingSectionName}
           editSectionInput={editSectionInput}
           l10n={l10n}
-          onClose={() => setShowManageSections(false)}
+          onClose={closeManageSections}
           onAdd={handleAddSection}
           onNewSectionInputChange={setNewSectionInput}
           onEditSectionInputChange={setEditSectionInput}
-          onStartRename={(name) => { setEditingSectionName(name); setEditSectionInput(name); }}
-          onCancelRename={() => setEditingSectionName(null)}
+          onStartRename={startRenameSection}
+          onCancelRename={cancelRenameSection}
           onRename={(name, next) => void handleRenameSection(name, next)}
           onDelete={(name) => void handleDeleteSection(name)}
         />
@@ -1844,19 +1534,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         sectionName={pendingSectionDelete}
         deleting={deletingSection}
         l10n={l10n}
-        onCancel={() => setPendingSectionDelete(null)}
-        onConfirm={async () => {
-          const target = pendingSectionDelete;
-          setPendingSectionDelete(null);
-          if (target !== null) {
-            setDeletingSection(true);
-            try {
-              await confirmDeleteSection(target);
-            } finally {
-              setDeletingSection(false);
-            }
-          }
-        }}
+        onCancel={cancelDeleteSection}
+        onConfirm={() => void confirmDeleteSection()}
       />
     </div>
   );
