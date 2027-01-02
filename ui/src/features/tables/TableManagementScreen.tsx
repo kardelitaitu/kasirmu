@@ -57,7 +57,8 @@ import { useTableSectionCounts } from './useTableSectionCounts';
 import { useTableRefresh } from './useTableRefresh';
 import { useTableDetailPanel } from './useTableDetailPanel';
 import { useTableEditorModal } from './useTableEditorModal';
-import { createReservationModalState, normalizeReservationModalState, type TableModalState, type TableReservationModalState } from './tableModalState';
+import { useTableReservationModal } from './useTableReservationModal';
+import type { TableModalState, TableReservationModalState } from './tableModalState';
 import { useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useOptionalSettings } from '@/contexts/SettingsContext';
@@ -293,6 +294,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     setTableModal,
     setTableModalError,
   });
+  const { openReservation, updateReservation, closeReservation } = useTableReservationModal({ setReserveModal });
 
   // Re-entry guard that actually works. The handler below already carried
   // `if (tableModalSaving) return`, but `tableModalSaving` is React STATE: it holds the
@@ -1865,7 +1867,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
               onSelectTable={() => { onSelectTable?.(selected.name); closeDetail(); }}
               onSeatReservedGuests={() => void handleSeatReservedGuests(selected)}
               onActivateStatus={() => { if (selected.status === 'occupied' && activeBill) setShowReleaseConfirm(true); else void statusAction(selected); }}
-              onReserve={() => setReserveModal(createReservationModalState(selected))}
+              onReserve={() => openReservation(selected)}
               onMarkCleaned={() => void handleQuickMarkCleaned(selected)}
               onQuickSeat={(size) => void handleQuickSeatWalkin(selected, size)}
               onPrintBill={() => void handlePrintBillForTable(selected)}
@@ -1907,7 +1909,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
       {mergeTableModal && <MergeTableModal source={mergeTableModal} tables={activeTableList} getBill={getTableBill} selectedId={selectedMergeDestTableId} merging={mergingTable} l10n={l10n} onSelect={setSelectedMergeDestTableId} onConfirm={() => void handleConfirmMergeTable()} onClose={() => setMergeTableModal(null)} />}
 
-      {reserveModal && <ReservationModal reservation={reserveModal} reserving={reservingTable} l10n={l10n} onChange={(next) => setReserveModal(normalizeReservationModalState(next))} onSubmit={handleConfirmReservation} onClose={() => setReserveModal(null)} />}
+      {reserveModal && <ReservationModal reservation={reserveModal} reserving={reservingTable} l10n={l10n} onChange={updateReservation} onSubmit={handleConfirmReservation} onClose={closeReservation} />}
 
       <SectionDeleteConfirmation
         sectionName={pendingSectionDelete}
