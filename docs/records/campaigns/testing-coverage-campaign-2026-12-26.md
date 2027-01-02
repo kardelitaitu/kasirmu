@@ -21448,3 +21448,11 @@ Added exactly_expired_snapshot_entry_is_skipped_without_seeding_the_tracker to a
 Focused lan_table_lease::tests passed 20/20. The clean baseline report /Volumes/External/kasirmu-tmp/lease142-base.json measured lan_table_lease.rs at 173/174 lines (99.43%); the after report /Volumes/External/kasirmu-tmp/lease142-after.json measured 174/174 (100.0%), identical denominator, +1 covered line.
 
 Open objectives: continue improving test coverage.
+
+## Round 150 — currency info reaches the mobile command shim (2027-01-02, mobile)
+
+Extended `list_currencies_scoped_requires_sales_process_or_settings_read` in `apps/mobile-tauri/src/commands/currencies_shim_tests.rs` to call the unscoped `currency_info` command and assert the USD code and exponent. This covers the actual wrapper delegation that the other shim tests did not execute.
+
+Clean archive pair filtered to `commands::currencies::shim_tests` passed 3 tests before and 3 after. `apps/mobile-tauri/src/commands/currencies.rs` moved from 37/53 lines (69.81%) to 41/53 (77.36%), identical denominator, +4 covered lines; covered functions rose 6/15 to 8/15. Reports: `/Volumes/External/kasirmu-tmp/currency150-before.json` and `/Volumes/External/kasirmu-tmp/currency150-after.json`.
+
+Open objectives: continue improving test coverage.
