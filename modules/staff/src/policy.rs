@@ -427,6 +427,63 @@ fn judged_role_grants(role: &Role) -> Option<Vec<String>> {
     Some(grants)
 }
 
+/// The judged grants of EVERY row carrying `role_id`, live or
+/// trashed: the union over duplicate rows, unreadable if any row
+/// is. The outer `None` is a missing id; the inner `None` is an
+/// id whose grants cannot be proven.
+///
+/// `Store::get_role` returns the first row a scan happens to
+/// surface, so judging that row alone let an empty first row hide
+/// a `*` (or unreadable) second row under the same id in a
+/// rebuilt/restored roles table without the primary key — the
+/// repository doors refuse such duplicates as an ambiguous
+/// identity and the last-owner count refuses to count them, but
+/// the assignment doors read the id as empty: a grant-limited
+/// caller could assign it, a `staff:manage_roles` holder could
+/// mint it past the Owner-only full-access arm, and its holder
+/// could be PIN-reset as if they held nothing. Every write lands
+/// by id, on all rows at once, and whichever row a later
+/// restore/rebuild surfaces first is the grant the holder ends
+/// up with, so the id is judged by the widest row it carries —
+/// the same delayed-grant verdict `judged_role_grants` gives a
+/// narrowed preset. A trashed row past the restorable window is
+/// in neither list; `get_role` still finds it, so it is judged
+/// alone rather than read as missing.
+fn judged_role_grants_for_id(
+    store: &Store<'_>,
+    role_id: &str,
+) -> Result<Option<Option<Vec<String>>>, StaffPolicyError> {
+    let mut rows: Vec<Role> = store
+        .list_roles()?
+        .into_iter()
+        .filter(|role| role.id == role_id)
+        .collect();
+    rows.extend(
+        store
+            .list_trashed_roles()?
+            .into_iter()
+            .map(|trashed| trashed.role)
+            .filter(|role| role.id == role_id),
+    );
+    if rows.is_empty() {
+        return Ok(store
+            .get_role(role_id)?
+            .map(|role| judged_role_grants(&role)));
+    }
+    let mut grants: Vec<String> = Vec::new();
+    for role in &rows {
+        let Some(row_grants) = judged_role_grants(role) else {
+            return Ok(Some(None));
+        };
+        for grant in row_grants {
+            if !grants.iter().any(|held| held == &grant) {
+                grants.push(grant);
+            }
+        }
+    }
+    Ok(Some(Some(grants)))
+}
+
 /// Whether every grant of `role_id` is already held by `caller_role`.
 ///
 /// Each target grant is judged through the caller's own RBAC resolver
@@ -455,11 +512,13 @@ pub fn role_grants_subset_of_caller(
     // Target side deliberately unfiltered: a trashed target role
     // grants nothing today but revives whole on restore, so handing
     // it out (or resetting its holder's PIN) still needs the same
-    // authority as handing out its grants.
-    let Some(role) = store.get_role(role_id)? else {
+    // authority as handing out its grants. Duplicate rows under
+    // one id are judged by their union for the same reason (see
+    // `judged_role_grants_for_id`).
+    let Some(grants) = judged_role_grants_for_id(store, role_id)? else {
         return Ok(false);
     };
-    let Some(grants) = judged_role_grants(&role) else {
+    let Some(grants) = grants else {
         return Ok(false);
     };
     Ok(match caller_role {
@@ -719,7 +778,8 @@ pub fn enforce_role_assignment_policy(
     }
 
     // Full-access assignment is Owner-only (see the doc bullet above).
-    // Judged on the target role's stored grants, trashed or not — a
+    // Judged on the target role id's grants over every row carrying
+    // it, trashed or not (see `judged_role_grants_for_id`) — a
     // trashed `*` role revives whole on restore — and skipped when the
     // target already holds that exact role under the spelling
     // authorization reads, because an in-place edit mints no new grant.
@@ -727,8 +787,10 @@ pub fn enforce_role_assignment_policy(
     // downstream write's missing-role refusal, as the subset arm does.
     let caller_holds_full_access = caller_role.is_some_and(|role| role.has_permission("*"));
     if !caller_holds_full_access
-        && let Some(role) = store.get_role(target_role_id)?
-        && judged_role_grants(&role).is_none_or(|grants| grants.iter().any(|grant| grant == "*"))
+        && let Some(grants) = judged_role_grants_for_id(store, target_role_id)?
+        && grants
+            .as_ref()
+            .is_none_or(|grants| grants.iter().any(|grant| grant == "*"))
     {
         let already_holds = match target_user_id {
             // An unreadable assignment proves no current grant either:
@@ -747,7 +809,7 @@ pub fn enforce_role_assignment_policy(
             // The refusal names which unprovable case fired: a
             // readable `*` grant, or grants that cannot be read at
             // all (and so cannot be proven short of `*`).
-            let message = if stored_role_grants(&role).is_none() {
+            let message = if grants.is_none() {
                 "only an Owner may assign a role whose grants cannot be read"
             } else {
                 "only an Owner may assign a role with full access"
