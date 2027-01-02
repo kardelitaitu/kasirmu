@@ -456,6 +456,51 @@ fn caller_role_ambiguous(store: &Store<'_>, role_id: &str) -> Result<bool, Staff
         > 1)
 }
 
+/// Every readable assignment spelling carried by `user_id`, plus
+/// whether the id is ambiguous: more than one distinct spelling,
+/// or a readable row beside an unreadable one.
+///
+/// `assignment_for_user` returns the first row a scan surfaces
+/// while `list_assignments_map_with_corrupt` keeps the last, so
+/// in a rebuilt/restored assignments table without the primary
+/// key a scoped Lite first row hid a global Owner second row
+/// under the same user id — the target arms read a branch-scoped
+/// Lite a cashier could PIN-reset, the map-based effective-Owner
+/// count read a second org-global Owner, and as a caller the id
+/// held its first row's reach outright. Comparing the two reads
+/// is the staff-side verdict available through the store API:
+/// disagreement proves duplicate rows, and a readable row beside
+/// a corrupt one is the same ambiguity (a lone corrupt row stays
+/// merely unreadable, judged by the existing arms). Identical
+/// duplicate rows read identically through both doors and are
+/// indistinguishable here; every write lands by user_id on all
+/// rows at once, so they carry no second spelling to hide.
+fn assignment_spellings(
+    store: &Store<'_>,
+    user_id: &str,
+) -> Result<(Vec<Assignment>, bool), StaffPolicyError> {
+    let mut rows: Vec<Assignment> = Vec::new();
+    if let Some(first) = store.assignment_for_user(user_id)? {
+        rows.push(first);
+    }
+    let (map, corrupt) = store.list_assignments_map_with_corrupt()?;
+    if let Some(mapped) = map.get(user_id)
+        && !rows.iter().any(|held| held == mapped)
+    {
+        rows.push(mapped.clone());
+    }
+    let ambiguous = rows.len() > 1 || (!rows.is_empty() && corrupt.iter().any(|id| id == user_id));
+    Ok((rows, ambiguous))
+}
+
+/// Whether `user_id` carries duplicate assignment rows that
+/// disagree (see [`assignment_spellings`]): an ambiguous caller
+/// proves no grants and no reach, and an ambiguous target is
+/// covered by nobody restricted.
+fn assignment_ambiguous(store: &Store<'_>, user_id: &str) -> Result<bool, StaffPolicyError> {
+    Ok(assignment_spellings(store, user_id)?.1)
+}
+
 /// A role's stored grants, or `None` when they cannot be read.
 ///
 /// [`Role::permission_keys`] collapses malformed JSON to the empty
@@ -646,7 +691,10 @@ fn effective_caller_role(
         return Ok(None);
     }
     let role_id = effective_role_id(store, &user)?;
-    if caller_user_ambiguous(store, caller_user_id)? || caller_role_ambiguous(store, &role_id)? {
+    if caller_user_ambiguous(store, caller_user_id)?
+        || caller_role_ambiguous(store, &role_id)?
+        || assignment_ambiguous(store, caller_user_id)?
+    {
         return Ok(None);
     }
     Ok(store.get_live_role(&role_id)?)
@@ -762,6 +810,7 @@ pub fn enforce_role_assignment_policy(
             // through on the hidden spelling's grants.
             if caller_user_ambiguous(store, caller_user_id)?
                 || caller_role_ambiguous(store, &role_id)?
+                || assignment_ambiguous(store, caller_user_id)?
             {
                 return Err(StaffPolicyError::PermissionDenied(
                     "caller identity is ambiguous; refusing staff change".into(),
@@ -783,12 +832,13 @@ pub fn enforce_role_assignment_policy(
         // row — and a PIN reset on an account any spelling calls
         // Admin is not a Manager's to make.
         let mut current_role_ids = user_role_spellings(store, target_id)?;
-        if let Some(assignment) = store.assignment_for_user(target_id)?
-            && !current_role_ids
+        for assignment in assignment_spellings(store, target_id)?.0 {
+            if !current_role_ids
                 .iter()
                 .any(|held| held == &assignment.role_id)
-        {
-            current_role_ids.push(assignment.role_id);
+            {
+                current_role_ids.push(assignment.role_id);
+            }
         }
         for role_id in &current_role_ids {
             if !role_grants_subset_of_caller(store, caller_role, role_id)? {
@@ -845,9 +895,10 @@ pub fn enforce_role_assignment_policy(
         // as Owner through its assignment row is an Owner for this
         // guard even when users.role_id says otherwise.
         if target_role_id != kasirmu_core::builtin_roles::OWNER || !target_is_active {
-            let assignment_owner = store
-                .assignment_for_user(target_id)?
-                .is_some_and(|a| a.role_id == kasirmu_core::builtin_roles::OWNER);
+            let assignment_owner = assignment_spellings(store, target_id)?
+                .0
+                .iter()
+                .any(|a| a.role_id == kasirmu_core::builtin_roles::OWNER);
             // Every users-row spelling counts, not just the first
             // row `get_user` surfaces: a Lite first row hid an
             // Owner second row from this guard exactly as it hid
@@ -966,6 +1017,13 @@ fn effective_active_owner_ids(store: &Store<'_>) -> Result<Vec<String>, StaffPol
         if !user.is_active
             || ambiguous_ids.contains(&user.id)
             || unreadable.iter().any(|id| id == &user.id)
+            // Duplicate assignment rows prove no Owner either:
+            // the map keeps the last row while authorization
+            // resolves the first, so a global Owner second row
+            // behind a scoped Lite first row inflated this count
+            // past the sole authorized Owner. A corrupt row
+            // beside a readable one is already skipped above.
+            || store.assignment_for_user(&user.id)?.as_ref() != assignments.get(&user.id)
         {
             continue;
         }
@@ -1026,14 +1084,15 @@ fn refuse_narrowing_sole_effective_owner(
         // (org-wide row, or the absent legacy row) has recovery
         // scope to strip — an already-scoped owner-spelled account
         // holds none, so its scope stays editable.
-        let assignment = store.assignment_for_user(target_id)?;
-        let owner_spelled = assignment
-            .as_ref()
-            .is_some_and(|a| a.role_id == kasirmu_core::builtin_roles::OWNER)
+        let (assignment_rows, _) = assignment_spellings(store, target_id)?;
+        let owner_spelled = assignment_rows
+            .iter()
+            .any(|a| a.role_id == kasirmu_core::builtin_roles::OWNER)
             || user_role_spellings(store, target_id)?
                 .iter()
                 .any(|role_id| role_id == kasirmu_core::builtin_roles::OWNER);
-        let currently_org_wide = assignment.as_ref().is_none_or(|a| a.is_org_wide());
+        let currently_org_wide =
+            assignment_rows.is_empty() || assignment_rows.iter().any(|a| a.is_org_wide());
         if owner_spelled && currently_org_wide {
             return Err(StaffPolicyError::PermissionDenied(
                 "cannot narrow the last active Owner below org-global scope".into(),
@@ -1158,6 +1217,15 @@ pub fn caller_staff_reach(
     if store.get_user(caller_user_id)?.is_some() && caller_user_ambiguous(store, caller_user_id)? {
         return Err(staff_scope_refusal());
     }
+    // Duplicate assignment rows hold no reach either: the first
+    // row's restricted reach and the org-global reach a global
+    // first row spells both rest on a spelling another row
+    // contradicts. A ghost caller is not ambiguous and keeps the
+    // verdict path below, whose fault arm a missing assignment
+    // table must still reach.
+    if store.get_user(caller_user_id)?.is_some() && assignment_ambiguous(store, caller_user_id)? {
+        return Err(staff_scope_refusal());
+    }
     if is_org_global_caller(store, caller_user_id)? {
         return Ok(None);
     }
@@ -1209,7 +1277,11 @@ pub fn staff_within_reach(
 ) -> Result<bool, StaffPolicyError> {
     match reach {
         None => Ok(true),
-        Some(caller) => Ok(store.assignment_covers_assignment(caller, target_user_id)?),
+        // A duplicated target assignment is covered by nobody
+        // restricted: the cover check reads the first row, so a
+        // scoped first row hid a global second row from it.
+        Some(caller) => Ok(!assignment_ambiguous(store, target_user_id)?
+            && store.assignment_covers_assignment(caller, target_user_id)?),
     }
 }
 
@@ -1271,7 +1343,8 @@ pub fn enforce_staff_scope_policy(
         return refuse_narrowing_sole_effective_owner(store, target_user_id, requested);
     };
     if let Some(target_id) = target_user_id
-        && !store.assignment_covers_assignment(&caller, target_id)?
+        && (assignment_ambiguous(store, target_id)?
+            || !store.assignment_covers_assignment(&caller, target_id)?)
     {
         return Err(staff_scope_refusal());
     }
