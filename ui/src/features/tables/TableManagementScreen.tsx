@@ -26,6 +26,7 @@ import { useSectionListState } from './useSectionListState';
 import { useSelectedReservationDetails } from './useSelectedReservationDetails';
 import { useTableRealtimeSync } from './useTableRealtimeSync';
 import { useTableDataLoader } from './useTableDataLoader';
+import { useTableFeatureSettings } from './useTableFeatureSettings';
 import type { TableModalState, TableReservationModalState } from './tableModalState';
 import { useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -42,7 +43,6 @@ import {
   printSalesReceipt,
   type HeldCartRow,
 } from '@/api/sales';
-import { getSettingScoped } from '@/api/settings';
 import {
   updateTableStatusScoped,
   releaseTableScoped,
@@ -224,17 +224,11 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
   // Section loading is owned by useSectionListState.
 
-  useEffect(() => {
-    if (!sessionToken) return;
-    let cancelled = false;
-    void getSettingScoped(sessionToken, 'restaurant.print_bill_action')
-      .then((raw) => { if (!cancelled) setPrintBillEnabled(raw === null ? null : raw === 'true'); })
-      .catch(() => { if (!cancelled) setPrintBillEnabled(null); });
-    void getSettingScoped(sessionToken, 'restaurant.table_transfer')
-      .then((raw) => { if (!cancelled) setTableTransferEnabled(raw === null ? null : raw === 'true'); })
-      .catch(() => { if (!cancelled) setTableTransferEnabled(null); });
-    return () => { cancelled = true; };
-  }, [sessionToken]);
+  useTableFeatureSettings({
+    sessionToken,
+    setPrintBillEnabled,
+    setTableTransferEnabled,
+  });
 
   const loadTables = useTableDataLoader({
     sessionToken,
