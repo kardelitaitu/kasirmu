@@ -127,3 +127,23 @@ fn an_enormous_current_wait_caps_instead_of_panicking() {
         LAN_BACKOFF_MAX
     );
 }
+
+/// The healthy threshold itself is thirty seconds, pinned in
+/// absolute terms: every other test here phrases the boundary
+/// through `LAN_SESSION_HEALTHY`, so drifting the constant (say to
+/// ten seconds, resetting after every brief flap and hammering a
+/// struggling peer at the base cadence, or to a minute, keeping a
+/// proven peer climbing long after it recovered) would pass them
+/// all. A 29-second session is a flap and keeps climbing; a
+/// 30-second session is healthy and resets.
+#[test]
+fn the_healthy_threshold_is_thirty_seconds() {
+    assert_eq!(
+        reconnect_delay(Duration::from_secs(10), true, Duration::from_secs(29)),
+        Duration::from_secs(20)
+    );
+    assert_eq!(
+        reconnect_delay(LAN_BACKOFF_MAX, true, Duration::from_secs(30)),
+        LAN_BACKOFF_BASE
+    );
+}
