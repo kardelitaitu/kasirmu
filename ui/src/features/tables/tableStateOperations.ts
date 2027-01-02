@@ -19,3 +19,33 @@ export function updateTablePosition(tables: Table[], tableId: string, posX: numb
 export function updateTableDimensions(tables: Table[], tableId: string, width: number, height: number): Table[] {
   return tables.map((table) => (table.id === tableId ? { ...table, width, height } : table));
 }
+
+export function restoreTablePositionIfUnchanged(
+  item: Table,
+  current: Table,
+  origin: { pos_x: number; pos_y: number },
+): Table {
+  return item.id === current.id &&
+      item.pos_x === current.pos_x &&
+      item.pos_y === current.pos_y &&
+      item.shape === current.shape &&
+      item.width === current.width &&
+      item.height === current.height
+    ? { ...item, pos_x: origin.pos_x, pos_y: origin.pos_y }
+    : item;
+}
+
+export function restoreTableDimensionsIfUnchanged(
+  item: Table,
+  current: Table,
+  origin: { width: number; height: number },
+): Table {
+  return item.id === current.id &&
+      item.pos_x === current.pos_x &&
+      item.pos_y === current.pos_y &&
+      item.shape === current.shape &&
+      item.width === current.width &&
+      item.height === current.height
+    ? { ...item, width: origin.width, height: origin.height }
+    : item;
+}

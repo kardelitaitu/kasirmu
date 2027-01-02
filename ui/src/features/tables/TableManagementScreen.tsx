@@ -23,6 +23,8 @@ import {
   replaceTableById,
   updateTableDimensions,
   updateTablePosition,
+  restoreTableDimensionsIfUnchanged,
+  restoreTablePositionIfUnchanged,
 } from './tableStateOperations';
 import { TableEditorModal } from './TableEditorModal';
 import { MoveTableModal } from './MoveTableModal';
@@ -1169,14 +1171,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           // the CURRENT item also keeps any status/name change that
           // arrived meanwhile.
           const restore = (item: Table): Table =>
-            item.id === currentTable.id &&
-            item.pos_x === currentTable.pos_x &&
-            item.pos_y === currentTable.pos_y &&
-            item.shape === currentTable.shape &&
-            item.width === currentTable.width &&
-            item.height === currentTable.height
-              ? { ...item, pos_x: origin.pos_x, pos_y: origin.pos_y }
-              : item;
+            restoreTablePositionIfUnchanged(item, currentTable, origin);
           setTables((prev) => prev.map(restore));
           setTablePool((prev) => prev.map(restore));
           tablesRef.current = tablesRef.current.map(restore);
@@ -1252,14 +1247,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           // while the row still carries this resize's geometry, so a
           // newer landed edit is never rolled back over.
           const restore = (item: Table): Table =>
-            item.id === currentTable.id &&
-            item.pos_x === currentTable.pos_x &&
-            item.pos_y === currentTable.pos_y &&
-            item.shape === currentTable.shape &&
-            item.width === currentTable.width &&
-            item.height === currentTable.height
-              ? { ...item, width: origin.width, height: origin.height }
-              : item;
+            restoreTableDimensionsIfUnchanged(item, currentTable, origin);
           setTables((prev) => prev.map(restore));
           setTablePool((prev) => prev.map(restore));
           tablesRef.current = tablesRef.current.map(restore);
