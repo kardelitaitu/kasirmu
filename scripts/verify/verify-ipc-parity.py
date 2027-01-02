@@ -4606,9 +4606,6 @@ def self_test() -> int:
     case("render  more than six gaps is summarized, not truncated silently",
          "(+1 more)" in render_fallback_info(
              "desktop", {f"c{i}": [] for i in range(7)}))
-    case("the real checker renders its own fallback line without raising",
-         "desktop-fallback" in render_fallback_info("desktop", real_fb_shells.get("desktop", {}))
-         if "real_fb_shells" in dir() else True)
     # And the real tree, so a regex that matched only its own fixture cannot pass.
     #
     # LINEAGE, because this case has now gone stale twice for one reason and the fix has to
@@ -4651,6 +4648,12 @@ def self_test() -> int:
     real_fb = {n: v for _reg, _found in real_fb_shells.values() for n, v in _found.items()}
     real_fb_sound = all(n not in _reg for _reg, _found in real_fb_shells.values() for n in _found)
     real_fb_by_shell = {s: sorted(f) for s, (_r, f) in sorted(real_fb_shells.items())}
+    # Render the REAL desktop fallback dict (element [1] of the pair). This
+    # case used to sit above the construction, guarded by a dir() check, so
+    # it passed vacuously and never rendered anything.
+    case("the real checker renders its own fallback line without raising",
+         "desktop-fallback" in render_fallback_info(
+             "desktop", real_fb_shells["desktop"][1]))
     case("fallback the real tree exposes no no-session fallback shape "
          f"[n={len(real_fb)} names={sorted(real_fb)} by_shell={real_fb_by_shell}]",
          len(real_fb) == 0
@@ -4944,7 +4947,7 @@ def shell_ladder() -> int:
     rung_n = iter(range(1000))
     def build_tree(tmp, api_text, desktop_extra="", tablet_handler=True,
                    allowlist=None, with_schema=True):
-        root = Path(tmp) / ("mini%d" % next(rung_n))
+        root = Path(tmp) / f"mini{next(rung_n)}"
         (root / "ui/src/api/client").mkdir(parents=True, exist_ok=True)
         (root / "ui/src/dev-mock/core").mkdir(parents=True, exist_ok=True)
         (root / "apps/desktop-tauri/src").mkdir(parents=True, exist_ok=True)
@@ -4990,16 +4993,16 @@ def shell_ladder() -> int:
         rc, text = run(root)
         joined = text
         if rc != 1 or "beta" not in joined or "FAIL:" not in joined:
-            print("  x rung 1: an unregistered UI invoke must FAIL rc 1 naming it "
-                  "(rc=%r tail=%r)" % (rc, joined[-160:]), file=sys.stderr)
+            print(f"  x rung 1: an unregistered UI invoke must FAIL rc 1 naming it "
+                  f"(rc={rc!r} tail={joined[-160:]!r})", file=sys.stderr)
             return 1
         shell += 1
         # rung 2: parity clean -- only the registered name invoked
         root = build_tree(tmp, "await loggedInvoke<void>('alpha');\n")
         rc, text = run(root)
         if rc != 0 or "FAIL:" in text or "IPC parity: OK" not in text:
-            print("  x rung 2: a parity-clean fixture must pass rc 0 (rc=%r tail=%r)"
-                  % (rc, text[-160:]), file=sys.stderr)
+            print(f"  x rung 2: a parity-clean fixture must pass rc 0 (rc={rc!r} tail={text[-160:]!r})",
+                  file=sys.stderr)
             return 1
         shell += 1
         # rung 3: a stale allowlist entry -- the command came back
@@ -5008,8 +5011,8 @@ def shell_ladder() -> int:
                                      "dev_mock": [], "scoped_orphans": []})
         rc, text = run(root)
         if rc != 1 or "stale allowlist entry 'alpha'" not in text:
-            print("  x rung 3: a registered name still allowlisted must read stale rc 1 "
-                  "(rc=%r tail=%r)" % (rc, text[-160:]), file=sys.stderr)
+            print(f"  x rung 3: a registered name still allowlisted must read stale rc 1 "
+                  f"(rc={rc!r} tail={text[-160:]!r})", file=sys.stderr)
             return 1
         shell += 1
         # rung 4: --write-allowlist lands the measured gaps in the FIXTURE's
@@ -5021,8 +5024,8 @@ def shell_ladder() -> int:
         if rc != 0 or "allowlist written" not in text \
                 or "beta" not in wrote.get("desktop", []) \
                 or "beta" not in wrote.get("tablet", []):
-            print("  x rung 4: the writer must land beta in both shell sections "
-                  "(rc=%r wrote=%r)" % (rc, wrote), file=sys.stderr)
+            print(f"  x rung 4: the writer must land beta in both shell sections "
+                  f"(rc={rc!r} wrote={wrote!r})", file=sys.stderr)
             return 1
         shell += 1
         # rung 5: no allowlist at all under the contract root
@@ -5030,8 +5033,8 @@ def shell_ladder() -> int:
         (root / "scripts" / "ipc-parity-allowlist.json").unlink()
         rc, text = run(root)
         if rc != 2 or "has no allowlist" not in text:
-            print("  x rung 5: an absent allowlist must refuse rc 2 (rc=%r tail=%r)"
-                  % (rc, text[-160:]), file=sys.stderr)
+            print(f"  x rung 5: an absent allowlist must refuse rc 2 (rc={rc!r} tail={text[-160:]!r})",
+                  file=sys.stderr)
             return 1
         shell += 1
         # rung 6: a shell lib missing under the contract root
@@ -5039,8 +5042,8 @@ def shell_ladder() -> int:
         (root / "apps/mobile-tauri/src/lib.rs").unlink()
         rc, text = run(root)
         if rc != 2 or "shell lib missing" not in text:
-            print("  x rung 6: a missing shell lib must refuse rc 2 (rc=%r tail=%r)"
-                  % (rc, text[-160:]), file=sys.stderr)
+            print(f"  x rung 6: a missing shell lib must refuse rc 2 (rc={rc!r} tail={text[-160:]!r})",
+                  file=sys.stderr)
             return 1
         shell += 1
         # rung 7: the shared schema module is evidence too -- absent under the
@@ -5048,13 +5051,13 @@ def shell_ladder() -> int:
         root = build_tree(tmp, "await invoke('alpha');\n", with_schema=False)
         rc, text = run(root)
         if rc != 2 or "not usable as the shared allowlist schema" not in text:
-            print("  x rung 7: a missing schema module must refuse rc 2 (rc=%r tail=%r)"
-                  % (rc, text[-160:]), file=sys.stderr)
+            print(f"  x rung 7: a missing schema module must refuse rc 2 (rc={rc!r} tail={text[-160:]!r})",
+                  file=sys.stderr)
             return 1
         shell += 1
 
-    print("IPC-PARITY SHELL LADDER OK (%d cases through argv and root, "
-          "no repository file touched)" % shell)
+    print(f"IPC-PARITY SHELL LADDER OK ({shell} cases through argv and root, "
+          "no repository file touched)")
     return 0
 
 
@@ -5645,8 +5648,8 @@ def main(argv=None, root=None) -> int:
             "info[shell-section-rationale]: "
             + ", ".join(
                 f"{sec} {len(allowlist.get(sec) or [])} names / "
-                + ("has a _%s_comment" % sec if allowlist.get("_%s_comment" % sec)
-                   else "NO _%s_comment -- no recorded reason for any entry" % sec)
+                + (f"has a _{sec}_comment" if allowlist.get(f"_{sec}_comment")
+                   else f"NO _{sec}_comment -- no recorded reason for any entry")
                 for sec in ("desktop", "tablet")
             )
         )

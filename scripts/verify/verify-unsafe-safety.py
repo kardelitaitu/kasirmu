@@ -393,6 +393,18 @@ def _self_test_shell_cases():
     if rc != 0 or "(1 construct(s), every one justified)" not in text:
         print(f"  x a marked pub unsafe fn must read OK with its census (rc={rc!r} text={text[-90:]!r})", file=sys.stderr)
         return None
+    shell += 1
+    # A prose MENTION of SAFETY above an unmarked construct is not a
+    # justification: through main() this fixture printed OK before the
+    # marker pattern required a comment carrying `SAFETY:`. This case lives
+    # here, with the other shell cases, because _shell and UNMARKED are
+    # locals of this helper -- written in self_test() it raised NameError
+    # and the case never ran (DeepSource PYL-E0602 on PR #199).
+    rc, text = _shell({"probe.rs": "// SAFETY comments are required here."
+                       + chr(10) + UNMARKED})
+    if rc != 1 or "1 of 1 unsafe construct(s)" not in text or "probe.rs:3" not in text:
+        print(f"  x a prose SAFETY mention must not justify a construct (rc={rc!r} text={text[-120:]!r})", file=sys.stderr)
+        return None
     return shell
 
 
@@ -424,16 +436,6 @@ def self_test() -> int:
     # so it returns 0 against want 1.
     shell = _self_test_shell_cases()
     if shell is None:
-        return 1
-    shell += 1
-    # A prose MENTION of SAFETY above an unmarked construct is not a
-    # justification: through main() this fixture printed OK before the
-    # marker pattern required a comment carrying `SAFETY:`.
-    rc, text = _shell({"probe.rs": "// SAFETY comments are required here."
-                       + chr(10) + UNMARKED})
-    if rc != 1 or "1 of 1 unsafe construct(s)" not in text or "probe.rs:3" not in text:
-        print("  x a prose SAFETY mention must not justify a construct (rc=%r text=%r)"
-              % (rc, text[-120:]), file=sys.stderr)
         return 1
     print("self-test: all cases passed -- reports an unmarked construct, "
           "accepts a documented group, does not count prose, and grades its "
