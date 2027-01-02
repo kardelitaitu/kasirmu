@@ -28,6 +28,7 @@ import { TableActionError } from './TableActionError';
 import { TableArrangeInspector } from './TableArrangeInspector';
 import { TableLoadError } from './TableLoadError';
 import { TableCapacityBadge } from './TableCapacityBadge';
+import { TableReservationBadge } from './TableReservationBadge';
 import { useSectionListState } from './useSectionListState';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -2128,9 +2129,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
               <span className="tables-table-name">{t.name}</span>
               <span className="tables-table-status">
                 {reservation ? (
-                  <span className="tables-table-reservation-tag" data-testid={`tables-reservation-tag-${t.name}`}>
-                    📅 {reservation.guestName}{reservation.time ? ` · ${reservation.time}` : ''}
-                  </span>
+                  <TableReservationBadge guestName={reservation.guestName} time={reservation.time} testId={`tables-reservation-tag-${t.name}`} />
                 ) : bill ? (
                   <span className="tables-table-bill-tag">
                     <span className="tables-table-bill-items">
