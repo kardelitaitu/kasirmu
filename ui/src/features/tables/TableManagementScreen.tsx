@@ -622,19 +622,20 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     section === null ? tables : tables.filter((t) => (t.section || 'Main') === section);
   const showEmpty = !loading && !error && visibleTables.length === 0;
   const activeTableList = tablePool.length > 0 ? tablePool : tables;
-  const allTotal = activeTableList.length;
-  const allOccupied = activeTableList.filter((t) => t.status === 'occupied').length;
-
-  const sectionCounts = useMemo(() => {
+  const { allTotal, allOccupied, sectionCounts } = useMemo(() => {
+    let occupied = 0;
     const countsBySection = new Map<string, { total: number; occupied: number }>();
     for (const table of activeTableList) {
       const key = table.section || 'Main';
       const counts = countsBySection.get(key) ?? { total: 0, occupied: 0 };
       counts.total += 1;
-      if (table.status === 'occupied') counts.occupied += 1;
+      if (table.status === 'occupied') {
+        occupied += 1;
+        counts.occupied += 1;
+      }
       countsBySection.set(key, counts);
     }
-    return countsBySection;
+    return { allTotal: activeTableList.length, allOccupied: occupied, sectionCounts: countsBySection };
   }, [activeTableList]);
   const getSectionCounts = useCallback(
     (secName: string) => sectionCounts.get(secName) ?? { total: 0, occupied: 0 },
