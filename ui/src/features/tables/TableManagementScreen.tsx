@@ -19,6 +19,7 @@ import { aggregateTables } from './tableAggregation';
 import { tablesForSection } from './tableVisibility';
 import { activeTables } from './tablePoolSelection';
 import { findTableById } from './tableLookup';
+import { findTableBill } from './tableBillLookup';
 import {
   appendTable,
   removeTableById,
@@ -78,7 +79,7 @@ import {
   type Table,
 } from '@/api/tables';
 import { useTabLeases } from '@/features/sales/hooks/useTabLeases';
-import { matchesTableBill, bareTableNumber, heldCartLabel } from '@/features/sales/utils/tableLabel';
+import { bareTableNumber, heldCartLabel } from '@/features/sales/utils/tableLabel';
 import { buildPreCheckoutBillReceipt } from '@/features/sales/payment/completedSale';
 import { mergePriceConflict, MERGE_PRICE_CONFLICT_IDS, readHeldCartPriceSettings } from './heldCartMergePricing';
 import { cartChargeAmounts, discountedTotal } from '@/features/sales/cartTotals';
@@ -221,7 +222,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   // Match table with active open bill/tab
   const getTableBill = useCallback(
     (tableName: string): HeldCartRow | undefined => {
-      return openBills.find((b) => matchesTableBill(b, tableName));
+      return findTableBill(openBills, tableName);
     },
     [openBills],
   );
@@ -1007,7 +1008,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       if (pendingRef.current) return;
       pendingRef.current = table.id;
       setPendingId(table.id);
-      const reservationBill = openBills.find((b) => matchesTableBill(b, table.name));
+      const reservationBill = findTableBill(openBills, table.name);
       try {
         if (reservationBill) {
           const resPromise = getHeldCartScoped(sessionToken, reservationBill.id);
