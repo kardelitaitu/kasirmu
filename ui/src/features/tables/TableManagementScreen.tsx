@@ -2290,14 +2290,10 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         return (
           <div className="tables-detail" ref={detailRef} role="dialog" aria-modal="true" aria-label={l10n.getString('tables-detail-label')}>
             <TableDetailSummary table={selected} statusLabel={statusLabel(selected.status)} activeBill={activeBill ?? null} reservation={reservation} l10n={l10n} />
-            {activeBill && (() => {
-              const conflictLease = getConflict(activeBill.id);
-              if (!conflictLease) return null;
-              return <TabConflictWarning terminalName={conflictLease.terminalName} onTakeover={async () => {
-                await forceTakeover(activeBill.id, selected.name);
-                addToast({ message: l10n.getString('tables-toast-takeover-success', { terminal: conflictLease.terminalName }), type: 'success' });
-              }} />;
-            })()}
+            {activeBill && getConflict(activeBill.id) && <TabConflictWarning terminalName={getConflict(activeBill.id)!.terminalName} onTakeover={async () => {
+              await forceTakeover(activeBill.id, selected.name);
+              addToast({ message: l10n.getString('tables-toast-takeover-success', { terminal: getConflict(activeBill.id)!.terminalName }), type: 'success' });
+            }} />}
 
             {actionError && <TableActionError message={actionError} />}
 
