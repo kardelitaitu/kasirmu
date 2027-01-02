@@ -21,6 +21,7 @@ CONSUMED 2026-10-04: apps/cloud-server/src/conflict_resolution.rs imports Causal
 
 use std::collections::BTreeMap;
 
+use foundation::identity::classify_identity;
 use serde::{Deserialize, Serialize};
 
 use super::lamport::Counter;
@@ -126,6 +127,10 @@ impl VersionVector {
     ///
     /// Saturates at [`Counter::MAX`].
     pub fn tick(&mut self, terminal_id: &str) -> Counter {
+        assert!(
+            classify_identity(terminal_id).is_ok(),
+            "version vector terminal identity must be valid"
+        );
         let entry = self.counters.entry(terminal_id.to_owned()).or_insert(0);
         *entry = entry.saturating_add(1);
         *entry
@@ -136,6 +141,10 @@ impl VersionVector {
     /// Never lowers a counter: a replayed or reordered old update cannot pull
     /// the vector backwards.
     pub fn record(&mut self, terminal_id: &str, counter: Counter) {
+        assert!(
+            classify_identity(terminal_id).is_ok(),
+            "version vector terminal identity must be valid"
+        );
         // Zero is the absent reading, never a stored entry (see the
         // Deserialize impl): recording it must not mint a terminal
         // key the tie-break can see.

@@ -98,6 +98,20 @@ fn observe_is_idempotent() {
 }
 
 #[test]
+#[should_panic(expected = "version vector terminal identity must be valid")]
+fn tick_rejects_malformed_terminal_identity() {
+    let mut vector = VersionVector::new();
+    vector.tick(" bad");
+}
+
+#[test]
+#[should_panic(expected = "version vector terminal identity must be valid")]
+fn record_rejects_malformed_terminal_identity() {
+    let mut vector = VersionVector::new();
+    vector.record("bad\tterminal", 1);
+}
+
+#[test]
 fn tick_advances_only_the_named_terminal() {
     let mut v = VersionVector::new();
 
