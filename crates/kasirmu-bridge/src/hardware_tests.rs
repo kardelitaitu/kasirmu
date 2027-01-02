@@ -369,7 +369,7 @@ fn a_missing_profile_row_falls_through_to_the_legacy_keys() {
     let (preferred, mode) = scanner_prefs(&conn, "term-1").expect("absence must not error");
     assert_eq!(preferred, "scanner:usb:abc");
     // The getter's own documented default for an ABSENT key is "auto"
-    // (platform/core/src/settings/typed.rs:272), which is what makes the outer
+    // (platform/core/src/settings/typed.rs:539), which is what makes the outer
     // `unwrap_or_default()` the old code carried doubly wrong: it could only
     // fire on an error, and it would have replaced that documented default with
     // an empty string.
@@ -661,7 +661,7 @@ fn an_explicit_grouping_setting_is_honoured() {
 }
 
 /// The trap this deliberately avoids: the setting's OWN default is `"comma"`
-/// (`platform/core/src/settings/typed.rs:992`), which is English. Trusting it
+/// (`platform/core/src/settings/typed.rs:1100`), which is English. Trusting it
 /// for an unset key would print `Rp15,000` beside a preview reading
 /// `Rp 15.000` — trading one divergence for another.
 #[test]

@@ -3,6 +3,12 @@ import { getSettingScoped, setSettingScoped } from '@/api/settings';
 import { listSectionsScoped } from '@/api/tables';
 import { asArray } from '@/utils/ipc-payload';
 
+type AddSectionResult =
+  | { status: 'added' }
+  | { status: 'duplicate' }
+  | { status: 'in-flight' }
+  | { status: 'failed'; error: unknown };
+
 /** Owns section loading, the live list, and serialized persistence writes. */
 export function useSectionListState(sessionToken: string) {
   const [sections, setSections] = useState<string[]>([]);
@@ -63,25 +69,33 @@ export function useSectionListState(sessionToken: string) {
 
   const addingSectionRef = useRef<Set<string>>(new Set());
 
-  /** Add a section optimistically and roll it back if persistence refuses it. */
-  const addSection = useCallback(async (name: string): Promise<{ ok: true } | { ok: false; error: unknown }> => {
+  /**
+   * Add a section optimistically and roll it back if persistence refuses it.
+   *
+   * The in-flight check must come before the duplicate check, and the two
+   * outcomes must stay distinct for the caller: while an add is pending the
+   * optimistic list already contains the name, so treating that tap as a
+   * duplicate would clear the input -- and if the pending write is then
+   * refused, the rollback removes the section and the retry text with it.
+   */
+  const addSection = useCallback(async (name: string): Promise<AddSectionResult> => {
     const trimmed = name.trim();
-    if (!trimmed) return { ok: false, error: new Error('empty section name') };
-    if (addingSectionRef.current.has(trimmed)) return { ok: false, error: new Error('section add already in flight') };
-    if (sectionsRef.current.includes(trimmed)) return { ok: true };
+    if (!trimmed) return { status: 'failed', error: new Error('empty section name') };
+    if (addingSectionRef.current.has(trimmed)) return { status: 'in-flight' };
+    if (sectionsRef.current.includes(trimmed)) return { status: 'duplicate' };
     addingSectionRef.current.add(trimmed);
     const updated = Array.from(new Set([...sectionsRef.current, trimmed]));
     setSections(updated);
     const writeSeq = sectionListWriteSeqRef.current + 1;
     try {
       await persistSectionList(sessionToken, updated);
-      return { ok: true };
+      return { status: 'added' };
     } catch (error) {
       setSections((prev) => prev.filter((section) => section !== trimmed));
       if (sectionListWriteSeqRef.current > writeSeq) {
         await persistSectionList(sessionToken, sectionsRef.current.filter((section) => section !== trimmed)).catch(() => undefined);
       }
-      return { ok: false, error };
+      return { status: 'failed', error };
     } finally {
       addingSectionRef.current.delete(trimmed);
     }

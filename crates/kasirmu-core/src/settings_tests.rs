@@ -991,7 +991,10 @@ fn wave2_pg_sync_family_tls_refusal_and_encrypted_password() {
     // A corrupt TLS row refuses instead of silently dropping TLS.
     Settings::set(&conn, keys::PG_SYNC_REQUIRE_TLS, "yes").unwrap();
     let err = Settings::get_pg_sync_require_tls(&conn).unwrap_err();
-    assert!(matches!(err, CoreError::Platform(_)), "got {err:?}");
+    assert!(
+        matches!(err, CoreError::Validation { field, .. } if field == keys::PG_SYNC_REQUIRE_TLS),
+        "got {err:?}"
+    );
     Settings::set_pg_sync_require_tls(&conn, false).unwrap();
     assert!(!Settings::get_pg_sync_require_tls(&conn).unwrap());
 }

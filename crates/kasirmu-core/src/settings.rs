@@ -565,7 +565,11 @@ impl Settings {
     /// Returns [`CoreError::Platform`] if the underlying settings-table
     /// operation fails (a database or platform-internal error).
     pub fn get_tax_rounding_mode(conn: &Connection) -> Result<RoundingMode, CoreError> {
-        let val = platform_core::settings::Settings::get_tax_rounding_mode(conn)?;
+        // Read the raw row, not the platform choice getter: that getter
+        // refuses malformed persisted values, while this domain door's
+        // documented TAX-05 contract is unknown/legacy -> HalfUp. The
+        // write doors still refuse unknown values.
+        let val = Self::get(conn, keys::TAX_ROUNDING_MODE)?.unwrap_or_default();
         Ok(RoundingMode::from_wire_or_default(&val))
     }
 
