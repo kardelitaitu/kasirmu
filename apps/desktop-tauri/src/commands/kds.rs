@@ -115,7 +115,17 @@ fn carried_optional_identity(value: &Option<String>) -> Option<Option<String>> {
 /// when a carried identity is blank/garbled (see
 /// [`carried_identity`]). The caller only asks for
 /// ready/preparing/pending; ready gets its own event, the other
-/// two are recalls.
+/// two are recalls. The ready frame's informational fields get
+/// the believability judgement the placed/discovered doors apply:
+/// a non-positive `display_number` (daily counter from 1, or
+/// `None` legacy) and a blank, garbled, pre-floor, or far-future
+/// `ready_at` publish as absent rather than verbatim -- shapes
+/// every other KDS door refuses as implausible must not leave
+/// this producer for a consumer to trust -- while the transition
+/// itself still reaches peers, who apply it by ticket identity.
+/// A believable stamp publishes in the canonical spelling peers
+/// store and compare as text, not an offset spelling that sorts
+/// on the wrong side.
 fn kds_status_event(
     order: &KdsOrder,
     stations: Option<Vec<String>>,
@@ -130,8 +140,12 @@ fn kds_status_event(
             kds_order_id,
             sale_id,
             stations,
-            display_number: order.display_number,
-            ready_at: order.ready_at.clone(),
+            display_number: order.display_number.filter(|n| *n >= 1),
+            ready_at: order
+                .ready_at
+                .as_deref()
+                .filter(|stamp| !stamp.trim().is_empty())
+                .and_then(|stamp| foundation::timestamp::bounded_stamp(stamp).ok()),
             bumped_by,
             occurred_at,
         })

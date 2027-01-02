@@ -1711,3 +1711,55 @@ fn failed_station_read_refuses_frame_but_empty_read_broadcasts() {
     assert!(kds_line_bumped_event(&carried_line(), "sale-1", None, None, at.clone()).is_none());
     assert!(kds_line_bumped_event(&carried_line(), "sale-1", Some(vec![]), None, at).is_some());
 }
+
+/// The ready frame's informational fields get the same believability
+/// judgement every other KDS door applies: a non-positive
+/// `display_number` (daily counter from 1, or `None` legacy) and a
+/// blank, garbled, pre-floor, or far-future `ready_at` are shapes the
+/// placed/discovered doors refuse as implausible, so this producer
+/// must not emit them verbatim for a consumer to trust. They publish
+/// as absent -- the transition itself still reaches peers, who apply
+/// it by ticket identity. A believable stamp publishes in the
+/// canonical spelling peers store and compare as text, not an offset
+/// spelling that sorts on the wrong side.
+#[test]
+fn ready_frame_unbelievable_display_and_stamp_publish_as_absent() {
+    let at = "2027-01-01T01:16:00Z".to_string();
+    for display_number in [Some(0), Some(-3)] {
+        let mut order = carried_order("ready");
+        order.display_number = display_number;
+        match kds_status_event(&order, Some(vec![]), None, at.clone()) {
+            Some(KdsSyncEvent::OrderReady(e)) => {
+                assert_eq!(e.display_number, None, "display {display_number:?}");
+                assert_eq!(e.kds_order_id, "kds-1");
+            }
+            other => panic!("ready transition still publishes: {other:?}"),
+        }
+    }
+    for ready_at in [
+        "",
+        "   ",
+        "not-a-stamp",
+        "1999-12-31T23:59:59Z",
+        "9999-01-01T00:00:00Z",
+    ] {
+        let mut order = carried_order("ready");
+        order.ready_at = Some(ready_at.to_string());
+        match kds_status_event(&order, Some(vec![]), None, at.clone()) {
+            Some(KdsSyncEvent::OrderReady(e)) => {
+                assert_eq!(e.ready_at, None, "ready_at {ready_at:?}");
+            }
+            other => panic!("ready transition still publishes: {other:?}"),
+        }
+    }
+    // 01:16 UTC spelled at +07:00: same instant, canonical on the wire.
+    let mut order = carried_order("ready");
+    order.ready_at = Some("2027-01-01T08:16:00+07:00".to_string());
+    match kds_status_event(&order, Some(vec![]), None, at) {
+        Some(KdsSyncEvent::OrderReady(e)) => {
+            assert_eq!(e.ready_at.as_deref(), Some("2027-01-01T01:16:00.000Z"));
+            assert_eq!(e.display_number, Some(12));
+        }
+        other => panic!("ready transition publishes: {other:?}"),
+    }
+}
