@@ -250,8 +250,52 @@ pub(crate) fn reconcile_discovered_leases(
 ) -> DiscoveredLeaseReconciliation {
     let previously_active = tracker.active_leases(now_ms);
     *tracker = TableLeaseTracker::new();
+    // A table id carried twice among the applyable entries refuses
+    // every copy, the KDS queue and table snapshots' duplicate
+    // verdict: the snapshot is one capture of a tracker keyed by
+    // table_id, so a repeat is wire drift or a forged batch, and
+    // applying the copies sequentially has no sound winner -- rival
+    // holders are decided by wire order alone, and same-holder
+    // copies naming different carts both announce while the replica
+    // ends on the second. Refusing every copy keeps the table free
+    // in the replica (the previous holder still announces released
+    // below); unambiguous leases still land. A copy already refused
+    // on its own -- unbelievable stamp, garbled cart or identity,
+    // expired -- does not incriminate its clean twin: duplication is
+    // judged among applyable entries only.
+    let mut seen = std::collections::HashSet::with_capacity(leases.len());
+    let mut duplicated = std::collections::HashSet::new();
+    for lease in leases.iter().filter(|lease| {
+        stamp_believable(&lease.acquired_at, now_ms)
+            && foundation::identity::validate_optional_identity_exact(
+                "cart",
+                lease.held_cart_id.as_deref(),
+            )
+            .is_ok()
+            && foundation::identity::validate_identity_exact("table_id", &lease.table_id).is_ok()
+            && foundation::identity::validate_identity_exact("terminal_id", &lease.terminal_id)
+                .is_ok()
+            && foundation::time_verdict::deadline_verdict(
+                now_ms,
+                lease.expires_at_epoch_ms,
+                foundation::time_verdict::Boundary::Exclusive,
+            )
+            .is_live()
+    }) {
+        if !seen.insert(lease.table_id.as_str()) {
+            duplicated.insert(lease.table_id.as_str());
+        }
+    }
     let mut announced = Vec::new();
     for lease in leases {
+        if duplicated.contains(lease.table_id.as_str()) {
+            tracing::warn!(
+                table_id = %lease.table_id,
+                terminal_id = %lease.terminal_id,
+                "refusing a discovered table lease duplicated in one snapshot"
+            );
+            continue;
+        }
         // The snapshot is wire-supplied exactly like a live frame, so
         // it carries the direct arms' gates: a garbled or
         // unbelievable `acquired_at` would install a lease whose
