@@ -331,13 +331,17 @@ impl<'a> CurrencyRepository<'a> {
     /// a pair mirrors the CUR-04 rule: newest `effective_date` wins —
     /// `UNIQUE(from, to, effective_date)` makes ties impossible, so the
     /// `created_at`/`rowid` tail of the ordering is defence in depth.
+    /// The winning row is matched by `rowid`, not `id`: in a table
+    /// rebuilt without the PRIMARY KEY, rows sharing the winner's id
+    /// (an older rate, a corrupt negative twin) would otherwise all
+    /// match and break the one-row-per-pair promise.
     pub fn list_latest_exchange_rates(&self) -> Result<Vec<ExchangeRateRow>, CurrencyError> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT er.id, er.from_currency, er.to_currency, er.rate_millionths,
                     er.source, er.effective_date, er.created_at
              FROM exchange_rates er
-             WHERE er.id = (
-                 SELECT e2.id FROM exchange_rates e2
+             WHERE er.rowid = (
+                 SELECT e2.rowid FROM exchange_rates e2
                  WHERE e2.from_currency = er.from_currency
                    AND e2.to_currency = er.to_currency
                    AND {usable}

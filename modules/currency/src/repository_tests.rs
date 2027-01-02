@@ -2743,3 +2743,43 @@ fn currency_format_getters_canonicalize_legacy_stored_values() {
     platform_core::settings::Settings::set_currency_decimal_separator(&conn, " NONE ").unwrap();
     assert_eq!(repo.get_currency_decimal_separator().unwrap(), " NONE ");
 }
+
+#[test]
+fn list_latest_exchange_rates_duplicate_id_twins_do_not_leak() {
+    // CUR-11 promises one row per pair: the newest usable rate. The
+    // selection matched the winning row by `id`, so in a table
+    // rebuilt without the PRIMARY KEY (legacy/foreign writer) every
+    // row sharing the winner's id also matched -- an older usable
+    // rate and even a corrupt negative-rate twin were offered beside
+    // the current rate, and a first-match consumer could convert at
+    // the stale or negative rate. Row identity, not the id string,
+    // must decide which single row is the pair's latest.
+    let conn = fresh();
+    seed_currency(&conn, "USD", "840", "US Dollar", 2, "$");
+    seed_currency(&conn, "EUR", "978", "Euro", 2, "\u{20ac}");
+    conn.execute_batch(
+        "CREATE TABLE exchange_rates_rebuilt (
+             id TEXT, from_currency TEXT, to_currency TEXT,
+             source TEXT, effective_date TEXT, created_at TEXT,
+             rate_millionths INTEGER
+         );
+         INSERT INTO exchange_rates_rebuilt
+             (id, from_currency, to_currency, source, effective_date, created_at, rate_millionths)
+         VALUES
+             ('dup-id', 'USD', 'EUR', 'manual', '2026-01-01', '2026-01-01T00:00:00Z', 900000),
+             ('dup-id', 'USD', 'EUR', 'manual', '2026-02-01', '2026-02-01T00:00:00Z', 920000),
+             ('dup-id', 'USD', 'EUR', 'manual', '2026-03-01', '2026-03-01T00:00:00Z', -5);
+         DROP TABLE exchange_rates;
+         ALTER TABLE exchange_rates_rebuilt RENAME TO exchange_rates;",
+    )
+    .unwrap();
+    let repo = CurrencyRepository::new(&conn);
+    let rows = repo.list_latest_exchange_rates().unwrap();
+    assert_eq!(
+        rows.len(),
+        1,
+        "exactly one latest row per pair, duplicate-id twins excluded: {rows:?}"
+    );
+    assert_eq!(rows[0].rate_millionths, 920_000);
+    assert_eq!(rows[0].effective_date, "2026-02-01");
+}
