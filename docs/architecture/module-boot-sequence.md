@@ -100,24 +100,24 @@ Immediately after the sort, and **before any `on_load` runs**, `load_all` calls
 `verify_capabilities` (`platform/kernel/src/kernel/lifecycle.rs:349`). This is the
 fail-fast point: a module that declared a required capability it was not granted
 stops the boot with `KernelError::MissingCapability { module, missing }` naming
-both. Because the check runs before the loop
-(`KernelContext::new` at `platform/kernel/src/kernel/lifecycle.rs:391`), a half-loaded system never exists.
+both. Because the check runs before the load loop
+(`load_all` at `platform/kernel/src/kernel/lifecycle.rs:338`), a half-loaded system never exists.
 An empty registry is not an error; a module that declares nothing is simply
 unconstrained (the legacy path, §7).
 
 ## 5. Load, context, and start
 
 For each module in dependency order, `load_all` calls `on_load`
-(`platform/kernel/src/kernel/lifecycle.rs:378`), then builds a `KernelContext` <!-- dead-ref: ok: cites the CALL SITE of on_load/stop_all, verified 2026-10-19; the definition line is a different number -->
-scoped to that module (`platform/kernel/src/kernel/lifecycle.rs:391`) and hands it
-over through `Module::on_context` (`platform/kernel/src/kernel/lifecycle.rs:392`).
+(`platform/kernel/src/kernel/lifecycle.rs:391`), then builds a `KernelContext` <!-- dead-ref: ok: cites the CALL SITE of on_load/stop_all, verified 2026-10-19; the definition line is a different number -->
+scoped to that module (`platform/kernel/src/kernel/lifecycle.rs:404`) and hands it
+over through `Module::on_context` (`platform/kernel/src/kernel/lifecycle.rs:405`).
 `on_context` is a default no-op on the `Module` trait
 (`foundation/src/contracts.rs:102`), so existing modules compile unchanged; a module
 that needs a platform service overrides it. The context is the `dyn`-compatible
 `ModuleContext` trait (`foundation/src/contracts.rs:35`); `load_all` skips a module
 already in `Loaded` or `Started` status, which keeps a retry idempotent and ensures a stray `load_all` after `start_all` neither re-runs `on_load` nor demotes a started module back to `Loaded`. If a module's `on_load` fails, `load_all` unsubscribes every handler under that module's id before returning the `LifecycleError`, so the failed module receives no events behind the error and a retry re-registers from clean.
 
-`Kernel::start_all` (`platform/kernel/src/kernel/lifecycle.rs:410`) then calls
+`Kernel::start_all` (`platform/kernel/src/kernel/lifecycle.rs:423`) then calls
 `on_start` in the same order, auto-loading first if needed. `stop_all`
 (`platform/kernel/src/kernel/lifecycle.rs:537`) runs `on_stop` in reverse, but never re-stops a module already in `Stopped` state (by an earlier `stop_all` or `stop_module`) in either the ordered or the fallback path — shutdown is idempotent, and the already-stopped module's handlers are still unsubscribed. A module whose `on_stop` errors keeps its `Started`/`Loaded` status (handlers still unsubscribed, first error returned), so a later `stop_all`/`stop_module` retries only the failures, and `start_all` refuses `KernelError::Internal` while any module remains `Started` after such an incomplete shutdown rather than restarting over it. Restarting a single stopped module via `start_module` (`platform/kernel/src/kernel/lifecycle.rs:834`) re-runs `on_load` and re-delivers the capability context through `on_context` (`platform/kernel/src/kernel/lifecycle.rs:884`), mirroring `load_all`, so a module that resets state in `on_load` does not restart holding no grants. <!-- dead-ref: ok: cites the CALL SITE of on_load/stop_all, verified 2026-10-19; the definition line is a different number -->
 
