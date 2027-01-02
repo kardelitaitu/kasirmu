@@ -1941,9 +1941,7 @@ describe('AccountView — post-checkout poll timeout', () => {
 describe('AccountView — malformed API responses', () => {
   it('shows the error state when /me returns a non-object body', async () => {
     signIn();
-    mockFetch((url) => {
-      return okJson('not-an-object');
-    });
+    mockFetch(() => okJson('not-an-object'));
     const { container, root } = await renderAccount('en');
     try {
       assertNoText(container, 'test@example.com');

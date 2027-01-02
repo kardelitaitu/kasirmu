@@ -1644,7 +1644,7 @@ async fn lan_mutation_regates_against_served_store_after_op_lock_wait() {
         let db = state.db.lock().await;
         kasirmu_core::Settings::set(&db, "local_api.store_id", "store-b").unwrap();
     }
-    drop(op);
+    drop(op); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let result = door.await;
     assert!(
         matches!(result, Err(AppError::PermissionDenied(_))),
@@ -1683,7 +1683,7 @@ async fn lan_status_regates_against_served_store_after_op_lock_wait() {
         let db = state.db.lock().await;
         kasirmu_core::Settings::set(&db, "local_api.store_id", "store-b").unwrap();
     }
-    drop(op);
+    drop(op); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let result = door.await;
     assert!(
         matches!(result, Err(AppError::PermissionDenied(_))),
