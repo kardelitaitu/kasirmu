@@ -2050,3 +2050,108 @@ fn host_reaching_function_calls_refuse_at_every_door() {
         .unwrap();
     assert_eq!(count, r#"[{"n":0}]"#);
 }
+
+// ── Schema-qualified targets name BOTH names at every door ─────────
+
+/// A schema-qualified operand (`plugin_4_test_main.sales`) records
+/// both names in the FROM/JOIN comma scan and the REFERENCES scan,
+/// because the schema alone can carry the plugin prefix while the
+/// table behind it does not. The INTO / UPDATE / TABLE positions
+/// were regex-only and captured just the first identifier, so
+/// `INSERT INTO plugin_4_test_main.sales ...` passed the prefix
+/// loop naming only the prefixed schema. That is latent only while
+/// no such schema is attached: `PluginDb::new` takes a host-owned
+/// connection, and a host that attaches a reporting/archive database
+/// under a plugin-prefixed schema name hands every plugin a write
+/// door into it. Every target position must name both parts.
+#[test]
+fn validate_sql_rejects_schema_qualified_targets_behind_a_prefixed_schema() {
+    let prefix = "plugin_4_test_";
+    for sql in [
+        "INSERT INTO plugin_4_test_main.sales (id) VALUES (1)",
+        "REPLACE INTO plugin_4_test_main.sales (id) VALUES (1)",
+        "UPDATE plugin_4_test_main.sales SET id = 1",
+        "UPDATE OR IGNORE plugin_4_test_main.sales SET id = 1",
+        "CREATE TABLE plugin_4_test_main.sales (id INTEGER)",
+        "CREATE TABLE IF NOT EXISTS plugin_4_test_main.sales (id INTEGER)",
+        "CREATE TEMP TABLE plugin_4_test_main.sales (id INTEGER)",
+        "DROP TABLE plugin_4_test_main.sales",
+        "DROP TABLE IF EXISTS plugin_4_test_main.sales",
+    ] {
+        let err = validate_sql(sql, prefix).unwrap_err();
+        assert!(
+            matches!(err, PluginError::PermissionDenied(_)),
+            "schema-qualified core target must refuse as permission denied: {sql} -> {err:?}"
+        );
+    }
+}
+
+/// The unqualified prefixed forms of the same statements, and a
+/// schema-qualified form whose BOTH parts carry the prefix (the
+/// FROM-door rule), stay legitimate.
+#[test]
+fn validate_sql_still_accepts_prefixed_targets_at_every_door() {
+    let prefix = "plugin_4_test_";
+    for sql in [
+        "INSERT INTO plugin_4_test_items (id) VALUES (1)",
+        "INSERT INTO plugin_4_test_main.plugin_4_test_items (id) VALUES (1)",
+        "UPDATE plugin_4_test_items SET id = 1",
+        "UPDATE OR IGNORE plugin_4_test_items SET id = 1",
+        "CREATE TABLE plugin_4_test_items (id INTEGER)",
+        "CREATE TABLE IF NOT EXISTS plugin_4_test_items (id INTEGER)",
+        "DROP TABLE plugin_4_test_items",
+        "DROP TABLE IF EXISTS plugin_4_test_items",
+        "INSERT INTO plugin_4_test_items (id) VALUES (1) \
+         ON CONFLICT(id) DO UPDATE SET id = excluded.id",
+    ] {
+        assert!(
+            validate_sql(sql, prefix).is_ok(),
+            "prefixed target must still pass: {sql} -> {:?}",
+            validate_sql(sql, prefix)
+        );
+    }
+}
+
+/// End to end with the host-attached schema that makes the hole
+/// live: the write, update, create and drop aimed through the
+/// prefixed schema at its core table must not reach the engine,
+/// while the plugin's own table in the main schema still works.
+#[test]
+fn schema_qualified_target_does_not_reach_an_attached_schema() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "ATTACH ':memory:' AS plugin_4_test_main; \
+         CREATE TABLE plugin_4_test_main.sales (id INTEGER PRIMARY KEY); \
+         INSERT INTO plugin_4_test_main.sales VALUES (1);",
+    )
+    .unwrap();
+    let db = PluginDb::new(conn, "test");
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER PRIMARY KEY)")
+        .unwrap();
+    for err in [
+        db.exec("INSERT INTO plugin_4_test_main.sales (id) VALUES (999)")
+            .unwrap_err(),
+        db.exec("UPDATE plugin_4_test_main.sales SET id = 999")
+            .unwrap_err(),
+        db.execute("CREATE TABLE plugin_4_test_main.loot (id INTEGER)")
+            .unwrap_err(),
+        db.execute("DROP TABLE plugin_4_test_main.sales")
+            .unwrap_err(),
+    ] {
+        assert!(
+            matches!(err, PluginError::PermissionDenied(_)),
+            "attached-schema core target must refuse as permission denied: {err:?}"
+        );
+    }
+    db.exec("INSERT INTO plugin_4_test_items (id) VALUES (7)")
+        .unwrap();
+    let conn = db.conn.lock().unwrap();
+    let sales: Vec<i64> = conn
+        .prepare("SELECT id FROM plugin_4_test_main.sales ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(sales, vec![1], "attached core rows must survive");
+}
