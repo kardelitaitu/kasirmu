@@ -2323,3 +2323,82 @@ fn statement_column_count_is_capped_whatever_the_host_configured() {
     );
     assert_eq!(db.query(&ten).unwrap(), "[]");
 }
+
+/// `exec` and `query` are single-statement doors, while
+/// `execute` is the batch door (`execute_batch`). The engine
+/// refuses a second statement at the single-statement doors
+/// before anything runs, but the refusal reached the plugin as
+/// `Internal` -- a host failure -- when it is an author error
+/// with a remedy (split the call), the same class the budget
+/// refusals in `statement_error` already classify as
+/// `PermissionDenied`. A trailing semicolon, a semicolon inside
+/// a string literal, and one inside a comment are one statement
+/// and stay legal; the batch twin still runs both statements.
+#[test]
+fn single_statement_doors_refuse_a_second_statement_whole() {
+    let db = make_db("test");
+    db.execute("CREATE TABLE plugin_4_test_items (id INTEGER, note TEXT)")
+        .unwrap();
+
+    let err = db
+        .exec(
+            "INSERT INTO plugin_4_test_items VALUES (1, 'a'); \
+             INSERT INTO plugin_4_test_items VALUES (2, 'b')",
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::PermissionDenied(_)),
+        "multi-statement exec must be a permission error, got: {err:?}"
+    );
+    assert_eq!(
+        db.query("SELECT id FROM plugin_4_test_items").unwrap(),
+        "[]",
+        "the refused exec must not have run its first statement either"
+    );
+
+    let err = db
+        .query(
+            "SELECT id FROM plugin_4_test_items; \
+             INSERT INTO plugin_4_test_items VALUES (3, 'c')",
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, PluginError::PermissionDenied(_)),
+        "multi-statement query must be a permission error, got: {err:?}"
+    );
+    assert_eq!(
+        db.query("SELECT id FROM plugin_4_test_items").unwrap(),
+        "[]",
+        "the refused query must not have run either statement"
+    );
+
+    // One statement in its legal spellings still runs: trailing
+    // semicolon, semicolon inside a literal, semicolon in a comment.
+    assert_eq!(
+        db.exec("INSERT INTO plugin_4_test_items VALUES (4, 'a;b');")
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        db.exec("INSERT INTO plugin_4_test_items VALUES (5, 'x') /* ; */")
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        db.query("SELECT note FROM plugin_4_test_items WHERE note = 'a;b';")
+            .unwrap(),
+        r#"[{"note":"a;b"}]"#
+    );
+
+    // The batch twin is unchanged: both statements run.
+    db.execute(
+        "INSERT INTO plugin_4_test_items VALUES (6, 'd'); \
+         INSERT INTO plugin_4_test_items VALUES (7, 'e')",
+    )
+    .unwrap();
+    assert_eq!(
+        db.query("SELECT COUNT(*) AS n FROM plugin_4_test_items")
+            .unwrap(),
+        r#"[{"n":4}]"#
+    );
+}

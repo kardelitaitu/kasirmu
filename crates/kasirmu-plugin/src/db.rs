@@ -246,10 +246,23 @@ impl PluginDb {
 
     /// Map an engine error to the plugin-facing error: the budget
     /// refusals (value too wide, statement too wide, statement
-    /// aborted over its VM budget) are permission errors the plugin
+    /// aborted over its VM budget) and a second statement at a
+    /// single-statement door are permission errors the plugin
     /// author can fix, everything else stays internal with its
     /// context.
     fn statement_error(&self, context: &str, e: rusqlite::Error) -> PluginError {
+        // A second statement handed to a single-statement door
+        // (`exec`/`query`; `execute` is the batch door) is an
+        // author error the plugin can fix by splitting the call,
+        // like the budget refusals below -- not an internal host
+        // failure. The engine refuses it before anything runs, so
+        // no partial write hides behind the refusal either.
+        if matches!(e, rusqlite::Error::MultipleStatement) {
+            return PluginError::PermissionDenied(
+                "multiple SQL statements in one call — this door runs a single                  statement; split it into separate calls"
+                    .into(),
+            );
+        }
         if let rusqlite::Error::SqliteFailure(inner, message) = &e {
             // The column budget has no distinct error code — the
             // engine reports it as a generic failure whose message
