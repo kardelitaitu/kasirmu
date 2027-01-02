@@ -2023,7 +2023,7 @@ async fn loopback_doors_regate_against_served_store_after_op_lock_wait() {
         let db = state.db.lock().await;
         persist_setting(&db, local_api::SETTINGS_STORE, "store-b").unwrap();
     }
-    drop(op);
+    drop(op); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let result = door.await;
     assert!(
         matches!(result, Err(AppError::PermissionDenied(_))),
@@ -2042,7 +2042,7 @@ async fn loopback_doors_regate_against_served_store_after_op_lock_wait() {
         let db = state.db.lock().await;
         persist_setting(&db, local_api::SETTINGS_STORE, "store-b").unwrap();
     }
-    drop(op);
+    drop(op); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let result = door.await;
     assert!(
         matches!(result, Err(AppError::PermissionDenied(_))),
@@ -2061,7 +2061,7 @@ async fn loopback_doors_regate_against_served_store_after_op_lock_wait() {
         let db = state.db.lock().await;
         persist_setting(&db, local_api::SETTINGS_STORE, "store-b").unwrap();
     }
-    drop(op);
+    drop(op); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let result = door.await;
     assert!(
         matches!(result, Err(AppError::PermissionDenied(_))),
@@ -2080,7 +2080,7 @@ async fn loopback_doors_regate_against_served_store_after_op_lock_wait() {
         let db = state.db.lock().await;
         persist_setting(&db, local_api::SETTINGS_STORE, "store-b").unwrap();
     }
-    drop(op);
+    drop(op); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let result = door.await;
     assert!(
         matches!(result, Err(AppError::PermissionDenied(_))),
@@ -2106,7 +2106,7 @@ async fn loopback_doors_regate_against_served_store_after_op_lock_wait() {
         let db = state.db.lock().await;
         persist_setting(&db, local_api::SETTINGS_STORE, "store-b").unwrap();
     }
-    drop(op);
+    drop(op); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let result = door.await;
     assert!(
         matches!(result, Err(AppError::PermissionDenied(_))),
@@ -2195,7 +2195,7 @@ async fn stopped_enable_refuses_when_primary_moves_after_gate() {
     let state = app.state::<crate::state::AppState>();
     let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = probe.local_addr().unwrap().port();
-    drop(probe);
+    drop(probe); // skipcq: RS-E1021 -- no Drop impl, but dropping closes the probe socket and frees the port
     {
         let db = state.db.lock().await;
         persist_setting(&db, local_api::SETTINGS_ENABLED, "0").unwrap();
@@ -2382,7 +2382,7 @@ async fn status_refuses_when_primary_moves_after_gate() {
     let state = app.state::<crate::state::AppState>();
     let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = probe.local_addr().unwrap().port();
-    drop(probe);
+    drop(probe); // skipcq: RS-E1021 -- no Drop impl, but dropping closes the probe socket and frees the port
     {
         let db = state.db.lock().await;
         persist_setting(&db, local_api::SETTINGS_ENABLED, "0").unwrap();
@@ -2631,7 +2631,7 @@ async fn disable_running_server_returns_status_bound_to_served_store() {
     let state = app.state::<crate::state::AppState>();
     let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = probe.local_addr().unwrap().port();
-    drop(probe);
+    drop(probe); // skipcq: RS-E1021 -- no Drop impl, but dropping closes the probe socket and frees the port
     {
         let db = state.db.lock().await;
         persist_setting(&db, local_api::SETTINGS_ENABLED, "0").unwrap();

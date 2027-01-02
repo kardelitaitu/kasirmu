@@ -370,7 +370,7 @@ mod doors {
             ("HTTP/1.1 200 OK", claimed_body(" owner@kasir.mu ")),
         ]);
         // SAFETY: env_lock held for the whole case; removed before release.
-        unsafe { std::env::set_var("OZ_LICENSE_SERVER_URL", &origin) };
+        unsafe { std::env::set_var(LICENSE_SERVER_URL_ENV, &origin) };
         let app = pre_session_app();
         let state = app.state::<AppState>();
 
@@ -381,7 +381,7 @@ mod doors {
             .await
             .expect("a padded email still claims");
         let _ = server.join().expect("server thread");
-        unsafe { std::env::remove_var("OZ_LICENSE_SERVER_URL") };
+        unsafe { std::env::remove_var(LICENSE_SERVER_URL_ENV) };
 
         assert_eq!(
             blank.email, None,
