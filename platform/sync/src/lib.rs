@@ -1275,24 +1275,11 @@ impl SyncEngine {
     /// [`SyncEngine::last_stamped_counter`] after every cycle.
     pub async fn run_sync_cycle(&self, store: &Store<'_>) -> SyncResult<ReplicationResult> {
         // Pre-sync health check — skip the full cycle if the server is unreachable.
-        match self.transport.health_check().await {
-            Ok(()) => {
-                tracing::debug!(
-                    url = %self.config.server_url,
-                    "sync health check passed"
-                );
-            }
-            Err(e) => {
-                tracing::info!(
-                    url = %self.config.server_url,
-                    error = %e,
-                    "sync health check failed — skipping sync cycle"
-                );
-                return Ok(ReplicationResult {
-                    pushed: 0,
-                    pulled: 0,
-                });
-            }
+        if !self.health_check_passes().await {
+            return Ok(ReplicationResult {
+                pushed: 0,
+                pulled: 0,
+            });
         }
 
         let cycle_start = std::time::Instant::now();
@@ -1301,52 +1288,124 @@ impl SyncEngine {
         // Phase 1: Push pending local changes in batches.
         let pending = queue.list_pending(store)?;
         let pending_count = pending.len();
-        let mut total_pushed = 0usize;
-        let mut total_bytes_sent = 0usize;
-        let batch_count;
-
-        if !pending.is_empty() {
-            // O-M34: `build_batches` charges a conservative per-item estimate, so
-            // the budget it is given must leave room for what the transport adds
-            // on top of it (the stamp's payload regrowth, and the body's own
-            // brackets/separators). See `build_batches`.
-            let budget = push_batch_budget();
-            let batches = build_batches_with_margin(
-                &pending,
-                budget,
-                transport_margin_per_item(self.transport.stamps_payloads()),
-            );
-            batch_count = batches.len();
-            for (batch_idx, batch) in batches.iter().enumerate() {
-                let batch_items = batch.len();
-                let batch_bytes = serde_json::to_vec(batch).map(|v| v.len()).unwrap_or(0);
-                total_bytes_sent += batch_bytes;
-
-                tracing::debug!(
-                    batch = batch_idx + 1,
-                    total_batches = batch_count,
-                    items = batch_items,
-                    bytes = batch_bytes,
-                    "pushing batch"
-                );
-
-                let results = self.transport.push_items(batch).await?;
-                apply_push_outcomes(&queue, store, batch, &results)?;
-                total_pushed += results.len();
-            }
-        } else {
-            batch_count = 0;
-        }
+        let push = self.push_pending(store, &queue, &pending).await?;
 
         // Phase 2: Pull remote updates from the server.
-        // P-3: Paginated pull — loop until next_cursor is null.
-        // SYNC-01 (parity with the daemon): the `since` anchor comes from
-        // the DURABLE `sync_pull_state` row, not from the local queue's
-        // synced timestamps. `last_synced_at` only reflects what THIS
-        // terminal pushed — pulled remote items never move it — so the old
-        // anchor re-fetched and re-applied the same remote pages on every
-        // cycle. The durable anchor advances only after a page applied
-        // successfully, so a crash mid-pull replays safely.
+        let pull = self.pull_remote(store, &queue).await?;
+        if pull.recovered_from_anchor_expiry {
+            return Ok(ReplicationResult {
+                pushed: push.pushed,
+                pulled: pull.pulled,
+            });
+        }
+
+        let elapsed_ms = cycle_start.elapsed().as_millis() as u64;
+
+        tracing::info!(
+            pending = pending_count,
+            pushed = push.pushed,
+            pulled = pull.pulled,
+            batches = push.batches,
+            pages = pull.pages,
+            bytes_sent = push.bytes_sent,
+            elapsed_ms = elapsed_ms,
+            "sync cycle complete"
+        );
+
+        Ok(ReplicationResult {
+            pushed: push.pushed,
+            pulled: pull.pulled,
+        })
+    }
+
+    /// Pre-sync health check: `true` when the server answered, `false`
+    /// when the cycle must be skipped. A failed check is an info log,
+    /// not an error — this prevents noisy error logs when the server is
+    /// intentionally offline.
+    async fn health_check_passes(&self) -> bool {
+        match self.transport.health_check().await {
+            Ok(()) => {
+                tracing::debug!(
+                    url = %self.config.server_url,
+                    "sync health check passed"
+                );
+                true
+            }
+            Err(e) => {
+                tracing::info!(
+                    url = %self.config.server_url,
+                    error = %e,
+                    "sync health check failed — skipping sync cycle"
+                );
+                false
+            }
+        }
+    }
+
+    /// Push pending local changes in ≤ 64 KB batches (P-1 batching),
+    /// sent sequentially. Each batch commits independently — a failure
+    /// in batch N does not roll back the results of batches 1..N-1.
+    async fn push_pending(
+        &self,
+        store: &Store<'_>,
+        queue: &SyncQueue,
+        pending: &[kasirmu_core::offline::OfflineQueueItem],
+    ) -> SyncResult<PushCycleStats> {
+        if pending.is_empty() {
+            return Ok(PushCycleStats::default());
+        }
+        // O-M34: `build_batches` charges a conservative per-item estimate, so
+        // the budget it is given must leave room for what the transport adds
+        // on top of it (the stamp's payload regrowth, and the body's own
+        // brackets/separators). See `build_batches`.
+        let budget = push_batch_budget();
+        let batches = build_batches_with_margin(
+            pending,
+            budget,
+            transport_margin_per_item(self.transport.stamps_payloads()),
+        );
+        let batch_count = batches.len();
+        let mut total_pushed = 0usize;
+        let mut total_bytes_sent = 0usize;
+        for (batch_idx, batch) in batches.iter().enumerate() {
+            let batch_items = batch.len();
+            let batch_bytes = serde_json::to_vec(batch).map(|v| v.len()).unwrap_or(0);
+            total_bytes_sent += batch_bytes;
+
+            tracing::debug!(
+                batch = batch_idx + 1,
+                total_batches = batch_count,
+                items = batch_items,
+                bytes = batch_bytes,
+                "pushing batch"
+            );
+
+            let results = self.transport.push_items(batch).await?;
+            apply_push_outcomes(queue, store, batch, &results)?;
+            total_pushed += results.len();
+        }
+        Ok(PushCycleStats {
+            pushed: total_pushed,
+            batches: batch_count,
+            bytes_sent: total_bytes_sent,
+        })
+    }
+
+    /// Pull remote updates from the server, page by page.
+    ///
+    /// P-3: Paginated pull — loop until next_cursor is null.
+    /// SYNC-01 (parity with the daemon): the `since` anchor comes from
+    /// the DURABLE `sync_pull_state` row, not from the local queue's
+    /// synced timestamps. `last_synced_at` only reflects what THIS
+    /// terminal pushed — pulled remote items never move it — so the old
+    /// anchor re-fetched and re-applied the same remote pages on every
+    /// cycle. The durable anchor advances only after a page applied
+    /// successfully, so a crash mid-pull replays safely.
+    async fn pull_remote(
+        &self,
+        store: &Store<'_>,
+        queue: &SyncQueue,
+    ) -> SyncResult<PullCycleStats> {
         let pull_state = store.get_sync_pull_state()?;
         let mut pull_since = pull_state.since;
         let mut total_pulled = 0usize;
@@ -1366,53 +1425,12 @@ impl SyncEngine {
             {
                 Ok(result) => result,
                 Err(SyncError::AnchorExpired { oldest_available }) => {
-                    tracing::warn!(
-                        oldest_available = oldest_available,
-                        "sync anchor expired — fetching snapshot to recover"
-                    );
-                    // P-3 Step 5: fetch the server's snapshot and import it.
-                    match self.transport.fetch_snapshot().await {
-                        Ok(snapshot) => {
-                            let snapshot_count = import_snapshot(store, &snapshot)?;
-                            tracing::info!(
-                                products = snapshot.products.len(),
-                                tax_rates = snapshot.tax_rates.len(),
-                                users = snapshot.users.len(),
-                                imported = snapshot_count,
-                                "snapshot imported successfully after anchor expiry"
-                            );
-                            // The snapshot is the authoritative full state,
-                            // so the durable pull anchor can advance to the
-                            // server's oldest retained row — the client no
-                            // longer needs anything older. Without this
-                            // reset the STALE anchor survives the import and
-                            // every subsequent cycle re-triggers
-                            // AnchorExpired → re-fetches the whole snapshot
-                            // (wasted bandwidth + server load). When the
-                            // server omitted `oldest_available`, clear the
-                            // anchor instead — the next pull starts fresh
-                            // and the idempotency ledger absorbs any replay.
-                            store.set_sync_pull_state(
-                                crate::queue::recovery_anchor(oldest_available.as_deref())
-                                    .as_deref(),
-                                None,
-                            )?;
-                        }
-                        Err(e) => {
-                            // ADR #11: Propagate server migration redirect so
-                            // the daemon can update the local sync_server_url.
-                            if matches!(&e, SyncError::ServerMigrated { .. }) {
-                                return Err(e);
-                            }
-                            tracing::error!(
-                                error = %e,
-                                "snapshot fetch failed after anchor expiry; will retry next cycle"
-                            );
-                        }
-                    }
-                    return Ok(ReplicationResult {
-                        pushed: total_pushed,
+                    self.recover_from_anchor_expiry(store, oldest_available)
+                        .await?;
+                    return Ok(PullCycleStats {
                         pulled: total_pulled,
+                        pages,
+                        recovered_from_anchor_expiry: true,
                     });
                 }
                 Err(e) => return Err(e),
@@ -1448,107 +1466,8 @@ impl SyncEngine {
                 ));
             }
 
-            // SYNC-01: apply each item atomically — the domain mutation and
-            // its idempotency receipt commit together, and a poison item is
-            // dead-lettered after its retry budget — exactly like the
-            // daemon. An already-applied replay is a no-op. A retryable
-            // failure retains the durable anchor so the next cycle re-pulls
-            // the same page; a dead-lettered item is quarantined and counts
-            // as applied (the page may advance past it).
-            let mut page_all_applied = true;
-            // SYNC-APPLY-IGNORES-ITEM-TENANT-01 (engine lane): the same
-            // refusal both daemons apply. The pull is scoped to the
-            // tenant this install is licensed for, so a row claiming a
-            // DIFFERENT tenant is a server-side scoping bug or a
-            // tampered page; the applier resolves products by bare SKU
-            // and writes with the LOCAL tenant, so a foreign
-            // `stock.adjusted` would move another tenant's stock in
-            // this catalog. Quarantined on the first attempt with the
-            // mismatch named (retrying cannot change what the row
-            // claims) and the page anchor still advances past it.
-            // `None` is an install with no known tenant — nothing to
-            // compare against, exactly as on the daemon lanes.
-            let expected_tenant = crate::daemon::daemon_tick::expected_tenant_for_pull(store);
-            let mut has_stock_movements = false;
-            for remote_item in &pull_result.items {
-                if let Some(expected) = expected_tenant.as_deref()
-                    && remote_item.tenant_id != expected
-                {
-                    let error = format!(
-                        "tenant mismatch: the pull is scoped to {expected:?} but this item claims {:?}",
-                        remote_item.tenant_id
-                    );
-                    match store.record_remote_failure(
-                        &remote_item.id,
-                        &remote_item.action,
-                        &remote_item.payload,
-                        &error,
-                        1,
-                    ) {
-                        Ok(_) => {
-                            tracing::error!(
-                                item_id = %remote_item.id,
-                                action = %remote_item.action,
-                                claimed_tenant = %remote_item.tenant_id,
-                                expected_tenant = %expected,
-                                "sync engine: refused a remote item from another tenant; quarantined, page anchor advancing"
-                            );
-                        }
-                        Err(e) => {
-                            // The quarantine itself could not be
-                            // recorded (DB locked/full): retain the
-                            // anchor so the page re-pulls instead of
-                            // advancing past an unrecorded refusal.
-                            page_all_applied = false;
-                            tracing::error!(
-                                item_id = %remote_item.id,
-                                error = %e,
-                                "sync engine: could not record a tenant-mismatched remote item; retaining pull anchor"
-                            );
-                        }
-                    }
-                    continue;
-                }
-                if remote_item.action == "stock.movement" {
-                    has_stock_movements = true;
-                }
-                match queue.apply_remote_atomic(store, remote_item) {
-                    Ok(applied) => {
-                        if !applied
-                            && store
-                                .is_remote_failure_dead_lettered(&remote_item.id)
-                                .unwrap_or(false)
-                        {
-                            tracing::error!(
-                                item_id = %remote_item.id,
-                                action = %remote_item.action,
-                                "remote item remains quarantined; advancing page anchor"
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        let dead_lettered = store
-                            .is_remote_failure_dead_lettered(&remote_item.id)
-                            .unwrap_or(false);
-                        if dead_lettered {
-                            tracing::error!(
-                                item_id = %remote_item.id,
-                                action = %remote_item.action,
-                                error = %e,
-                                "remote item quarantined after repeated failures; advancing page anchor"
-                            );
-                        } else {
-                            page_all_applied = false;
-                            tracing::error!(
-                                item_id = %remote_item.id,
-                                action = %remote_item.action,
-                                error = %e,
-                                "failed to atomically apply remote item; retaining pull anchor for retry"
-                            );
-                        }
-                    }
-                }
-            }
+            let (page_all_applied, has_stock_movements) =
+                apply_engine_pull_page(store, queue, &pull_result.items);
 
             // ADR #6 (parity with both daemons): a `stock.movement`
             // applier writes only the delta-ledger row, so rebuild the
@@ -1574,44 +1493,13 @@ impl SyncEngine {
             if !page_all_applied {
                 break;
             }
-            // The anchor must be MONOTONIC: take the later of the current
-            // anchor and the page's newest row. `.or()` alone could regress
-            // the anchor when the server returns rows older than `since`
-            // (clock skew / late delivery), which would re-fetch history on
-            // every cycle. ISO-8601 timestamps are fixed-format, so
-            // lexicographic ordering equals chronological ordering here.
-            let new_since = crate::daemon::daemon_tick::monotonic_anchor(
+            let new_since = advance_engine_pull_anchor(
+                store,
                 pull_since.as_deref(),
+                cursor.as_deref(),
                 &pull_result.items,
-            );
-            // SYNC-09 (parity with both daemons): re-read the DURABLE
-            // pull state before advancing. An operator rewind
-            // (`requeue_remote_failure` sets since = NULL to force a
-            // full re-pull) can land while this page was in flight;
-            // blindly writing new_since would clobber it and the
-            // requeued item would never be re-fetched. Skip the write
-            // when the durable (since, cursor) no longer matches what
-            // this page was fetched from — a full-state comparison, so
-            // a concurrent writer moving the anchor either way is
-            // never overwritten with our now-stale value. Pagination
-            // may still continue in-memory: the retained rewound
-            // anchor makes the NEXT cycle a full re-pull, which the
-            // ledger absorbs. Fail-safe on a failed re-read, like the
-            // daemons: `(None, None)` matches only a genuine
-            // first-sync capture, where there is nothing to clobber.
-            let durable = store.get_sync_pull_state().unwrap_or_default();
-            let rewound =
-                durable.since.as_deref() != pull_since.as_deref() || durable.cursor != cursor;
-            if rewound {
-                tracing::warn!(
-                    "sync engine: operator rewind detected mid-pull — retaining rewound anchor for full re-pull"
-                );
-            } else {
-                store.set_sync_pull_state(
-                    new_since.as_deref(),
-                    pull_result.next_cursor.as_deref(),
-                )?;
-            }
+                pull_result.next_cursor.as_deref(),
+            )?;
             // Position check against the cursor this page was
             // fetched from, captured before it is overwritten
             // below: a regressing-but-unseen next cursor is a
@@ -1646,24 +1534,246 @@ impl SyncEngine {
             }
         }
 
-        let elapsed_ms = cycle_start.elapsed().as_millis() as u64;
-
-        tracing::info!(
-            pending = pending_count,
-            pushed = total_pushed,
-            pulled = total_pulled,
-            batches = batch_count,
-            pages = pages,
-            bytes_sent = total_bytes_sent,
-            elapsed_ms = elapsed_ms,
-            "sync cycle complete"
-        );
-
-        Ok(ReplicationResult {
-            pushed: total_pushed,
+        Ok(PullCycleStats {
             pulled: total_pulled,
+            pages,
+            recovered_from_anchor_expiry: false,
         })
     }
+
+    /// Recover from an expired pull anchor through the server snapshot
+    /// (P-3 Step 5). `Ok(())` means the caller ends the cycle with what
+    /// it already pushed/pulled — either the snapshot imported and the
+    /// anchor reset, or the fetch failed and the next cycle retries.
+    /// A server-migration redirect, an import failure, and an anchor
+    /// reset failure propagate as errors.
+    async fn recover_from_anchor_expiry(
+        &self,
+        store: &Store<'_>,
+        oldest_available: Option<String>,
+    ) -> SyncResult<()> {
+        tracing::warn!(
+            oldest_available = oldest_available,
+            "sync anchor expired — fetching snapshot to recover"
+        );
+        // P-3 Step 5: fetch the server's snapshot and import it.
+        match self.transport.fetch_snapshot().await {
+            Ok(snapshot) => {
+                let snapshot_count = import_snapshot(store, &snapshot)?;
+                tracing::info!(
+                    products = snapshot.products.len(),
+                    tax_rates = snapshot.tax_rates.len(),
+                    users = snapshot.users.len(),
+                    imported = snapshot_count,
+                    "snapshot imported successfully after anchor expiry"
+                );
+                // The snapshot is the authoritative full state,
+                // so the durable pull anchor can advance to the
+                // server's oldest retained row — the client no
+                // longer needs anything older. Without this
+                // reset the STALE anchor survives the import and
+                // every subsequent cycle re-triggers
+                // AnchorExpired → re-fetches the whole snapshot
+                // (wasted bandwidth + server load). When the
+                // server omitted `oldest_available`, clear the
+                // anchor instead — the next pull starts fresh
+                // and the idempotency ledger absorbs any replay.
+                store.set_sync_pull_state(
+                    crate::queue::recovery_anchor(oldest_available.as_deref()).as_deref(),
+                    None,
+                )?;
+            }
+            Err(e) => {
+                // ADR #11: Propagate server migration redirect so
+                // the daemon can update the local sync_server_url.
+                if matches!(&e, SyncError::ServerMigrated { .. }) {
+                    return Err(e);
+                }
+                tracing::error!(
+                    error = %e,
+                    "snapshot fetch failed after anchor expiry; will retry next cycle"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Counts from one [`SyncEngine::push_pending`] phase, for the cycle
+/// result and its completion log.
+#[derive(Default)]
+struct PushCycleStats {
+    pushed: usize,
+    batches: usize,
+    bytes_sent: usize,
+}
+
+/// Counts from one [`SyncEngine::pull_remote`] phase. When
+/// `recovered_from_anchor_expiry` is set the cycle ends immediately
+/// with these counts, without the completion log — the snapshot
+/// recovery already logged its own outcome.
+struct PullCycleStats {
+    pulled: usize,
+    pages: u32,
+    recovered_from_anchor_expiry: bool,
+}
+
+/// Apply one pulled page item by item. Returns whether the whole page
+/// applied (dead-lettered items count as applied — they are
+/// quarantined) and whether the page carried a `stock.movement`, so
+/// the caller can rebuild the materialized `stock_summary` before
+/// advancing the anchor past the page.
+fn apply_engine_pull_page(
+    store: &Store<'_>,
+    queue: &SyncQueue,
+    items: &[kasirmu_core::offline::OfflineQueueItem],
+) -> (bool, bool) {
+    // SYNC-01: apply each item atomically — the domain mutation and
+    // its idempotency receipt commit together, and a poison item is
+    // dead-lettered after its retry budget — exactly like the
+    // daemon. An already-applied replay is a no-op. A retryable
+    // failure retains the durable anchor so the next cycle re-pulls
+    // the same page; a dead-lettered item is quarantined and counts
+    // as applied (the page may advance past it).
+    let mut page_all_applied = true;
+    // SYNC-APPLY-IGNORES-ITEM-TENANT-01 (engine lane): the same
+    // refusal both daemons apply. The pull is scoped to the
+    // tenant this install is licensed for, so a row claiming a
+    // DIFFERENT tenant is a server-side scoping bug or a
+    // tampered page; the applier resolves products by bare SKU
+    // and writes with the LOCAL tenant, so a foreign
+    // `stock.adjusted` would move another tenant's stock in
+    // this catalog. Quarantined on the first attempt with the
+    // mismatch named (retrying cannot change what the row
+    // claims) and the page anchor still advances past it.
+    // `None` is an install with no known tenant — nothing to
+    // compare against, exactly as on the daemon lanes.
+    let expected_tenant = crate::daemon::daemon_tick::expected_tenant_for_pull(store);
+    let mut has_stock_movements = false;
+    for remote_item in items {
+        if let Some(expected) = expected_tenant.as_deref()
+            && remote_item.tenant_id != expected
+        {
+            let error = format!(
+                "tenant mismatch: the pull is scoped to {expected:?} but this item claims {:?}",
+                remote_item.tenant_id
+            );
+            match store.record_remote_failure(
+                &remote_item.id,
+                &remote_item.action,
+                &remote_item.payload,
+                &error,
+                1,
+            ) {
+                Ok(_) => {
+                    tracing::error!(
+                        item_id = %remote_item.id,
+                        action = %remote_item.action,
+                        claimed_tenant = %remote_item.tenant_id,
+                        expected_tenant = %expected,
+                        "sync engine: refused a remote item from another tenant; quarantined, page anchor advancing"
+                    );
+                }
+                Err(e) => {
+                    // The quarantine itself could not be
+                    // recorded (DB locked/full): retain the
+                    // anchor so the page re-pulls instead of
+                    // advancing past an unrecorded refusal.
+                    page_all_applied = false;
+                    tracing::error!(
+                        item_id = %remote_item.id,
+                        error = %e,
+                        "sync engine: could not record a tenant-mismatched remote item; retaining pull anchor"
+                    );
+                }
+            }
+            continue;
+        }
+        if remote_item.action == "stock.movement" {
+            has_stock_movements = true;
+        }
+        match queue.apply_remote_atomic(store, remote_item) {
+            Ok(applied) => {
+                if !applied
+                    && store
+                        .is_remote_failure_dead_lettered(&remote_item.id)
+                        .unwrap_or(false)
+                {
+                    tracing::error!(
+                        item_id = %remote_item.id,
+                        action = %remote_item.action,
+                        "remote item remains quarantined; advancing page anchor"
+                    );
+                }
+            }
+            Err(e) => {
+                let dead_lettered = store
+                    .is_remote_failure_dead_lettered(&remote_item.id)
+                    .unwrap_or(false);
+                if dead_lettered {
+                    tracing::error!(
+                        item_id = %remote_item.id,
+                        action = %remote_item.action,
+                        error = %e,
+                        "remote item quarantined after repeated failures; advancing page anchor"
+                    );
+                } else {
+                    page_all_applied = false;
+                    tracing::error!(
+                        item_id = %remote_item.id,
+                        action = %remote_item.action,
+                        error = %e,
+                        "failed to atomically apply remote item; retaining pull anchor for retry"
+                    );
+                }
+            }
+        }
+    }
+    (page_all_applied, has_stock_movements)
+}
+
+/// Persist the durable pull anchor after a page applied, and return
+/// the in-memory anchor pagination continues from.
+///
+/// The anchor must be MONOTONIC: take the later of the current
+/// anchor and the page's newest row. `.or()` alone could regress
+/// the anchor when the server returns rows older than `since`
+/// (clock skew / late delivery), which would re-fetch history on
+/// every cycle. ISO-8601 timestamps are fixed-format, so
+/// lexicographic ordering equals chronological ordering here.
+fn advance_engine_pull_anchor(
+    store: &Store<'_>,
+    pull_since: Option<&str>,
+    cursor: Option<&str>,
+    items: &[kasirmu_core::offline::OfflineQueueItem],
+    next_cursor: Option<&str>,
+) -> SyncResult<Option<String>> {
+    let new_since = crate::daemon::daemon_tick::monotonic_anchor(pull_since, items);
+    // SYNC-09 (parity with both daemons): re-read the DURABLE
+    // pull state before advancing. An operator rewind
+    // (`requeue_remote_failure` sets since = NULL to force a
+    // full re-pull) can land while this page was in flight;
+    // blindly writing new_since would clobber it and the
+    // requeued item would never be re-fetched. Skip the write
+    // when the durable (since, cursor) no longer matches what
+    // this page was fetched from — a full-state comparison, so
+    // a concurrent writer moving the anchor either way is
+    // never overwritten with our now-stale value. Pagination
+    // may still continue in-memory: the retained rewound
+    // anchor makes the NEXT cycle a full re-pull, which the
+    // ledger absorbs. Fail-safe on a failed re-read, like the
+    // daemons: `(None, None)` matches only a genuine
+    // first-sync capture, where there is nothing to clobber.
+    let durable = store.get_sync_pull_state().unwrap_or_default();
+    let rewound = durable.since.as_deref() != pull_since || durable.cursor.as_deref() != cursor;
+    if rewound {
+        tracing::warn!(
+            "sync engine: operator rewind detected mid-pull — retaining rewound anchor for full re-pull"
+        );
+    } else {
+        store.set_sync_pull_state(new_since.as_deref(), next_cursor)?;
+    }
+    Ok(new_since)
 }
 #[cfg(test)]
 #[allow(clippy::unnecessary_literal_unwrap)]
