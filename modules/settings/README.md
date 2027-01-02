@@ -96,6 +96,8 @@ The write door also refuses device-identity keys (`sync_terminal_id`, `machine_i
 
 The write door also asks the table-capacity question (`Settings::settings_capacity_refusal`, inside a `BEGIN IMMEDIATE` write transaction on the canonical value, exactly as the tracked funnel asks it — the write lock is held before the capacity scan reads, so concurrent writers serialise instead of failing busy-snapshot on a deferred read-to-write upgrade (pinned by `set_holds_the_write_lock_before_its_capacity_scan`)): growth past 8192 keys, 2048 keys in one namespace, or 16 MiB total refuses `Validation` on `value` with nothing written, while overwriting an existing row still lands under the key/namespace caps (a byte-growing overwrite past 16 MiB still refuses); a capacity-scan storage failure surfaces as `Db`, never as a validation refusal. Pinned by `set_asks_the_table_capacity_gate`.
 
+The write door also refuses feature-flag rows (`feature.<kebab-name>`, folded like the revocation record): the dedicated feature doors gate toggles behind `settings:edit`, run disable-safety guards, cascade dependencies, and drive kernel module lifecycle, and the stored registry loads verbatim at startup — this door does none of that, so it must not toggle a feature either. Reads are unaffected; flags are not credentials. Pinned by `set_refuses_feature_flag_rows_but_get_still_reads_them`.
+
 Still unguarded: no `settings:edit` permission check (the permission this
 module's own manifest declares), no `IngestPolicy`, and no delta-ledger
 entry — so the write never reaches the DB-08 delta ledger. When this mirror is

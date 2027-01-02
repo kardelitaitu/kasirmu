@@ -88,3 +88,5 @@ NOT re-measured: the BOM-ingredient decrement path against a real recipe (it liv
 core checkout transaction, not this crate).
 
 > re-verified 30-12-26 with the dead-handler removal
+
+Both product doors (DTO projection `map_pwd_to_dto` and mirror `get_product`) likewise refuse a control-bearing `brand`, `rack_location`, or `unit` (`Validation` on the field, value never echoed) — single-line display text a restored/imported or sync-pulled row could forge with an ESC or newline; `notes` is free text and stays unguarded, and absent/ordinary values read fine. Pinned by `map_dto_refuses_control_bearing_brand_rack_location_and_unit` and `get_product_refuses_control_bearing_stored_brand_rack_location_and_unit`.

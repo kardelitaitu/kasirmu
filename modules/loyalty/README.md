@@ -151,3 +151,5 @@ paragraph still promises.
 > last audited 09-12-26 by docs-auditor
 
 A non-canonical stored gift-card `status` (upper-case, padded, empty, or BLOB) projects verbatim and is never laundered into a spendable status. Pinned by `noncanonical_status_projects_verbatim_never_as_spendable`.
+
+The duplicate-handle count deliberately does **not** pin `COLLATE BINARY`: it uses the id column's own equality, matching every downstream id-keyed write, so case/space twins under a rebuilt NOCASE/RTRIM table refuse as one ambiguous handle at both balance doors; wildcard bytes in a stored id are literal. Pinned by `duplicate_handle_count_uses_column_equality_at_both_balance_doors` and `wildcard_stored_handle_resolves_only_its_own_balance`.

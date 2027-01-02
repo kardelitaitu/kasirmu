@@ -77,3 +77,5 @@ Audit stamp: 2026-10-11 · docs-auditor · status: ACCURATE — 0 findings · Re
 Audit stamp: 2026-08-29 · docs-auditor · status: ACCURATE (stale description repaired) · F1: "Scaffold only" -> IMPLEMENTED: src/ contains daily_summary.rs, menu_engineering.rs, metrics.rs, margin.rs (real report engines) plus error.rs/lib.rs; ReportingError still present · verified: error.rs + ReportingError exist, lib.rs declares pub mod daily_summary/margin/menu_engineering/metrics/error
 ```
 > last audited 09-12-26 by docs-auditor
+
+Line margin is computed in Rust with a wider (`i128`) intermediate, not in SQL (SQLite turns an overflowing integer product into a REAL): every margin representable in `i64` is exact past SQL integer overflow, and only a margin that itself leaves `i64` refuses `Validation` on `margin_minor`, naming the sale line. Pinned by `margin_query_computes_exact_margin_past_sql_integer_overflow`.

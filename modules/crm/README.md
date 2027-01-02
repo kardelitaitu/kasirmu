@@ -86,3 +86,5 @@ Nothing on this page had drifted. Re-derived:
 NOT re-measured: whether any caller reaches `CrmRepository` today.
 
 > last audited 09-12-26 by docs-auditor
+
+`CrmService::create_customer` begins its transaction `IMMEDIATE`, so the erased/duplicate scan serialises against a concurrent writer instead of failing busy-snapshot or burning a retry on a transient classification where the serialised verdict is the permanent refusal. Pinned by `create_customer_holds_the_write_lock_before_its_existing_row_scan`.
