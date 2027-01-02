@@ -691,6 +691,53 @@ class QrisNotificationParserTest {
     }
 
     @Test
+    fun arithmeticExpressionAmountNeverParsesAsOneTerm() {
+        // A figure joined by "+" to a second term (item plus fee:
+        // "Rp 40.000+10.000") or by a quantity multiplier
+        // ("Rp 25.000x2", "2x Rp 25.000") captured only one term or
+        // factor: a plausible sale amount, so a breakdown or
+        // quantity text could auto-confirm a sale at a figure
+        // nobody paid as the total. Spaced, multiplication-sign
+        // and suffix-currency spellings misread identically, and
+        // two equal Rp terms agreed with each other instead of
+        // summing.
+        for (text in listOf(
+            "Pembayaran QRIS Rp 40.000+10.000 berhasil diterima",
+            "Pembayaran QRIS Rp 40.000 + 10.000 berhasil diterima",
+            "Pembayaran QRIS Rp 40.000+10000 berhasil diterima",
+            "Pembayaran QRIS 10.000+40.000 Rp berhasil diterima",
+            "QRIS masuk Rp 25.000 + Rp 25.000 dari BUDI",
+            "Pembayaran QRIS Rp 25.000x2 berhasil diterima",
+            "Pembayaran QRIS Rp 25.000 x 2 berhasil diterima",
+            "Pembayaran QRIS Rp 25.000\u00D72 berhasil diterima",
+            "Pembayaran QRIS 2x Rp 25.000 berhasil diterima",
+            "Pembayaran QRIS 2 x 25.000 Rp berhasil diterima"
+        )) {
+            assertNull(text, QrisNotificationParser.extractAmount(text))
+            assertNull(text, QrisNotificationParser.parse(
+                packageName = "id.dana",
+                title = null,
+                content = text,
+                postTime = 1726400000000L
+            ))
+        }
+        // A labelled balance expression beside a real payment
+        // stays set aside, and a plus or x before an ordinary
+        // word, a small count, or a sender phone is punctuation,
+        // not arithmetic on the amount.
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "Saldo Rp 1.000.000+500.000. QRIS masuk Rp 50.000"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "QRIS masuk Rp 50.000 + terima kasih"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "QRIS masuk Rp 50.000 +2 poin dari BUDI"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "QRIS masuk Rp 50.000 dari +6281234567890"))
+        assertEquals(50000L, QrisNotificationParser.extractAmount(
+            "Pembayaran QRIS Rp 50.000,- berhasil diterima"))
+    }
+
+    @Test
     fun nonSettledQrisStatesNeverParseAsPayment() {
         // Merchant apps also notify the non-settled states of a QRIS
         // invoice: awaiting payment, processing, failed, cancelled,

@@ -158,6 +158,43 @@ object QrisNotificationParser {
             "[\\s\\p{Z}\\p{Cf}]*[-\\u2010-\\u2015\\u2212~/]" +
             "[\\s\\p{Z}\\p{Cf}]*$"
     )
+    // Arithmetic-expression amount directly after a figure
+    // (`Rp 40.000+10.000` item plus fee, `Rp 25.000x2` quantity,
+    // spaced and multiplication-sign spellings included): only
+    // one term or factor carries the currency token, so the
+    // digit capture is that term alone -- a plausible sale
+    // amount a breakdown or quantity text could auto-confirm at
+    // a figure nobody paid as the total. Two equal Rp terms
+    // (`Rp 25.000 + Rp 25.000`) agreed with each other instead
+    // of summing, so a plus before a second currency figure
+    // refuses too. Such a figure poisons the extraction in
+    // extractAmount like a range bound, unless it is a labelled
+    // balance/fee figure set aside there. A plus term must be a
+    // grouped figure, a plain three-to-nine-digit figure, or a
+    // currency figure, so `+2 poin` and a sender phone
+    // (`+62812...`, longer than any plain term) are not
+    // arithmetic; a quantity factor is one to three digits, so
+    // an x before an ordinary word is punctuation. The prefix
+    // form is the same expression in suffix spelling
+    // (`10.000+40.000 Rp`, captured as the second term) or with
+    // the quantity first (`2x Rp 25.000`, `2 x 25.000 Rp`).
+    private val EXPRESSION_SUFFIX_REGEX = Regex(
+        "^[\\s\\p{Z}\\p{Cf}]*(?:" +
+            "\\+[\\s\\p{Z}\\p{Cf}]*(?:" +
+            "(?:rp\\.?|idr)[\\s\\p{Z}\\u0085]*\\d" +
+            "|\\d{1,3}(?:[.,]\\d{3})+(?!\\d)" +
+            "|\\d{3,9}(?!\\d))" +
+            "|[xX\\u00D7\\u2715][\\s\\p{Z}\\p{Cf}]*\\d{1,3}(?!\\d))",
+        RegexOption.IGNORE_CASE
+    )
+    private val EXPRESSION_PREFIX_REGEX = Regex(
+        "(?:(?:\\d{1,3}(?:[.,]\\d{3})+|\\d{3,9})" +
+            "[\\s\\p{Z}\\p{Cf}]*\\+" +
+            "|\\d{1,3}[\\s\\p{Z}\\p{Cf}]*[xX\\u00D7\\u2715])" +
+            "[\\s\\p{Z}\\p{Cf}]*" +
+            "(?:(?:rp\\.?|idr)[\\s\\p{Z}\\u0085]*)?$",
+        RegexOption.IGNORE_CASE
+    )
     // Invisible format characters that can hide inside a figure:
     // every Unicode format character (category Cf -- soft hyphen,
     // zero-width space/joiners, word joiner, BOM, and equally the
@@ -717,8 +754,9 @@ object QrisNotificationParser {
      * balance/fee figure set aside above; a spaced dash
      * (`- Rp 50.000`) is punctuation, not a sign. An abbreviated
      * (`Rp50rb`), space-grouped (`Rp 50 000`), separator-grouped
-     * (`Rp 50-000`), exponent (`Rp 5e4`) or range
-     * (`Rp 50.000-75.000`) figure likewise
+     * (`Rp 50-000`), exponent (`Rp 5e4`), range
+     * (`Rp 50.000-75.000`) or arithmetic-expression
+     * (`Rp 40.000+10.000`, `Rp 25.000x2`) figure likewise
      * refuses: the captured digits alone are not the amount. A
      * malformed or fractional
      * (non-zero sen) payment figure also refuses: whole-rupiah minor
@@ -761,10 +799,14 @@ object QrisNotificationParser {
                 RANGE_SUFFIX_REGEX.find(rest)?.range?.first == 0 ||
                 RANGE_PREFIX_REGEX.containsMatchIn(
                     text.substring(0, candidate.span.first)) ||
+                EXPRESSION_SUFFIX_REGEX.find(rest)?.range?.first == 0 ||
+                EXPRESSION_PREFIX_REGEX.containsMatchIn(
+                    text.substring(0, candidate.span.first)) ||
                 hasSpaceGroupedPrefix(text, candidate.span)
             ) {
-                // Space- or separator-grouped figure, or one bound
-                // of a range: the captured group alone is not the
+                // Space- or separator-grouped figure, one bound
+                // of a range, or one term/factor of an arithmetic
+                // expression: the captured group alone is not the
                 // amount.
                 return null
             }
