@@ -90,7 +90,7 @@ import { useTabLeases } from '@/features/sales/hooks/useTabLeases';
 import { bareTableNumber } from '@/features/sales/utils/tableLabel';
 import { buildPreCheckoutBillReceipt } from '@/features/sales/payment/completedSale';
 import { mergePriceConflict, MERGE_PRICE_CONFLICT_IDS, readHeldCartPriceSettings } from './heldCartMergePricing';
-import { heldCartReceiptAmounts, cartLinesMinorUnits, heldCartCurrency } from './tableReceiptAmounts';
+import { combinedIncludedTaxMinor, heldCartReceiptAmounts, cartLinesMinorUnits, heldCartCurrency } from './tableReceiptAmounts';
 import './TableManagementScreen.css';
 
 export type { TableModalState, TableReservationModalState } from './tableModalState';
@@ -756,11 +756,12 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       // breakdown could never reconcile to its stored total. Writers stamp
       // only a positive amount, so a zero sum removes the key rather than
       // recording a tax that was never charged.
-      const combinedIncludedTaxMinor =
-        Math.max(0, readHeldCartPriceSettings(destFull.cart_data).includedTaxMinor) +
-        Math.max(0, readHeldCartPriceSettings(srcFull.cart_data).includedTaxMinor);
-      if (combinedIncludedTaxMinor > 0) {
-        destParsed.includedTaxMinor = combinedIncludedTaxMinor;
+      const combinedTax = combinedIncludedTaxMinor(
+        readHeldCartPriceSettings(destFull.cart_data).includedTaxMinor,
+        readHeldCartPriceSettings(srcFull.cart_data).includedTaxMinor,
+      );
+      if (combinedTax > 0) {
+        destParsed.includedTaxMinor = combinedTax;
       } else {
         delete destParsed.includedTaxMinor;
       }

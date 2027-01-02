@@ -11,6 +11,10 @@ export function heldCartCurrency(currency: string | null | undefined, storeCurre
   return currency || storeCurrency;
 }
 
+export function combinedIncludedTaxMinor(...taxes: number[]): number {
+  return taxes.reduce((sum, tax) => sum + Math.max(0, tax), 0);
+}
+
 export interface HeldCartReceiptAmounts {
   lines: Money;
   discountMinor: number;
