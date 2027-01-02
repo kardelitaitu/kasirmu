@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { requiredLocalized } from '@/components';
-import { Button } from '@/components/Button';
 import { SectionDeleteConfirmation } from './SectionDeleteConfirmation';
 import { SectionTabs } from './SectionTabs';
 import { TableStatusLegend } from './TableStatusLegend';
@@ -27,18 +26,10 @@ import { CloseTableDetailAction } from './CloseTableDetailAction';
 import { TableActionError } from './TableActionError';
 import { TableArrangeInspector } from './TableArrangeInspector';
 import { TableLoadError } from './TableLoadError';
-import { TableCapacityBadge } from './TableCapacityBadge';
-import { TableIdentityLabel } from './TableIdentityLabel';
-import { TableStatusLabel } from './TableStatusLabel';
-import { TableResizeHandle } from './TableResizeHandle';
-import { getTableBillTiming } from './tableBillTiming';
+import { FloorplanTableCard } from './FloorplanTableCard';
 import { getReservationDetails } from './tableReservationDetails';
-import { getJoinedTableLabel } from './tableJoinedLabel';
 import { parseHeldCartRecord } from './parseHeldCartRecord';
 import { getTableStatusLabel } from './resolveTableStatusLabel';
-import { TableReservationBadge } from './TableReservationBadge';
-import { TableJoinedBadge } from './TableJoinedBadge';
-import { TableBillBadge } from './TableBillBadge';
 import { useSectionListState } from './useSectionListState';
 import { useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -285,15 +276,6 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       cancelled = true;
     };
   }, [selected, sessionToken, getTableBill, getTableReservation]);
-
-  // Match table with active joined table(s) if merged
-  const getTableJoined = useCallback(
-    (tableName: string): string | null => {
-      const bill = getTableBill(tableName);
-      return getJoinedTableLabel(bill);
-    },
-    [getTableBill],
-  );
 
   // TBL-07: localized label for a raw status value, with unknown fallback.
   const statusLabel = useCallback(
@@ -2019,90 +2001,28 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       >
         <FloorplanState loading={loading} hasTables={tables.length > 0} showEmpty={showEmpty} selectedSection={section} onAddTable={openAddTableModal} onShowAll={() => setSection(null)} />
 
-        {!showEmpty && visibleTables.map((t) => {
-          const shape = t.shape || 'circle';
-          // TBL-08 front-end clamp: old persisted geometry could predate the
-          // backend bounds check, so never render a sub-2% interactive control.
-          const w = Math.max(t.width ?? 8, 2);
-          const h = Math.max(t.height ?? 8, 2);
-          const bill = getTableBill(t.name);
-          const { elapsedMinutes, isSlaWarn, isSlaCritical } = getTableBillTiming(bill?.created_at);
-          const reservation = t.status === 'reserved' ? getTableReservation(t.name) : null;
-          const joinedTable = getTableJoined(t.name);
-          const isArrangeSelected = arrangeMode && arrangeSelectedTableId === t.id;
-          return (
-            // The floor plan is a role="list" (aria-label above), so each table
-            // must be wrapped in a list item. It cannot be put ON the button:
-            // role="listitem" is not permitted on <button> (axe
-            // aria-allowed-role), so the wrapper carries it instead. Without the
-            // wrapper the container advertised a list whose only children were
-            // buttons, and a screen reader announced an empty list.
-            <div key={t.id} role="listitem">
-            <Button
-              variant="ghost"
-              size="sm"
-              className={`tables-table tables-table--${t.status} tables-table--${shape}${bill ? ' tables-table--has-bill' : ''}${isSlaCritical ? ' tables-table--sla-critical' : isSlaWarn ? ' tables-table--sla-warn' : ''}${arrangeMode ? ' tables-table--arranging' : ''}${draggingTableId === t.id ? ' tables-table--dragging' : ''}${isArrangeSelected ? ' tables-table--selected-arrange' : ''}`}
-              onClick={() => {
-                if (arrangeMode) {
-                  setArrangeSelectedTableId(t.id);
-                  return;
-                }
-                openDetail(t);
-              }}
-              // TBL-05: the context-menu shortcut opens the accessible detail
-              // panel (the visible, keyboard-operable actions menu) instead of
-              // mutating directly, so every operator path goes through the same
-              // confirmed, error-aware action.
-              onContextMenu={(e) => {
-                e.preventDefault();
-                if (arrangeMode) return;
-                openDetail(t);
-              }}
-              onPointerDown={(e) => handlePointerDownTable(e, t)}
-              onPointerMove={(e) => handlePointerMoveTable(e, t)}
-              onPointerUp={(e) => void handlePointerUpTable(e, t)}
-              onPointerCancel={(e) => void handlePointerUpTable(e, t)}
-              disabled={!arrangeMode && pendingId === t.id}
-              style={{
-                left: `${t.pos_x}%`, top: `${t.pos_y}%`,
-                width: `${w}%`, height: `${h}%`,
-              }}
-              aria-label={
-                t.capacity > 0
-                  // Capacity is folded into the button's name: the visible badge is
-                  // abbreviated ("12p") and the span carrying it is aria-hidden, so
-                  // without this assistive tech never hears the seat count at all.
-                  // It used to ride a native `title` on that span, which the browser
-                  // renders unlocalized and on top of the app's own tooltip.
-                  ? l10n.getString('tables-table-label', { name: t.name, status: statusLabel(t.status) }) + ', ' + t.capacity + ' seats'
-                  : l10n.getString('tables-table-label', { name: t.name, status: statusLabel(t.status) })
-              }
-            >
-              <TableCapacityBadge capacity={t.capacity} />
-              <TableIdentityLabel name={t.name} />
-              <TableStatusLabel>
-                {reservation ? (
-                  <TableReservationBadge guestName={reservation.guestName} time={reservation.time} testId={`tables-reservation-tag-${t.name}`} />
-                ) : bill ? (
-                  <TableBillBadge itemCount={bill.item_count} totalMinor={bill.total_minor} currency={bill.currency} elapsedMinutes={elapsedMinutes} slaWarn={isSlaWarn} slaCritical={isSlaCritical} l10n={l10n} />
-                ) : (
-                  statusLabel(t.status)
-                )}
-              </TableStatusLabel>
-              {joinedTable && (
-                <TableJoinedBadge joinedTable={joinedTable} testId={`tables-joined-tag-${t.name}`} />
-              )}
-              {isArrangeSelected && (
-                <TableResizeHandle
-                  tableName={t.name}
-                  onPointerDown={(e) => handlePointerDownResize(e, t)}
-                  onPointerMove={(e) => handlePointerMoveResize(e, t)}
-                  onPointerUp={(e) => void handlePointerUpResize(e, t)}
-                />
-              )}
-            </Button>
-            </div>
-          );
+        {!showEmpty && visibleTables.map((table) => {
+          const bill = getTableBill(table.name);
+          const arrangeSelected = arrangeMode && arrangeSelectedTableId === table.id;
+          return <FloorplanTableCard
+            key={table.id}
+            table={table}
+            bill={bill}
+            arrangeMode={arrangeMode}
+            arrangeSelected={arrangeSelected}
+            dragging={draggingTableId === table.id}
+            pending={pendingId === table.id}
+            l10n={l10n}
+            onOpen={() => openDetail(table)}
+            onSelectArrange={() => setArrangeSelectedTableId(table.id)}
+            onContextMenu={(event) => { event.preventDefault(); if (!arrangeMode) openDetail(table); }}
+            onPointerDown={(event) => handlePointerDownTable(event, table)}
+            onPointerMove={(event) => handlePointerMoveTable(event, table)}
+            onPointerUp={(event) => void handlePointerUpTable(event, table)}
+            onResizePointerDown={(event) => handlePointerDownResize(event, table)}
+            onResizePointerMove={(event) => handlePointerMoveResize(event, table)}
+            onResizePointerUp={(event) => void handlePointerUpResize(event, table)}
+          />;
         })}
 
         {arrangeMode && arrangeSelectedTableId && (() => {
