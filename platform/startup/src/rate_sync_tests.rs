@@ -778,7 +778,24 @@ async fn stop_and_start_concurrently_leave_a_running_worker() {
 async fn stop_timeout_keeps_stopping_until_blocked_worker_exits() {
     let conn = kasirmu_core::migrations::fresh_db();
     let db = Arc::new(std::sync::Mutex::new(conn));
-    let db_guard = db.lock().unwrap();
+    // Hold the DB lock from a plain thread, not this async fn: the
+    // worker must stay blocked on the lock across the start/stop
+    // awaits below, and a std MutexGuard held across an await point
+    // is what clippy::await_holding_lock refuses. The thread signals
+    // once it owns the lock and releases it on request (or when the
+    // release sender drops on unwind), so the blocking window is
+    // exactly the one the guard used to span.
+    let (locked_tx, locked_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let lock_holder = {
+        let db = Arc::clone(&db);
+        std::thread::spawn(move || {
+            let _guard = db.lock().unwrap();
+            let _ = locked_tx.send(());
+            let _ = release_rx.recv();
+        })
+    };
+    locked_rx.await.expect("lock holder acquired the DB lock");
     let daemon = RateSyncDaemon::new();
     daemon.start(Arc::clone(&db)).await;
 
@@ -787,7 +804,8 @@ async fn stop_timeout_keeps_stopping_until_blocked_worker_exits() {
     // until that worker has actually cleared its running state.
     daemon.stop().await;
     assert!(daemon.stopping.load(Ordering::Acquire));
-    drop(db_guard);
+    release_tx.send(()).expect("lock holder still waiting");
+    lock_holder.join().expect("lock holder thread");
 
     wait_stopped(&daemon).await;
     assert!(!daemon.stopping.load(Ordering::Acquire));

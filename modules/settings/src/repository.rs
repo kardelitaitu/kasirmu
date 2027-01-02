@@ -121,15 +121,15 @@ impl<'a> SettingsRepository<'a> {
         // before the first colon rather than restating the deny list.
         // Ordinary scoped keys (a branch-scoped store name) pass: the
         // refusal is the credential base, not the colon.
-        if let Some((base, _scope)) = key.split_once(':') {
-            if is_secret_setting_key(base) {
-                return Err(SettingsError::validation(
-                    "key",
-                    format!(
-                        "{key} is the scoped form of a credential setting — the settings mirror refuses to store or return it in cleartext"
-                    ),
-                ));
-            }
+        if let Some((base, _scope)) = key.split_once(':')
+            && is_secret_setting_key(base)
+        {
+            return Err(SettingsError::validation(
+                "key",
+                format!(
+                    "{key} is the scoped form of a credential setting — the settings mirror refuses to store or return it in cleartext"
+                ),
+            ));
         }
         Ok(())
     }
