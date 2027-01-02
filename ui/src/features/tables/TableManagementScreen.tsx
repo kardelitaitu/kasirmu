@@ -56,6 +56,7 @@ import { useTableStatusLabel } from './useTableStatusLabel';
 import { useTableSectionCounts } from './useTableSectionCounts';
 import { useTableRefresh } from './useTableRefresh';
 import { useTableDetailPanel } from './useTableDetailPanel';
+import { useTableEditorModal } from './useTableEditorModal';
 import { createReservationModalState, normalizeReservationModalState, type TableModalState, type TableReservationModalState } from './tableModalState';
 import { useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -286,26 +287,12 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
   // node. That mistake was made and measured in round 189.
   useFocusTrap(detailRef, selected !== null, closeDetail);
 
-  const openAddTableModal = useCallback(() => {
-    setTableModal({
-      name: '',
-      capacity: 4,
-      section: section || (sections[0] ?? 'Main'),
-      shape: 'circle',
-    });
-    setTableModalError(null);
-  }, [section, sections]);
-
-  const openEditTableModal = useCallback((t: Table) => {
-    setTableModal({
-      id: t.id,
-      name: t.name,
-      capacity: t.capacity,
-      section: t.section || 'Main',
-      shape: t.shape || 'circle',
-    });
-    setTableModalError(null);
-  }, []);
+  const { openAddTableModal, openEditTableModal } = useTableEditorModal({
+    section,
+    sections,
+    setTableModal,
+    setTableModalError,
+  });
 
   // Re-entry guard that actually works. The handler below already carried
   // `if (tableModalSaving) return`, but `tableModalSaving` is React STATE: it holds the
