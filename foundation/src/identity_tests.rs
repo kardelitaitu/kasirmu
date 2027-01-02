@@ -334,10 +334,35 @@ fn invisible_only_identity_is_blank_but_visible_plus_format_is_not() {
         "\u{feff}",
         "\u{0001}",
         " \u{200b}\u{feff} ",
+        // The wider format class: arabic letter mark, deprecated
+        // format control, interlinear annotation anchor, variation
+        // selectors (both planes), tag space, combining grapheme
+        // joiner, mongolian vowel separator, bidi override.
+        "\u{061c}",
+        "\u{206a}",
+        "\u{fff9}",
+        "\u{fe0f}",
+        "\u{e0100}",
+        "\u{e0020}",
+        "\u{034f}",
+        "\u{180e}",
+        "\u{202e}",
+        // Renders-as-nothing beyond `Cf`.
+        "\u{2800}",
+        "\u{115f}",
+        "\u{180b}",
+        " \u{206a}\u{fe0f} ",
     ] {
         assert!(is_blank_identity(blank), "{blank:?} must be blank");
     }
-    for real in ["x", " cust-1 ", "cust-\u{200b}1", "GC-\u{feff}1"] {
+    for real in [
+        "x",
+        " cust-1 ",
+        "cust-\u{200b}1",
+        "GC-\u{feff}1",
+        "GC\u{206a}-1",
+        "GC\u{fe0f}-1",
+    ] {
         assert!(!is_blank_identity(real), "{real:?} must not be blank");
     }
 }

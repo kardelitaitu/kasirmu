@@ -238,25 +238,74 @@ pub fn identity_bearing_core(value: &str) -> &str {
     value.trim_matches(|c: char| c.is_whitespace() || c.is_control())
 }
 
+/// Whether a character belongs to the invisible format class: every
+/// Unicode `Cf` (format) code point -- soft hyphen, zero-width and
+/// bidi controls, word joiner and the deprecated format controls,
+/// interlinear annotation anchors, tag characters, the language tag
+/// -- plus the other characters that render as nothing on their
+/// own: the variation selectors (U+FE00..U+FE0F, U+E0100..U+E01EF),
+/// the combining grapheme joiner (U+034F), the Mongolian free
+/// variation selectors, the Khmer inherent vowels, and the Hangul
+/// and braille-blank fillers. The loyalty, terminal and crm blank
+/// doors each carried this wider set as a local supplement over
+/// [`is_blank_identity`]; it lives here now so the class has one
+/// definition (their supplements are redundant, not wrong).
+/// A few `Cf` code points render as ornaments in their home script
+/// (U+06DD, U+110BD); none of the class belongs in an exact-match
+/// identity, where it mints a spelling no operator can tell apart
+/// from the plain one. This is the one class definition: doors that
+/// refuse invisible material judge by it instead of enumerating a
+/// subset of code points, which is how the unenumerated remainder
+/// kept minting twins.
+pub fn is_invisible_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00ad}'
+            | '\u{034f}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061c}'
+            | '\u{06dd}'
+            | '\u{070f}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08e2}'
+            | '\u{115f}'
+            | '\u{1160}'
+            | '\u{17b4}'
+            | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206f}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{110bd}'
+            | '\u{110cd}'
+            | '\u{13430}'..='\u{13438}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0001}'
+            | '\u{e0020}'..='\u{e007f}'
+            | '\u{e0100}'..='\u{e01ef}'
+    )
+}
+
 /// Whether an identity carries no visible character at all, and so
 /// names nothing. [`trimmed_identity_ref`] only removes Unicode
-/// whitespace; format characters (the invisible set the QRIS
-/// notification parser already strips: U+00AD, U+200B..U+200D,
-/// U+2060, U+FEFF) and control characters survive it, so a stored row
-/// keyed by invisible characters alone would resolve to whoever
-/// presents that effectively blank credential. For exact-match
-/// lookup doors that must not trim a real identity into a twin: any
-/// visible character makes it a real identity again, matched
-/// byte-exactly as spelled.
+/// whitespace; format characters ([`is_invisible_format_char`]) and
+/// control characters survive it, so a stored row keyed by invisible
+/// characters alone would resolve to whoever presents that
+/// effectively blank credential. For exact-match lookup doors that
+/// must not trim a real identity into a twin: any visible character
+/// makes it a real identity again, matched byte-exactly as spelled.
 pub fn is_blank_identity(identity: &str) -> bool {
-    identity.chars().all(|c| {
-        c.is_whitespace()
-            || c.is_control()
-            || matches!(
-                c,
-                '\u{00ad}' | '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}'
-            )
-    })
+    identity
+        .chars()
+        .all(|c| c.is_whitespace() || c.is_control() || is_invisible_format_char(c))
 }
 
 /// Whether a replicated CRDT batch belongs to this store, judged on

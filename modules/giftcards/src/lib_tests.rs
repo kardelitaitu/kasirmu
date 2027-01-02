@@ -3317,25 +3317,21 @@ fn redemption_doors_bound_a_single_tender_against_the_money_ceiling() {
 }
 
 #[test]
-fn issue_door_admits_invisible_format_characters_outside_the_refused_set() {
-    // Hazard pin, not a contract: the issue door refuses control
-    // characters and a fixed invisible set (U+00AD, U+200B..U+200D,
-    // U+2060, U+FEFF) in the card number, but other invisible format
-    // characters are in neither that set nor `char::is_control`, so
-    // they still mint. Core stores the trimmed spelling verbatim
-    // under an exact UNIQUE constraint, so `GC-1` carrying one of
-    // these is a second row an operator cannot tell apart from the
-    // plain card on screen or paper: two balances behind what reads
-    // as one bearer credential, and a redemption presented against
-    // the visible number can debit the twin the presenter never
-    // meant (or refuse on the empty twin while the funded card sits
-    // beside it). An invisible-only number from this set is also an
-    // effectively blank credential the blank-identity check cannot
-    // see. The durable fix widens the foundation validator's
-    // invisible set to the format-character class (or refuses every
-    // `Cf`/variation-selector/tag character) rather than enumerating
-    // six code points; when it lands, the Ok assertions below flip
-    // deliberately to `card_number` refusals.
+fn issue_door_refuses_invisible_format_characters_beyond_the_old_refused_set() {
+    // Flipped hazard pin: the issue door once refused only six
+    // enumerated invisible code points (U+00AD, U+200B..U+200D,
+    // U+2060, U+FEFF), so other invisible format characters --
+    // neither in that set nor `char::is_control` -- still minted.
+    // Core stores the trimmed spelling verbatim under an exact
+    // UNIQUE constraint, so `GC-1` carrying one of these was a
+    // second row an operator cannot tell apart from the plain card
+    // on screen or paper: two balances behind what reads as one
+    // bearer credential, and an invisible-only number was an
+    // effectively blank credential the blank check could not see.
+    // The door now refuses the format-character class itself
+    // (foundation's `is_invisible_format_char`: every Unicode `Cf`
+    // code point, variation selectors, and the combining grapheme
+    // joiner) instead of enumerating code points.
     let base = IssueGiftCardInput {
         card_number: "GC-1".into(),
         initial_amount_minor: 5_000,
@@ -3363,27 +3359,38 @@ fn issue_door_admits_invisible_format_characters_outside_the_refused_set() {
         "GC\u{e0020}-1",
         "GC\u{034f}-1",
         "GC\u{180e}-1",
+        // Further class members the old enumeration also missed:
+        // bidi override, isolate initiator, supplementary variation
+        // selector, language tag.
+        "GC\u{202e}-1",
+        "GC\u{2066}-1",
+        "GC\u{e0100}-1",
+        "GC\u{e0001}-1",
+        // Renders-as-nothing beyond `Cf`: braille blank, Hangul
+        // filler, Mongolian free variation selector -- the same
+        // supplement the loyalty/terminal/crm blank doors apply.
+        "GC\u{2800}-1",
+        "GC\u{115f}-1",
+        "GC\u{180b}-1",
         // Invisible-only: an effectively blank bearer credential.
         "\u{206a}",
         "\u{fe0f}",
+        // The originally enumerated set still refuses.
+        "GC\u{200b}-1",
+        "GC\u{feff}-1",
+        "\u{200b}",
     ] {
         assert_eq!(
-            with_card_number(card_number).unwrap(),
-            "IDR",
-            "hazard: card number {card_number:?} mints stored value"
+            refusal_field(with_card_number(card_number)),
+            "card_number",
+            "card number {card_number:?} must refuse at issue"
         );
         assert_ne!(card_number, "GC-1");
     }
 
-    // Controls: the refused set still refuses on `card_number`, and
-    // the plain spelling issues, so the admissions above are the
-    // unenumerated code points, not a blanket Ok.
-    for refused in ["GC\u{200b}-1", "GC\u{feff}-1", "\u{200b}"] {
-        assert_eq!(
-            refusal_field(with_card_number(refused)),
-            "card_number",
-            "enumerated invisible {refused:?} still refuses"
-        );
-    }
+    // Controls: the plain spelling and a visible non-ASCII spelling
+    // still issue, so the refusals above are the invisible class,
+    // not a blanket non-ASCII refusal.
     assert_eq!(with_card_number("GC-1").unwrap(), "IDR");
+    assert_eq!(with_card_number("GC-\u{00e9}1").unwrap(), "IDR");
 }
