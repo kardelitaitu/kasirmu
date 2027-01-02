@@ -12,6 +12,7 @@ import { MoveTableModal } from './MoveTableModal';
 import { MergeTableModal } from './MergeTableModal';
 import { ReservationModal } from './ReservationModal';
 import { TableDetailSummary } from './TableDetailSummary';
+import { TabConflictWarning } from './TabConflictWarning';
 import { useSectionListState } from './useSectionListState';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -2278,36 +2279,12 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           <div className="tables-detail" ref={detailRef} role="dialog" aria-modal="true" aria-label={l10n.getString('tables-detail-label')}>
             <TableDetailSummary table={selected} statusLabel={statusLabel(selected.status)} activeBill={activeBill ?? null} reservation={reservation} l10n={l10n} />
             {activeBill && (() => {
-
               const conflictLease = getConflict(activeBill.id);
               if (!conflictLease) return null;
-              return (
-                <div className="tables-warning-banner" role="alert" data-testid="tables-tab-conflict-banner">
-                  <div className="tables-warning-title">
-                    <Localized id="tables-tab-conflict-warning" vars={{ terminal: conflictLease.terminalName }}>
-                      <span>{conflictLease.terminalName} is currently editing this tab</span>
-                    </Localized>
-                  </div>
-                  <div className="tables-warning-actions">
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      data-testid="tables-tab-takeover-btn"
-                      onClick={async () => {
-                        await forceTakeover(activeBill.id, selected.name);
-                        addToast({
-                          message: l10n.getString('tables-toast-takeover-success', { terminal: conflictLease.terminalName }),
-                          type: 'success',
-                        });
-                      }}
-                    >
-                      <Localized id="tables-tab-takeover">
-                        <span>Take Over Tab</span>
-                      </Localized>
-                    </Button>
-                  </div>
-                </div>
-              );
+              return <TabConflictWarning terminalName={conflictLease.terminalName} onTakeover={async () => {
+                await forceTakeover(activeBill.id, selected.name);
+                addToast({ message: l10n.getString('tables-toast-takeover-success', { terminal: conflictLease.terminalName }), type: 'success' });
+              }} />;
             })()}
 
             {actionError && (
