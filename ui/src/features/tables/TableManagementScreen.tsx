@@ -18,10 +18,11 @@ import { SelectedTableArrangeInspector } from './SelectedTableArrangeInspector';
 import { TableLoadError } from './TableLoadError';
 import { FloorplanTableCard } from './FloorplanTableCard';
 import { TableDetailActions } from './TableDetailActions';
-import { getReservationDetails, mergeReservationDetailsFromCartData } from './tableReservationDetails';
+import { getReservationDetails } from './tableReservationDetails';
 import { parseHeldCartRecord } from './parseHeldCartRecord';
 import { getTableStatusLabel } from './resolveTableStatusLabel';
 import { useSectionListState } from './useSectionListState';
+import { useSelectedReservationDetails } from './useSelectedReservationDetails';
 import type { TableModalState, TableReservationModalState } from './tableModalState';
 import { useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -212,36 +213,12 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     [getTableBill],
   );
 
-  const [selectedReservation, setSelectedReservation] = useState<ReservationDetails | null>(null);
-
-  useEffect(() => {
-    if (!selected || selected.status !== 'reserved' || !sessionToken) {
-      setSelectedReservation(null);
-      return;
-    }
-    const bill = getTableBill(selected.name);
-    if (!bill) {
-      setSelectedReservation(null);
-      return;
-    }
-    const initial = getTableReservation(selected.name);
-    setSelectedReservation(initial);
-    let cancelled = false;
-    const resPromise = getHeldCartScoped(sessionToken, bill.id);
-    if (resPromise && typeof resPromise.then === 'function') {
-      resPromise
-        .then((full) => {
-          if (cancelled || !full || !full.cart_data) return;
-          setSelectedReservation(mergeReservationDetailsFromCartData(full.cart_data, initial));
-        })
-        .catch(() => {
-          // keep initial
-        });
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [selected, sessionToken, getTableBill, getTableReservation]);
+  const selectedReservation = useSelectedReservationDetails(
+    selected,
+    sessionToken,
+    getTableBill,
+    getTableReservation,
+  );
 
   // TBL-07: localized label for a raw status value, with unknown fallback.
   const statusLabel = useCallback(
