@@ -76,6 +76,12 @@ pub fn is_stamped(payload: &str) -> bool {
 /// normalises to empty while [`is_stamped`] called it usable, so
 /// causally identical payloads would take different detector paths.
 pub fn stamp_payload(payload: &str, terminal_id: &str, counter: Counter) -> String {
+    if terminal_id.trim().is_empty()
+        || terminal_id.chars().any(char::is_control)
+        || terminal_id.chars().any(char::is_whitespace)
+    {
+        return payload.to_string();
+    }
     let Ok(mut value) = serde_json::from_str::<Value>(payload) else {
         return payload.to_string();
     };

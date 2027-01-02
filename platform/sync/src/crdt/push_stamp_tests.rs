@@ -9,6 +9,14 @@ fn fields(payload: &str) -> Value {
 }
 
 #[test]
+fn malformed_terminal_identity_leaves_payload_unstamped() {
+    let payload = r#"{"sku":"SKU-A"}"#;
+    for terminal in ["", "   ", "term id", "term\t id", "term\u{7}id"] {
+        assert_eq!(stamp_payload(payload, terminal, 3), payload, "{terminal:?}");
+    }
+}
+
+#[test]
 fn stamping_adds_both_fields_and_keeps_the_originals() {
     let payload = r#"{"sku":"SKU-A","delta":-2}"#;
 
