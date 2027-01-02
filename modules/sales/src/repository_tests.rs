@@ -2740,3 +2740,128 @@ fn duplicate_stored_line_identity_refuses_at_read_door() {
         "expected Validation on `line_position`, got {err:?}"
     );
 }
+
+/// Stored money bounds are unique to the write doors no longer:
+/// the SQLite schema carries no CHECK on `total_minor`,
+/// `unit_minor`, `line_minor`, `tendered_minor`, `discount_percent`
+/// or the tip/service columns, so a row written by a raw import,
+/// a restore, or a sync replay that bypassed settlement can hold
+/// a negative or over-ceiling amount, and `get_sale` presented it
+/// as a sale -- a negative completed total reads as money owed
+/// back, an over-ceiling total poisons every aggregate that sums
+/// it, and a partial base-currency triple is the unproven
+/// conversion the write doors refuse because loyalty reads
+/// `base_total_minor` on its own. The read door must refuse the
+/// same bounds `validate_sale_coherence` delegates to
+/// `validate_sale_charges` on write, while zero (a comped sale)
+/// and the ceiling itself stay legitimate.
+#[test]
+fn get_sale_refuses_stored_money_the_write_doors_refuse() {
+    let cases: [(&str, &str, &str); 13] = [
+        (
+            "negative total",
+            "UPDATE sales SET total_minor = -500 WHERE id = ?1",
+            "total",
+        ),
+        (
+            "over-ceiling total",
+            "UPDATE sales SET total_minor = 1000000000001 WHERE id = ?1",
+            "total",
+        ),
+        (
+            "negative subtotal",
+            "UPDATE sales SET subtotal_minor = -1 WHERE id = ?1",
+            "subtotal",
+        ),
+        (
+            "negative tax total",
+            "UPDATE sales SET tax_total_minor = -1 WHERE id = ?1",
+            "tax_total",
+        ),
+        (
+            "discount above 100",
+            "UPDATE sales SET discount_percent = 101 WHERE id = ?1",
+            "discount_percent",
+        ),
+        (
+            "negative discount",
+            "UPDATE sales SET discount_percent = -1 WHERE id = ?1",
+            "discount_percent",
+        ),
+        (
+            "negative tendered",
+            "UPDATE sales SET tendered_minor = -1 WHERE id = ?1",
+            "tendered_minor",
+        ),
+        (
+            "negative tip",
+            "UPDATE sales SET tip_minor = -1 WHERE id = ?1",
+            "tip_minor",
+        ),
+        (
+            "negative service charge",
+            "UPDATE sales SET service_charge_minor = -1 WHERE id = ?1",
+            "service_charge_minor",
+        ),
+        (
+            "partial base-currency conversion",
+            "UPDATE sales SET base_total_minor = 100 WHERE id = ?1",
+            "tender_rate_millionths",
+        ),
+        (
+            "negative unit price",
+            "UPDATE sale_lines SET unit_minor = -350 WHERE sale_id = ?1",
+            "unit_price",
+        ),
+        (
+            "negative line total",
+            "UPDATE sale_lines SET line_minor = -700 WHERE sale_id = ?1",
+            "line_total",
+        ),
+        (
+            "negative line tax",
+            "UPDATE sale_lines SET tax_minor = -5 WHERE sale_id = ?1",
+            "tax_amount",
+        ),
+    ];
+    for (label, corrupt, expected_field) in cases {
+        let mut conn = fresh();
+        let sale = sample_sale();
+        let tx = conn.transaction().unwrap();
+        SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .unwrap();
+        tx.commit().unwrap();
+        conn.execute(corrupt, params![sale.id]).unwrap();
+
+        let err = SalesRepository::new(&conn)
+            .get_sale(&sale.id)
+            .expect_err("stored money outside the write-door bounds must refuse");
+        assert!(
+            matches!(err, SalesError::Validation { field, .. } if field == expected_field),
+            "{label}: expected Validation on `{expected_field}`, got {err:?}"
+        );
+    }
+
+    // Controls: a zero-money (comped) sale and a total exactly at
+    // the ceiling both stay readable.
+    for total in [0, foundation::money::MAX_MINOR_UNITS] {
+        let mut conn = fresh();
+        let sale = sample_sale();
+        let tx = conn.transaction().unwrap();
+        SalesRepository::new(&tx)
+            .create_sale_tx(&tx, &sale)
+            .unwrap();
+        tx.commit().unwrap();
+        conn.execute(
+            "UPDATE sales SET total_minor = ?2 WHERE id = ?1",
+            params![sale.id, total],
+        )
+        .unwrap();
+        let fetched = SalesRepository::new(&conn)
+            .get_sale(&sale.id)
+            .unwrap()
+            .expect("in-bounds stored money resolves");
+        assert_eq!(fetched.total.minor_units, total);
+    }
+}

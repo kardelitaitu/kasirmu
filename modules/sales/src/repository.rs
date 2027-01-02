@@ -86,6 +86,19 @@ impl<'a> SalesRepository<'a> {
             return Ok(None);
         };
         sale.lines = self.load_lines(id, sale.currency)?;
+        // The stored money must meet the bounds every write door
+        // enforces: the SQLite schema carries no CHECK on the
+        // money columns, so a row a raw import, restore, or sync
+        // replay wrote past settlement can hold a negative or
+        // over-ceiling total, a discount outside 0-100, a negative
+        // tender/tip/service or line amount, or a partial
+        // base-currency conversion, and presenting it hands
+        // consumers a sale no door would have persisted. Judged by
+        // the same delegated standard as the write door, after the
+        // lines load so line money is judged too; the legacy
+        // column fallbacks in `map_sale_row` answer in-bounds
+        // defaults, so a pre-column row still resolves.
+        Self::refuse_unbounded_money(&sale)?;
         Ok(Some(sale))
     }
 
@@ -293,6 +306,20 @@ impl<'a> SalesRepository<'a> {
         Ok(())
     }
 
+    /// Refuse money outside the bounds every settlement door
+    /// enforces, delegated to the core twin's
+    /// `validate_sale_charges` rather than copied, so the read
+    /// door and the write door cannot drift on what bounded
+    /// means.
+    fn refuse_unbounded_money(sale: &Sale) -> Result<(), SalesError> {
+        kasirmu_core::validate_sale_charges(sale).map_err(|e| match e {
+            kasirmu_core::CoreError::Validation { field, message } => {
+                SalesError::Validation { field, message }
+            }
+            other => SalesError::validation("sale", other.to_string()),
+        })
+    }
+
     /// Refuse a sale whose parts disagree with each other, before any row
     /// is written.
     ///
@@ -386,12 +413,7 @@ impl<'a> SalesRepository<'a> {
     /// stamps on a sale that has not completed (an open bill in
     /// progress, a cancelled one) stay legitimate.
     fn validate_sale_coherence(sale: &Sale) -> Result<(), SalesError> {
-        kasirmu_core::validate_sale_charges(sale).map_err(|e| match e {
-            kasirmu_core::CoreError::Validation { field, message } => {
-                SalesError::Validation { field, message }
-            }
-            other => SalesError::validation("sale", other.to_string()),
-        })?;
+        Self::refuse_unbounded_money(sale)?;
         if let Some(method) = &sale.payment_method
             && (method.is_empty()
                 || method.chars().any(char::is_control)
