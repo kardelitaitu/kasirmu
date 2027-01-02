@@ -53,7 +53,7 @@ import {
   sizeForTableShape,
 } from './tableGeometry';
 import { useTableFeatureSettings } from './useTableFeatureSettings';
-import { normalizeReservationModalState, type TableModalState, type TableReservationModalState } from './tableModalState';
+import { createReservationModalState, normalizeReservationModalState, type TableModalState, type TableReservationModalState } from './tableModalState';
 import { useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
 import { useOptionalSettings } from '@/contexts/SettingsContext';
@@ -1911,7 +1911,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
               onSelectTable={() => { onSelectTable?.(selected.name); closeDetail(); }}
               onSeatReservedGuests={() => void handleSeatReservedGuests(selected)}
               onActivateStatus={() => { if (selected.status === 'occupied' && activeBill) setShowReleaseConfirm(true); else void statusAction(selected); }}
-              onReserve={() => setReserveModal({ table: selected, guestName: '', phone: '', partySize: selected.capacity || 4, time: '', notes: '' })}
+              onReserve={() => setReserveModal(createReservationModalState(selected))}
               onMarkCleaned={() => void handleQuickMarkCleaned(selected)}
               onQuickSeat={(size) => void handleQuickSeatWalkin(selected, size)}
               onPrintBill={() => void handlePrintBillForTable(selected)}
