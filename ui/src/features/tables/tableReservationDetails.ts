@@ -1,5 +1,36 @@
 import type { HeldCartRow } from '@/api/sales';
 
+export interface ReservationCartInput {
+  guestName: string;
+  phone: string;
+  partySize: number;
+  time: string;
+  notes: string;
+  tableName: string;
+}
+
+export function reservationCartData(input: ReservationCartInput): {
+  lines: never[];
+  customerName: string;
+  phone: string;
+  partySize: number;
+  reservationTime: string;
+  notes: string;
+  isReservation: true;
+  tableNumber: string;
+} {
+  return {
+    lines: [],
+    customerName: input.guestName,
+    phone: input.phone,
+    partySize: input.partySize,
+    reservationTime: input.time,
+    notes: input.notes,
+    isReservation: true,
+    tableNumber: input.tableName,
+  };
+}
+
 export interface ReservationDetails {
   guestName: string;
   phone?: string | undefined;

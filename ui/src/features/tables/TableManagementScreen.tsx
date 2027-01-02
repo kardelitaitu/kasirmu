@@ -43,6 +43,7 @@ import { TableLoadError } from './TableLoadError';
 import { FloorplanTableCard } from './FloorplanTableCard';
 import { TableDetailActions } from './TableDetailActions';
 import { combinedGuestCount, heldCartLines, parseHeldCartRecord } from './parseHeldCartRecord';
+import { reservationCartData } from './tableReservationDetails';
 import { useSectionListState } from './useSectionListState';
 import { useSelectedReservationDetails } from './useSelectedReservationDetails';
 import { useTableRealtimeSync } from './useTableRealtimeSync';
@@ -863,14 +864,14 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         const notes = reserveModal.notes.trim();
 
         const reservationPayload = {
-          lines: [],
-          customerName: guestName,
-          phone,
-          partySize,
-          reservationTime: time,
-          notes,
-          isReservation: true,
-          tableNumber: table.name,
+          ...reservationCartData({
+            guestName,
+            phone,
+            partySize,
+            time,
+            notes,
+            tableName: table.name,
+          }),
         };
 
         const label = reservationBillLabel(table.name, guestName, time, partySize);
