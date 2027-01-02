@@ -36,7 +36,7 @@ import {
   adjustTableSize,
   moveTableFromPointer,
   resizeTableFromPointer,
-  sizeForTableShape,
+  tableSizeForShape,
   tableSizeFromRecord,
 } from './tableGeometry';
 import { useTableFeatureSettings } from './useTableFeatureSettings';
@@ -1182,11 +1182,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     if (!sessionToken || !arrangeSelectedTableId) return;
     const currentTable = tablesRef.current.find((item) => item.id === arrangeSelectedTableId);
     if (!currentTable) return;
-    const { width: w, height: h } = sizeForTableShape(
-      newShape,
-      tableSizeFromRecord(currentTable).width,
-      tableSizeFromRecord(currentTable).height,
-    );
+    const { width: w, height: h } = tableSizeForShape(currentTable, newShape);
     const updated: Table = { ...currentTable, shape: newShape, width: w, height: h };
     const nextCollections = replaceTableInCollections(tables, tablePool, updated);
     setTables(nextCollections.tables);

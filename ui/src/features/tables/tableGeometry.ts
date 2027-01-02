@@ -55,6 +55,14 @@ export function sizeForTableShape(shape: string, width: number, height: number):
   return { width: nextWidth, height: nextHeight };
 }
 
+export function tableSizeForShape(
+  record: { width?: number | null; height?: number | null },
+  shape: string,
+): TableArrangeSize {
+  const size = tableSizeFromRecord(record);
+  return sizeForTableShape(shape, size.width, size.height);
+}
+
 export function adjustTableSize(shape: string, width: number, height: number, deltaWidth: number, deltaHeight: number): TableArrangeSize {
   let nextWidth = Math.max(6, Math.min(40, width + deltaWidth));
   let nextHeight = Math.max(6, Math.min(40, height + deltaHeight));
