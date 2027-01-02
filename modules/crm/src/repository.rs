@@ -206,6 +206,19 @@ impl<'a> CrmRepository<'a> {
     /// RTRIM`) would resolve the row — loyalty points and lifetime
     /// spend included — that the exact spelling alone may name.
     ///
+    /// A live row beside an erased twin refuses the same way, the
+    /// read twin of the create door's erased-id refusal: filtering
+    /// tombstones out before judging multiplicity presented the live
+    /// row — balances included — for an id erasure retired
+    /// permanently, whenever a rebuilt/restored table without the
+    /// primary key held both rows. Any erased row beside a live one
+    /// retires the identity in either scan order; an erased row
+    /// alone still reads absent above. `LIMIT 2` still decides
+    /// every presentation: a single live row is returned only when
+    /// no second matching row exists at all, so no erased twin can
+    /// hide behind the limit, and two erased rows ahead of a live
+    /// third read absent rather than presenting its balance.
+    ///
     /// More than one live row carrying the id refuses as an ambiguous
     /// identity, the twin of the terminal lookup: the id column is
     /// the primary key, so duplicates mean the table was
@@ -216,10 +229,23 @@ impl<'a> CrmRepository<'a> {
     /// which is all the ambiguity verdict needs.
     pub fn get_customer(&self, id: &str) -> Result<Option<Customer>, CrmError> {
         let rows = self.ns.own().query_try(
-            "SELECT id, name, email, phone, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at
-             FROM customers WHERE id = ?1 COLLATE BINARY AND erased_at IS NULL LIMIT 2",
+            "SELECT id, name, email, phone, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at, erased_at
+             FROM customers WHERE id = ?1 COLLATE BINARY LIMIT 2",
             rusqlite::params![id],
-            |row| -> Result<Customer, CrmError> {
+            |row| -> Result<Option<Customer>, CrmError> {
+                // NULL is the only live spelling of `erased_at`: any
+                // non-NULL value (blank, BLOB, number) is a tombstone,
+                // judged as a raw value exactly as the create door
+                // judges it. A tombstone's scrubbed fields are never
+                // decoded — they may not satisfy the live-row
+                // projections below, and they must not turn an
+                // erased-only read from absent into an error.
+                if !matches!(
+                    row.get::<_, rusqlite::types::Value>(10)?,
+                    rusqlite::types::Value::Null
+                ) {
+                    return Ok(None);
+                }
                 // A non-text stored contact (a BLOB in a TEXT column)
                 // is unparseable contact data, so it projects absent
                 // under the same contract as invalid text rather than
@@ -364,7 +390,7 @@ impl<'a> CrmRepository<'a> {
                 let total_spent_minor =
                     stored_balance(row, 5, "total_spent_minor", &customer_id)?;
                 let notes = stored_text(row, 7, "notes")?;
-                Ok(Customer {
+                Ok(Some(Customer {
                     id: customer_id,
                     name,
                     email,
@@ -375,16 +401,25 @@ impl<'a> CrmRepository<'a> {
                     notes,
                     created_at,
                     updated_at,
-                })
+                }))
             },
         )?;
-        if rows.len() > 1 {
+        let erased_twin = rows.iter().any(Option::is_none);
+        let mut live = rows.into_iter().flatten();
+        let first = live.next();
+        if live.next().is_some() {
             return Err(CrmError::validation(
                 "id",
                 format!("customer id {id} matches more than one row; identity is ambiguous"),
             ));
         }
-        Ok(rows.into_iter().next())
+        if erased_twin && first.is_some() {
+            return Err(CrmError::validation(
+                "id",
+                format!("customer {id} has been erased and its id cannot be reused"),
+            ));
+        }
+        Ok(first)
     }
 
     /// Insert a customer inside a transaction.
