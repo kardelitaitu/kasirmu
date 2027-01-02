@@ -244,3 +244,62 @@ fn audit_retention_tier_legacy_one_time_row_needs_active_to_purge() {
         );
     }
 }
+
+#[test]
+fn audit_retention_tier_date_lapsed_paid_row_skips_the_sweep() {
+    // The clock-driven twin of the paused-paid pin above: the row
+    // still SAYS `active`, but its expiry is long past the tier's
+    // offline grace window, so the effective tier projects to Free
+    // while the lifecycle state is Expired. That projection is a
+    // lapsed paid merchant, not a Free subscriber -- handing it to
+    // the sweep would purge the whole audit log the paid window
+    // retained. A malformed or empty expiry is the same refusal:
+    // unreadable date data must never authorise purge-all either.
+    // This holds in every profile (in release the sentinel-stamped
+    // fixture row does not verify at all, which also refuses).
+    for expires_at in ["2020-01-01T00:00:00Z", "not-a-date", ""] {
+        let conn = provisioned_db();
+        conn.execute(
+            "UPDATE tenant_subscription
+                 SET tier_key = 'premium', status = 'active',
+                     expires_at = ?1
+                 WHERE tenant_id = 'default'",
+            rusqlite::params![expires_at],
+        )
+        .unwrap();
+        let store = kasirmu_core::db::Store::new(&conn);
+
+        assert_eq!(
+            audit_retention_tier(&store),
+            None,
+            "paid row with expires_at {expires_at:?} must not authorise the purge-all sweep"
+        );
+    }
+
+    // The boundary on the other side: expiry one day ago is inside
+    // Premium's 30-day offline grace, so the merchant still holds
+    // the paid retention window and the sweep must keep running
+    // under Premium -- a gate that skipped every past-expiry row
+    // would silently stop enforcing the window during grace.
+    let conn = provisioned_db();
+    conn.execute(
+        "UPDATE tenant_subscription
+             SET tier_key = 'premium', status = 'active',
+                 expires_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-1 day')
+             WHERE tenant_id = 'default'",
+        [],
+    )
+    .unwrap();
+    let store = kasirmu_core::db::Store::new(&conn);
+
+    let expected = if paid_stamp_reaches_gate() {
+        Some(kasirmu_core::SubscriptionTier::Premium)
+    } else {
+        None
+    };
+    assert_eq!(
+        audit_retention_tier(&store),
+        expected,
+        "paid row inside its grace window must sweep under Premium or not at all"
+    );
+}
