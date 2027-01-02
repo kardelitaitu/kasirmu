@@ -759,7 +759,7 @@ func midtransProvision(app core.App, n midtransNotification) error {
 				return fmt.Errorf("no checkout intent for order %s and no known subscription — refusing to mint from amount alone", n.OrderID)
 			}
 		}
-		email = strings.TrimSpace(n.CustomField2)
+		email = normalizeEmail(n.CustomField2)
 		if email == "" {
 			return fmt.Errorf("cannot resolve buyer email for transaction %s (custom_field2 empty — checkout must embed it)", n.OrderID)
 		}
@@ -1068,7 +1068,7 @@ func midtransCaptureRevenue(app core.App, n midtransNotification) {
 		}
 	}
 	if tenant == nil {
-		email := strings.TrimSpace(n.CustomField2)
+		email := normalizeEmail(n.CustomField2)
 		if email == "" {
 			return
 		}
@@ -1140,7 +1140,7 @@ func midtransCaptureAdjustment(app core.App, n midtransNotification) {
 		return
 	}
 	tenantID := ""
-	email := strings.TrimSpace(n.CustomField2)
+	email := normalizeEmail(n.CustomField2)
 	if email != "" {
 		if tenant, err := app.FindFirstRecordByData("tenants", "email", email); err == nil && tenant != nil {
 			tenantID = tenant.Id

@@ -1555,6 +1555,12 @@ func mustParseTime(s string) time.Time {
 // buyers usually have, but the flag's meaning is "proved inbox ownership via
 // verify-otp").
 func upsertTenantByEmail(app core.App, email, phone, provider string) (*core.Record, error) {
+	// Canonicalise at this shared boundary, not per caller: tenants are
+	// stored lowercased (normalizeEmail), and a caller that hands over
+	// a mixed-case or padded address (the Midtrans legacy path did)
+	// missed the stored row and minted a second tenant for the same
+	// buyer — or failed the email-field validation outright on padding.
+	email = normalizeEmail(email)
 	tenant, err := app.FindFirstRecordByData("tenants", "email", email)
 	if err == nil {
 		return reloadTenantBackfillingPhone(app, tenant, email, phone, provider)
