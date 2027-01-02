@@ -9,8 +9,10 @@ next: none | perf: N/A
 //! An `.kasirpkg` file is a zip archive containing:
 //!
 //! - `manifest.json` — required, validates against module manifest schema
-//! - `*.lua` files — Lua scripts
-//! - `*.sql` files — SQLite migration scripts
+//! - `*.lua` files — Lua scripts (extension matched in any ASCII
+//!   case, as the Lua loader matches it: `Main.LUA` is a script,
+//!   never a silently-skipped other file)
+//! - `*.sql` files — SQLite migration scripts (same case rule)
 //!
 //! # Example
 //!
@@ -220,6 +222,27 @@ fn last_component(path: &str) -> &str {
         Some((_, last)) => last,
         None => path,
     }
+}
+
+/// Whether `filename` carries `extension` (spelled with its dot, e.g.
+/// `.lua`) in any ASCII case.
+///
+/// Classification must not depend on extension case: the Lua loader
+/// treats `.LUA`/`.Lua` as scripts because merchants copy plugin
+/// folders from case-insensitive filesystems, so a package entry
+/// classified `Other` here for its uppercase extension would install
+/// with its rule silently absent -- `scripts()` would not list it
+/// and the flattening extractor would not write it, behind a
+/// successful open. One helper feeds both the entry classification
+/// and the flattened-collision tracking below, so the two doors
+/// cannot drift: a case-variant pair (`a/Run.LUA` beside `b/run.lua`)
+/// is tracked as two scripts flattening to one file and refused,
+/// exactly like the lowercase pair. Byte comparison, so a multibyte
+/// filename cannot split a character at the extension boundary.
+fn has_extension_ignore_ascii_case(filename: &str, extension: &str) -> bool {
+    let name = filename.as_bytes();
+    let ext = extension.as_bytes();
+    name.len() >= ext.len() && name[name.len() - ext.len()..].eq_ignore_ascii_case(ext)
 }
 
 /// Parse `manifest.json` refusing duplicate object keys at any depth
@@ -603,9 +626,9 @@ impl KasirpkArchive {
                     "manifest lookalike entry '{name}' — rejected"
                 )));
             }
-            let flattened = if filename.ends_with(".lua") {
+            let flattened = if has_extension_ignore_ascii_case(filename, ".lua") {
                 Some(&mut flattened_scripts)
-            } else if filename.ends_with(".sql") {
+            } else if has_extension_ignore_ascii_case(filename, ".sql") {
                 Some(&mut flattened_migrations)
             } else {
                 None
@@ -685,9 +708,9 @@ impl KasirpkArchive {
                     .map_err(|e| PluginError::Archive(format!("invalid manifest.json: {e}")))?;
                 parsed_manifest = Some(value.clone());
                 KasirpkEntry::Manifest(value)
-            } else if filename.ends_with(".lua") {
+            } else if has_extension_ignore_ascii_case(&filename, ".lua") {
                 KasirpkEntry::Script(filename.clone())
-            } else if filename.ends_with(".sql") {
+            } else if has_extension_ignore_ascii_case(&filename, ".sql") {
                 KasirpkEntry::Migration(filename.clone())
             } else {
                 KasirpkEntry::Other(filename.clone())
