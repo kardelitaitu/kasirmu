@@ -276,7 +276,9 @@ fn terminal_connection_with_simulation(
             address: address.to_owned(),
         });
     }
-    match (row.connection_type.as_str(), row.transport.as_str()) {
+    let connection_type = row.connection_type.trim().to_ascii_lowercase();
+    let transport = row.transport.trim().to_ascii_lowercase();
+    match (connection_type.as_str(), transport.as_str()) {
         ("wired", "serial" | "usb") => Some(TerminalConnection::Wired {
             port: address.to_owned(),
             baud: kasirmu_hal::drivers::edc::wired::DEFAULT_BAUD,

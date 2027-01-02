@@ -764,6 +764,19 @@ fn simulator_spelling_is_case_and_padding_insensitive() {
 }
 
 #[test]
+fn padded_case_insensitive_wired_pair_maps_to_a_terminal() {
+    // Connection fields come from editable persisted settings; padding and
+    // capitalization must not turn a valid serial terminal into a rejection.
+    assert_eq!(
+        terminal_connection(&row("t-1", " WIRED ", " SERIAL ", "  COM3  ")),
+        Some(kasirmu_hal::bootstrap::TerminalConnection::Wired {
+            port: "COM3".into(),
+            baud: kasirmu_hal::drivers::edc::wired::DEFAULT_BAUD,
+        })
+    );
+}
+
+#[test]
 fn whitespace_around_the_address_is_trimmed_before_mapping() {
     // Addresses are operator-typed; padding must not turn a serial port
     // into a different port name, nor hide the loopback prefix.
