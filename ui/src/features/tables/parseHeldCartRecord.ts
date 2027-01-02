@@ -11,6 +11,40 @@ export function heldCartLines(record: HeldCartRecord): unknown[] {
   return Array.isArray(record['lines']) ? record['lines'] : [];
 }
 
+export interface SeatedCartRecord {
+  lines: unknown[];
+  customerName: string;
+  tableNumber: string;
+  orderType: 'dine_in';
+  guestCount?: string;
+  partySize?: number;
+  notes?: string;
+  phone?: string;
+}
+
+export function seatedCartRecord(
+  lines: unknown[],
+  customerName: string,
+  tableNumber: string,
+  metadata: {
+    guestCount?: string | undefined;
+    partySize?: number | undefined;
+    notes?: string | undefined;
+    phone?: string | undefined;
+  },
+): SeatedCartRecord {
+  return {
+    lines,
+    customerName,
+    tableNumber,
+    orderType: 'dine_in',
+    ...(metadata.guestCount ? { guestCount: metadata.guestCount } : {}),
+    ...(metadata.partySize ? { partySize: metadata.partySize } : {}),
+    ...(metadata.notes ? { notes: metadata.notes } : {}),
+    ...(metadata.phone ? { phone: metadata.phone } : {}),
+  };
+}
+
 export function combinedGuestCount(source?: string, destination?: string): string | undefined {
   const sourcePax = parseInt(source || '', 10);
   if (Number.isNaN(sourcePax) || sourcePax <= 0) return undefined;

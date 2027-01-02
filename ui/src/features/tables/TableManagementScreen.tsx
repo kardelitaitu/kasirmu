@@ -42,7 +42,7 @@ import { SelectedTableArrangeInspector } from './SelectedTableArrangeInspector';
 import { TableLoadError } from './TableLoadError';
 import { FloorplanTableCard } from './FloorplanTableCard';
 import { TableDetailActions } from './TableDetailActions';
-import { combinedGuestCount, heldCartLines, parseHeldCartRecord } from './parseHeldCartRecord';
+import { combinedGuestCount, heldCartLines, parseHeldCartRecord, seatedCartRecord } from './parseHeldCartRecord';
 import { reservationCartData } from './tableReservationDetails';
 import { useSectionListState } from './useSectionListState';
 import { useSelectedReservationDetails } from './useSelectedReservationDetails';
@@ -1003,16 +1003,12 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
           if (typeof data['notes'] === 'string') resNotes = data['notes'];
           if (typeof data['phone'] === 'string') resPhone = data['phone'];
           const customerName = reservationBill.customer_name || '';
-          const seatedPayload = {
-            lines: resLines,
-            customerName,
-            tableNumber: table.name,
-            orderType: 'dine_in',
-            ...(resGuestCount ? { guestCount: resGuestCount } : {}),
-            ...(resPartySize ? { partySize: resPartySize } : {}),
-            ...(resNotes ? { notes: resNotes } : {}),
-            ...(resPhone ? { phone: resPhone } : {}),
-          };
+          const seatedPayload = seatedCartRecord(resLines, customerName, table.name, {
+            guestCount: resGuestCount,
+            partySize: resPartySize,
+            notes: resNotes,
+            phone: resPhone,
+          });
           // CREATE FIRST, DELETE SECOND — the same fix as handleConfirmMoveTable and
           // handleConfirmMergeTable above, on the third handler in this file that
           // replaces a held cart.
