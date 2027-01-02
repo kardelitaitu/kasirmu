@@ -96,7 +96,7 @@ pub fn update_status(
 /// # Errors
 ///
 /// Returns [`KitchenError::Validation`] when a target instance id is
-/// blank or padded — it names no display, so the ticket would be
+/// blank, padded or invisible-only — it names no display, so the ticket would be
 /// created unreachable and the paid sale would never fire — or when
 /// `store_id` is blank, padded, control-bearing or invisible-only:
 /// it is stamped verbatim onto the ticket, where the daily counter,
@@ -133,6 +133,18 @@ pub fn create_from_sale(
     })?;
     if let Some(targets) = runtime_targets {
         for target in targets {
+            // Invisible-only supplement, twin of the store stamp
+            // above: a zero-width target is neither whitespace nor
+            // control, so the identity gate alone stamped the paid
+            // ticket for a display that cannot exist.
+            if foundation::identity::is_blank_identity(target) {
+                return Err(KitchenError::Validation {
+                    field: "target_instance_id",
+                    message:
+                        "target_instance_id must not be empty or contain whitespace/control characters"
+                            .to_owned(),
+                });
+            }
             foundation::identity::validate_identity("target_instance_id", target).map_err(|e| {
                 KitchenError::Validation {
                     field: e.field,
