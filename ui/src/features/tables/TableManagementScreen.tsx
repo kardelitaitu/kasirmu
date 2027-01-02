@@ -26,6 +26,7 @@ import { TableEditDeleteActions } from './TableEditDeleteActions';
 import { CloseTableDetailAction } from './CloseTableDetailAction';
 import { TableActionError } from './TableActionError';
 import { TableArrangeInspector } from './TableArrangeInspector';
+import { TableLoadError } from './TableLoadError';
 import { useSectionListState } from './useSectionListState';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -2047,34 +2048,9 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
         <TableStatusLegend statusLabel={statusLabel} />
       )}
 
-      {error && (
-        <div className="tables-error" role="alert">
-          <span className="tables-error-text">
-            <Localized id="tables-load-error">Could not load the floor plan.</Localized>
-            {error && <span className="tables-error-detail">{error}</span>}
-          </span>
-          <Button variant="primary" size="sm" onClick={retry}>
-            <Localized id="retry">Retry</Localized>
-          </Button>
-        </div>
-      )}
+      {error && <TableLoadError messageId="tables-load-error" detail={error} onRetry={retry} />}
 
-      {/* A bills-only failure: the floor plan loaded, so this must NOT claim the
-          plan failed — but it must stop the empty tab list from reading as
-          "every table is free". Non-blocking: the cashier can still see the
-          plan while choosing to retry. */}
-      {billsUnknown && !error && (
-        <div className="tables-error" role="alert">
-          <span className="tables-error-text">
-            <Localized id="tables-bills-unknown">
-              Could not check which tables have an open tab.
-            </Localized>
-          </span>
-          <Button variant="primary" size="sm" onClick={retry}>
-            <Localized id="retry">Retry</Localized>
-          </Button>
-        </div>
-      )}
+      {billsUnknown && !error && <TableLoadError messageId="tables-bills-unknown" onRetry={retry} />}
 
       <div
         ref={floorplanRef}
