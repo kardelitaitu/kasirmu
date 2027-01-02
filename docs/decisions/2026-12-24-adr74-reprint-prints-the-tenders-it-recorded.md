@@ -37,7 +37,7 @@ The true data exists — the `payments` table and `Store::list_payments_for_sale
 `list_payments_for_sale` has no bridge caller. **Corrected 2026-12-24:** an earlier draft named two
 more screens as inheriting the fabrication; re-reading them, neither does — `TableManagementScreen`
 prints a *pre-checkout bill* with no tender rows at all
-(`buildPreCheckoutBillReceipt`, `ui/src/features/tables/TableManagementScreen.tsx:714-720`), and
+(`buildPreCheckoutBillReceipt`, `ui/src/features/tables/TableManagementScreen.tsx:761-786`), and
 `RestaurantReceiptsScreen:933-960` prints a hardcoded **sample** receipt from the settings screen, not
 a sale. `handleReprint` is the only fabricating reprint path.
 
