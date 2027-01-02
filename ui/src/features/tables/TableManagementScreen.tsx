@@ -81,7 +81,7 @@ import { useTableConflict } from './useTableConflict';
 import { useTableDetailViewModel } from './useTableDetailViewModel';
 import { buildTableBillReceipt } from './tableBillReceipt';
 import { persistOptimisticTableEdit } from './persistOptimisticTableEdit';
-import { buildArrangeGeometryUpdate } from './tableArrangeOperations';
+import { buildArrangeCollectionsUpdate, buildArrangeGeometryUpdate } from './tableArrangeOperations';
 import { mergePriceConflict, MERGE_PRICE_CONFLICT_IDS, readHeldCartPriceSettings } from './heldCartMergePricing';
 import { combinedIncludedTaxMinor, heldCartCurrency } from './tableReceiptAmounts';
 import { buildTableTransferHoldArgs } from './tableTransferPayload';
@@ -1183,7 +1183,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     if (!currentTable) return;
     const { width: w, height: h } = tableSizeForShape(currentTable, newShape);
     const updated = buildArrangeGeometryUpdate(currentTable, { shape: newShape, width: w, height: h });
-    const nextCollections = replaceTableInCollections(tables, tablePool, updated);
+    const nextCollections = buildArrangeCollectionsUpdate(tables, tablePool, updated);
     setTables(nextCollections.tables);
     setTablePool(nextCollections.tablePool);
     // Mirror synchronously (see handleAdjustArrangeSize): a second inspector
@@ -1208,7 +1208,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       deltaH,
     );
     const updated = buildArrangeGeometryUpdate(currentTable, { shape: currentTable.shape, width: newW, height: newH });
-    const nextCollections = replaceTableInCollections(tables, tablePool, updated);
+    const nextCollections = buildArrangeCollectionsUpdate(tables, tablePool, updated);
     setTables(nextCollections.tables);
     setTablePool(nextCollections.tablePool);
     // Mirror the optimistic step into tablesRef NOW, not on the re-render
