@@ -504,13 +504,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
     try {
       const full = await getHeldCartScoped(sessionToken, activeBill.id);
       if (!full) throw new Error('Held cart not found');
-      let parsed: { lines?: unknown[] } = {};
-      try {
-        parsed = JSON.parse(full.cart_data);
-      } catch {
-        parsed = {};
-      }
-      const cartLines = (Array.isArray(parsed.lines) ? parsed.lines : []) as CartLine[];
+      const parsed = parseHeldCartRecord(full.cart_data) ?? {};
+      const cartLines = (Array.isArray(parsed['lines']) ? parsed['lines'] : []) as CartLine[];
       // THE ROWS THE STORED TOTAL WAS BUILT FROM (FLOOR-PLAN-BILL-UNEXPLAINED-TOTAL-01).
       // A held cart exposes one money field — `total_minor` — so this bill used to print
       // SUBTOTAL = TOTAL and leave a discounted or service-charged tab looking like a
