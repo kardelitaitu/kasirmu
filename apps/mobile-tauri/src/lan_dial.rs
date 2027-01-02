@@ -177,10 +177,23 @@ pub(crate) fn server_addr_from_read<E>(
 /// path, userinfo, interior whitespace/control, a hostname with an
 /// empty DNS label (a leading or doubled dot -- no resolver answers
 /// a name with a zero-length label; a single trailing dot is a
-/// legitimate fully-qualified name and dials), or unbracketed
-/// IPv6 (which `TcpStream::connect` splits at the last colon and
-/// resolves as a hostname) can never connect, however long the
-/// client retries it.
+/// legitimate fully-qualified name and dials), an all-numeric host
+/// that is not a canonical IPv4 quad, or unbracketed IPv6 (which
+/// `TcpStream::connect` splits at the last colon and resolves as a
+/// hostname) can never connect, however long the client retries it.
+/// The all-numeric rule covers two failures with one grammar: an
+/// octet-overflow typo (`192.168.1.999`) names no host at all -- an
+/// all-numeric top label is not a DNS name -- while the shorthand
+/// (`192.168.1`, `192.168.257`), single-integer (`3232235777`) and
+/// leading-zero (`010.0.0.1`) forms are read inet_aton-style by
+/// `getaddrinfo`, dialling a different host than the stored digits
+/// name (and not even the same different host on every resolver:
+/// `010.0.0.1` is decimal to one, octal to another). On an unset-key
+/// LAN that is cleartext KDS/table/CRDT traffic to an unintended
+/// peer; on a keyed LAN it is a handshake that can never succeed
+/// against the desktop the operator meant. A trailing dot does not
+/// rescue a numeric host either: `192.168.1.50.` is neither the
+/// quad nor a name any resolver answers.
 fn dialable_server_addr(addr: &str) -> bool {
     fn dialable_port(port: &str) -> bool {
         !port.is_empty()
@@ -204,8 +217,21 @@ fn dialable_server_addr(addr: &str) -> bool {
             // One trailing dot is the FQDN root label; every label
             // before it must be non-empty.
             let labels = host.strip_suffix('.').unwrap_or(host);
-            !labels.is_empty()
-                && labels.split('.').all(|label| !label.is_empty())
+            let labels: Vec<&str> = labels.split('.').collect();
+            // An all-numeric host dials only as a canonical IPv4
+            // quad: four decimal octets, no leading zero unless
+            // the octet is zero itself, and no trailing dot. Every
+            // other all-numeric form is refused above.
+            let numeric_host = labels
+                .iter()
+                .all(|label| label.bytes().all(|b| b.is_ascii_digit()));
+            let canonical_quad = labels.len() == 4
+                && !host.ends_with('.')
+                && labels.iter().all(|octet| {
+                    (octet.len() == 1 || !octet.starts_with('0')) && octet.parse::<u8>().is_ok()
+                });
+            !labels.iter().any(|label| label.is_empty())
+                && (!numeric_host || canonical_quad)
                 && !host.contains(['/', '\\', '@', '#', '?', '[', ']'])
                 && dialable_port(port)
         }
