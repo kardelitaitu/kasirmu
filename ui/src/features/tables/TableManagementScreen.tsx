@@ -23,7 +23,7 @@ import {
 } from './tableStateOperations';
 import { SelectedTableArrangeInspector } from './SelectedTableArrangeInspector';
 import { TableLoadError } from './TableLoadError';
-import { FloorplanTableCard } from './FloorplanTableCard';
+import { FloorplanTableList } from './FloorplanTableList';
 import { TableDetailOverlay } from './TableDetailOverlay';
 import { TableManagementModals } from './TableManagementModals';
 import { combinedGuestCount, heldCartLines, parseHeldCartRecord, reservationSeatMetadata, seatedCartRecord, walkInCartRecord } from './parseHeldCartRecord';
@@ -1375,29 +1375,24 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       >
         <FloorplanState loading={loading} hasTables={tables.length > 0} showEmpty={showEmpty} selectedSection={section} onAddTable={openAddTableModal} onShowAll={() => setSection(null)} />
 
-        {!showEmpty && visibleTables.map((table) => {
-          const bill = getTableBill(table.name);
-          const arrangeSelected = arrangeMode && arrangeSelectedTableId === table.id;
-          return <FloorplanTableCard
-            key={table.id}
-            table={table}
-            bill={bill}
-            arrangeMode={arrangeMode}
-            arrangeSelected={arrangeSelected}
-            dragging={draggingTableId === table.id}
-            pending={pendingId === table.id}
-            l10n={l10n}
-            onOpen={() => openDetail(table)}
-            onSelectArrange={() => setArrangeSelectedTableId(table.id)}
-            onContextMenu={(event) => { event.preventDefault(); if (!arrangeMode) openDetail(table); }}
-            onPointerDown={(event) => handlePointerDownTable(event, table)}
-            onPointerMove={(event) => handlePointerMoveTable(event, table)}
-            onPointerUp={(event) => void handlePointerUpTable(event, table)}
-            onResizePointerDown={(event) => handlePointerDownResize(event, table)}
-            onResizePointerMove={(event) => handlePointerMoveResize(event, table)}
-            onResizePointerUp={(event) => void handlePointerUpResize(event, table)}
-          />;
-        })}
+        {!showEmpty && <FloorplanTableList
+          visibleTables={visibleTables}
+          getTableBill={getTableBill}
+          arrangeMode={arrangeMode}
+          arrangeSelectedTableId={arrangeSelectedTableId}
+          draggingTableId={draggingTableId}
+          pendingId={pendingId}
+          l10n={l10n}
+          onOpen={openDetail}
+          onSelectArrange={(table) => setArrangeSelectedTableId(table.id)}
+          onContextMenu={(event, table) => { event.preventDefault(); if (!arrangeMode) openDetail(table); }}
+          onPointerDown={handlePointerDownTable}
+          onPointerMove={handlePointerMoveTable}
+          onPointerUp={(event, table) => void handlePointerUpTable(event, table)}
+          onResizePointerDown={handlePointerDownResize}
+          onResizePointerMove={handlePointerMoveResize}
+          onResizePointerUp={(event, table) => void handlePointerUpResize(event, table)}
+        />}
 
         <SelectedTableArrangeInspector
           enabled={arrangeMode}
