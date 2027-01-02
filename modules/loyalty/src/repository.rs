@@ -188,11 +188,11 @@ impl<'a> LoyaltyRepository<'a> {
             },
         )?;
         if rows.len() > 1 {
+            // Never echo the card number: it is the sole bearer
+            // credential, and this error is exactly what a caller logs.
             return Err(LoyaltyError::validation(
                 "card_number",
-                format!(
-                    "card number {card_number} matches more than one row; identity is ambiguous"
-                ),
+                "card number matches more than one row; identity is ambiguous",
             ));
         }
         Ok(rows.into_iter().next())

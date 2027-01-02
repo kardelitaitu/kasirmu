@@ -2023,3 +2023,53 @@ fn duplicate_identity_rows_refuse_at_both_balance_doors() {
     assert_eq!(card.current_balance_minor, 7_000);
     assert_eq!(card.initial_balance_minor, 7_000);
 }
+
+// ── Bug: the duplicate-card refusal echoed the bearer credential ─────
+//
+// `card_number` is the sole bearer credential (foundation's GiftCard
+// Debug redacts it for exactly this reason), yet the ambiguous-identity
+// refusal at this door embedded the presented number verbatim in the
+// error message — so any caller logging or reporting the error with
+// `{}` or `{:?}` wrote a spendable credential to the log, readable by
+// anyone with log access who never held the card. The refusal must
+// name the field, never the credential.
+#[test]
+fn duplicate_card_refusal_never_echoes_the_card_number() {
+    let conn = fresh();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = OFF; DROP TABLE gift_cards;
+         CREATE TABLE gift_cards (
+             id TEXT, card_number TEXT,
+             initial_balance_minor INTEGER NOT NULL DEFAULT 0,
+             current_balance_minor INTEGER NOT NULL DEFAULT 0,
+             currency TEXT NOT NULL DEFAULT 'IDR',
+             status TEXT NOT NULL DEFAULT 'active',
+             issued_to TEXT NOT NULL DEFAULT '',
+             issue_date TEXT NOT NULL, expiry_date TEXT,
+             created_by TEXT, updated_at TEXT NOT NULL
+         );
+         INSERT INTO gift_cards
+             (id, card_number, initial_balance_minor, current_balance_minor,
+              currency, status, issued_to, issue_date, updated_at)
+         VALUES
+             ('gc-secret-a', 'GC-SECRET-CREDENTIAL-4242', 5000, 5000, 'IDR', 'active', '', '2025-01-01', '2025-01-01'),
+             ('gc-secret-b', 'GC-SECRET-CREDENTIAL-4242', 999999, 999999, 'IDR', 'active', '', '2025-01-01', '2025-01-01');",
+    )
+    .unwrap();
+    let repo = LoyaltyRepository::new(&conn);
+    let err = repo
+        .get_gift_card_by_number("GC-SECRET-CREDENTIAL-4242")
+        .unwrap_err();
+    assert!(
+        matches!(err, LoyaltyError::Validation { field, .. } if field == "card_number"),
+        "duplicate card rows must refuse as ambiguous identity, got {err:?}"
+    );
+    assert!(
+        !format!("{err}").contains("GC-SECRET-CREDENTIAL-4242"),
+        "error Display must never echo the bearer card number"
+    );
+    assert!(
+        !format!("{err:?}").contains("GC-SECRET-CREDENTIAL-4242"),
+        "error Debug must never echo the bearer card number"
+    );
+}
