@@ -61,9 +61,10 @@ Implements `foundation::contracts::Module`. The lifecycle hooks are currently **
 
 `dependencies()` returns `&["crm", "giftcards"]` (`src/lib.rs:98`), matching
 `manifest.json`; `loyalty_module_manifest_matches_declaration`
-(`src/lib_tests.rs`) asserts the two cannot drift apart. `giftcards` is
-load-bearing, not cosmetic: `namespace_grants()` names it so loyalty may read
-the `gift_cards` table, and the kernel refuses to boot if that grant names an
+(`src/lib_tests.rs`) asserts the two cannot drift apart. Both dependencies are
+load-bearing, not cosmetic: `namespace_grants()` names `giftcards` so loyalty
+may read the `gift_cards` table and `crm` so it may read `customers` for
+holder-erasure judgement, and the kernel refuses to boot if a grant names an
 undeclared dependency.
 
 ## Registration
@@ -153,3 +154,5 @@ paragraph still promises.
 A non-canonical stored gift-card `status` (upper-case, padded, empty, or BLOB) projects verbatim and is never laundered into a spendable status. Pinned by `noncanonical_status_projects_verbatim_never_as_spendable`.
 
 The duplicate-handle count deliberately does **not** pin `COLLATE BINARY`: it uses the id column's own equality, matching every downstream id-keyed write, so case/space twins under a rebuilt NOCASE/RTRIM table refuse as one ambiguous handle at both balance doors; wildcard bytes in a stored id are literal. Pinned by `duplicate_handle_count_uses_column_equality_at_both_balance_doors` and `wildcard_stored_handle_resolves_only_its_own_balance`.
+
+Spendable points beside an erased holder refuse at the account door: erasure forfeits the balance (the core scrub zeroes `points` in the transaction that stamps `customers.erased_at`), so a positive balance beside the tombstone bypassed that scrub and must not project as live. A zero balance beside an erased holder still projects, since `lifetime_points` is aggregate accounting the erasure keeps. This is the read that makes the `crm` namespace grant load-bearing alongside `giftcards`. Pinned by `spendable_points_beside_an_erased_holder_refuse_as_forfeited`.

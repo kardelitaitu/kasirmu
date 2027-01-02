@@ -112,7 +112,7 @@ fn get_gift_card_by_number_with_expiry() {
 /// ungranted, reads gift_cards only through a granted read handle, and is
 /// refused every other foreign table.
 #[test]
-fn the_repository_is_scoped_to_its_own_namespace_and_one_grant() {
+fn the_repository_is_scoped_to_its_own_namespace_and_two_grants() {
     use kasirmu_core::db::Store;
     use kasirmu_core::db::namespaced::{Grants, ModuleId, NamespaceError, NamespacedStore};
 
@@ -133,10 +133,15 @@ fn the_repository_is_scoped_to_its_own_namespace_and_one_grant() {
         })
         .expect("loyalty must read its own table");
 
-    // The one granted cross-vertical read: a ReadOnly handle on giftcards.
+    // The granted cross-vertical reads: ReadOnly handles on giftcards
+    // (card balance) and crm (holder-erasure judgement).
     ns.read(ModuleId("giftcards"))
         .expect("giftcards is granted")
         .query("SELECT 1 FROM gift_cards", [], |row| row.get::<_, i64>(0))
+        .expect("a granted read must work");
+    ns.read(ModuleId("crm"))
+        .expect("crm is granted")
+        .query("SELECT 1 FROM customers", [], |row| row.get::<_, i64>(0))
         .expect("a granted read must work");
 
     // A write through the granted read handle is refused (ReadOnly posture).
@@ -2547,4 +2552,51 @@ fn wildcard_stored_handle_resolves_only_its_own_balance() {
     let card = repo.get_gift_card_by_number("GC-WILD-ID").unwrap().unwrap();
     assert_eq!(card.id, "gc-%");
     assert_eq!(card.current_balance_minor, 5_000);
+}
+
+// ── Invariant: points that survived erasure never project as spendable ──
+//
+// Erasure forfeits the points balance: the core scrub zeroes
+// `loyalty_accounts.points` in the same transaction that stamps
+// `customers.erased_at`, and every core earn/redeem door refuses an
+// erased holder. A spendable balance beside an erased holder can
+// therefore only arrive by bypassing that scrub — a restore, a raw
+// writer, a sync receiver that applied the tombstone without the
+// forfeit. Projecting it here would present forfeited points as a
+// live balance. The refusal is scoped to the forfeit itself: an
+// erased holder whose points are already zero still projects,
+// because lifetime_points is aggregate accounting the erasure
+// deliberately keeps, and a live holder resolves as before.
+#[test]
+fn spendable_points_beside_an_erased_holder_refuse_as_forfeited() {
+    let conn = fresh();
+    seed_customer(&conn, "cust-erased", "Erased");
+    seed_loyalty_account(&conn, "acct-erased", "cust-erased", 500, 2000);
+    seed_customer(&conn, "cust-erased-zero", "Erased Zero");
+    seed_loyalty_account(&conn, "acct-erased-zero", "cust-erased-zero", 0, 2000);
+    seed_customer(&conn, "cust-live", "Live");
+    seed_loyalty_account(&conn, "acct-live", "cust-live", 500, 2000);
+    conn.execute(
+        "UPDATE customers SET erased_at = '2026-01-01T00:00:00.000Z'
+         WHERE id IN ('cust-erased', 'cust-erased-zero')",
+        [],
+    )
+    .unwrap();
+    let repo = LoyaltyRepository::new(&conn);
+
+    let err = repo.get_account_by_customer("cust-erased").unwrap_err();
+    assert!(
+        matches!(err, LoyaltyError::Validation { field, .. } if field == "customer_id"),
+        "forfeited points beside an erased holder must refuse, got {err:?}"
+    );
+
+    let zeroed = repo
+        .get_account_by_customer("cust-erased-zero")
+        .unwrap()
+        .unwrap();
+    assert_eq!(zeroed.points, 0);
+    assert_eq!(zeroed.lifetime_points, 2000);
+
+    let live = repo.get_account_by_customer("cust-live").unwrap().unwrap();
+    assert_eq!(live.points, 500);
 }

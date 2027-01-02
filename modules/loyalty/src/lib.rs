@@ -100,10 +100,12 @@ impl Module for LoyaltyModule {
 
     fn namespace_grants(&self) -> &'static [&'static str] {
         // Phase 4 P4.1: the loyalty repository reads `gift_cards`, owned by the
-        // `giftcards` module (modules/ownership.json), so its store carries a
-        // foreign read grant. That grant must name a declared dependency; the
-        // kernel refuses boot otherwise. `giftcards` is in `dependencies()` above.
-        &["giftcards"]
+        // `giftcards` module, and `customers`, owned by the `crm` module
+        // (modules/ownership.json), so its store carries foreign read grants
+        // for both. Each grant must name a declared dependency; the kernel
+        // refuses boot otherwise. Both are in `dependencies()` above, and
+        // both reads are declared in the manifest `capabilities`.
+        &["crm", "giftcards"]
     }
 
     fn on_load(&mut self) -> ModuleResult {
