@@ -21,6 +21,7 @@ import { AssignTableToOrderAction } from './AssignTableToOrderAction';
 import { SeatReservedGuestsAction } from './SeatReservedGuestsAction';
 import { MarkTableCleanedAction } from './MarkTableCleanedAction';
 import { TableStatusAction } from './TableStatusAction';
+import { PrintTableBillAction } from './PrintTableBillAction';
 import { useSectionListState } from './useSectionListState';
 import { Localized, useLocalization } from '@fluent/react';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -2321,20 +2322,8 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
 
                     <QuickSeatSelector pending={pendingId === selected.id} onSeat={(size) => void handleQuickSeatWalkin(selected, size)} />
 
-                  {activeBill && printBillEnabled !== false && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      data-testid="tables-print-bill-btn"
-                      disabled={printingBill}
-                      state={printingBill ? 'processing' : 'ready'}
-                      onClick={() => void handlePrintBillForTable(selected)}
-                    >
-                      <Localized id="tables-print-bill">
-                        <span>Print Bill</span>
-                      </Localized>
-                    </Button>
-                  )}
+                  {activeBill && printBillEnabled !== false && <PrintTableBillAction printing={printingBill} onPrint={() => void handlePrintBillForTable(selected)} />}
+
                   {activeBill && tableTransferEnabled !== false && (
                     <>
                       <Button
