@@ -92,7 +92,7 @@
     "9. Firewall completion criteria",
     "References"
    ],
-   "keywords": "calls declare declares deterministic empty error event every fails governance grant granted handler kernel kernelerror langganan lib lifecycle manifest modules namespace order path phase platform register runs src startup stop subscribe tests verify",
+   "keywords": "calls declare declares deterministic empty error event every fails governance grant granted handler kernel kernelerror langganan lib lifecycle loaded manifest modules namespace order path phase platform runs src startup stop subscribe tests verify",
    "audited": "2026-10-11"
   },
   {
@@ -2965,7 +2965,7 @@
    "path": "docs/guides/developer/plugin-guide.md",
    "class": "claims",
    "title": "kasir.mu Plugin System",
-   "lines": 404,
+   "lines": 406,
    "headings": [
     "kasir.mu Plugin System",
     "Plugin Manifest (plugin.toml)",
