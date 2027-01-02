@@ -257,7 +257,14 @@ fn enabled_db(interval: Option<&str>) -> DbConnection {
     db_with(|conn| {
         Settings::set_rate_sync_enabled(conn, true).unwrap();
         if let Some(value) = interval {
-            Settings::set_rate_sync_interval(conn, value).unwrap();
+            // Seed malformed persisted values through the raw API so these tests
+            // exercise the daemon's defensive read-side clamping.
+            Settings::set(
+                conn,
+                kasirmu_core::settings::keys::RATE_SYNC_INTERVAL,
+                value,
+            )
+            .unwrap();
         }
     })
 }
@@ -747,6 +754,25 @@ async fn stop_and_start_concurrently_leave_a_running_worker() {
     );
     daemon.stop().await;
     wait_stopped(&daemon).await;
+}
+
+#[tokio::test]
+async fn stop_timeout_keeps_stopping_until_blocked_worker_exits() {
+    let conn = kasirmu_core::migrations::fresh_db();
+    let db = Arc::new(std::sync::Mutex::new(conn));
+    let db_guard = db.lock().unwrap();
+    let daemon = RateSyncDaemon::new();
+    daemon.start(Arc::clone(&db)).await;
+
+    // The first tick cannot acquire the DB lock, so stop reaches its bounded
+    // timeout while the worker is still alive. A restart must remain gated
+    // until that worker has actually cleared its running state.
+    daemon.stop().await;
+    assert!(daemon.stopping.load(Ordering::Acquire));
+    drop(db_guard);
+
+    wait_stopped(&daemon).await;
+    assert!(!daemon.stopping.load(Ordering::Acquire));
 }
 
 #[tokio::test]

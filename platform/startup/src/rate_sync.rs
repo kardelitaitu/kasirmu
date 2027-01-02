@@ -236,6 +236,7 @@ impl RateSyncDaemon {
 
         let daemon_status = Arc::clone(&self.status);
         let worker_done = Arc::clone(&self.worker_done);
+        let stopping = Arc::clone(&self.stopping);
 
         {
             let mut s = daemon_status.write().await;
@@ -297,6 +298,7 @@ impl RateSyncDaemon {
             let mut s = daemon_status.write().await;
             s.running = false;
             worker_done.notify_waiters();
+            stopping.store(false, Ordering::Release);
         });
     }
 
@@ -637,7 +639,6 @@ impl RateSyncDaemon {
             let _ = tx.send(true);
             let _ = tokio::time::timeout(Duration::from_millis(100), worker_done).await;
         }
-        self.stopping.store(false, Ordering::Release);
     }
 
     /// Check if the daemon is currently running.
