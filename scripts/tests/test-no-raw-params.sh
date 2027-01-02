@@ -105,11 +105,48 @@ else
   note "the paired shape stays quiet" "ok"
 fi
 
+# ── CASE 3: the Option<String> shape MUST fire ─────────────────────────────
+# The same raw parameter wrapped in Option is the same ADR #7 regression --
+# the caller still names the store -- but it does not contain either literal
+# the gate historically grepped for, so it passed silently. The shape is not
+# hypothetical: _scoped commands in the tree already take
+# `store_id: Option<String>`, so an unscoped twin in that shape is one edit
+# away. The probe-named assertion is the discriminating one here: the gate
+# may already be red for unrelated violations, and rc alone would not prove
+# THIS parameter was seen.
+cat > "$PROBE" <<PROBE_EOF
+//! Falsification probe -- written and deleted by scripts/tests/test-no-raw-params.sh.
+#[tauri::command]
+pub async fn probe_optional_command(store_id: Option<String>) -> Result<(), String> {
+    Ok(())
+}
+PROBE_EOF
+
+set +e
+out3=$(bash "$GATE" 2>&1); rc3=$?
+set -e
+
+if [ "$rc3" -ne 1 ]; then
+  note "an Option<String> raw parameter FIRES" "FAIL (rc=$rc3, want 1)"
+  printf "%s\n" "$out3" | tail -5 | sed "s/^/      /"
+  echo "      an optional raw store_id is still a raw store_id; the gate is deaf"
+  echo "      to the type shape the tree already uses in its _scoped commands."
+  fails=$((fails + 1))
+elif ! printf "%s" "$out3" | grep -q "VIOLATION in .*__zz_falsification_probe.rs"; then
+  note "an Option<String> raw parameter FIRES" "FAIL (rc=1 but the probe is not named)"
+  printf "%s\n" "$out3" | tail -5 | sed "s/^/      /"
+  echo "      the gate failed for some other reason and never saw the optional"
+  echo "      parameter -- the Option<String> shape still evades the detector."
+  fails=$((fails + 1))
+else
+  note "an Option<String> raw parameter FIRES" "ok"
+fi
+
 cleanup
 
 if [ "$fails" -ne 0 ]; then
   echo "no-raw-params falsification: $fails case(s) failed." >&2
   exit 1
 fi
-echo "no-raw-params falsification: both directions proven (fires on a raw parameter, silent on a paired one)."
+echo "no-raw-params falsification: all directions proven (fires on raw and optional raw parameters, silent on a paired one)."
 exit 0

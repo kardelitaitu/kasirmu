@@ -236,7 +236,21 @@ grade_shell() {
 
             echo -e "${RED}VIOLATION in ${file}:${line_num}: ${content}${NC}" >&2
             shell_violations=$((shell_violations + 1))
-        done < <(grep -n 'store_id: String\|user_id: String' "$file" 2>/dev/null || true)
+        # The type shape is part of the detector, not decoration: a raw
+        # parameter wrapped as Option<String> is the same ADR #7 regression
+        # (the caller still names the store/user) but contains neither
+        # `store_id: String` nor `user_id: String`, so the historical
+        # two-literal grep passed it silently. The shape is live in the
+        # tree -- _scoped commands already take `store_id: Option<String>`
+        # -- so the unscoped form is one edit away, not hypothetical.
+        # Whitespace around the colon and a qualified std::string::String
+        # are the same parameter again; the trailing boundary keeps a
+        # longer type name (Stringy) from matching on its prefix. The
+        # falsification probe in scripts/tests/test-no-raw-params.sh pins
+        # the Option shape; measured on the tree when this landed, the
+        # wider pattern added exactly the two known _scoped Option<String>
+        # parameters and no other line.
+        done < <(grep -nE '(store_id|user_id)[[:space:]]*:[[:space:]]*(Option<[[:space:]]*)?(std::string::)?String([^A-Za-z0-9_]|$)' "$file" 2>/dev/null || true)
     done < <(find "$target_dir" -name '*.rs' -type f)
 
     # A FLOOR, per shell. "$violations is 0" and "the scan found nothing at all" both print
