@@ -2,6 +2,10 @@ export function renameSectionInList(sections: string[], oldName: string, newName
   return sections.map((section) => (section === oldName ? newName : section));
 }
 
+export function sectionDeletePlan(sections: string[], sectionName: string): { updated: string[]; removedIndex: number } {
+  return { updated: removeSectionFromList(sections, sectionName), removedIndex: sections.indexOf(sectionName) };
+}
+
 export function normalizedSectionRename(oldName: string, newName: string, sections: string[]): string | null {
   const trimmed = newName.trim();
   if (!trimmed || trimmed === oldName || sections.includes(trimmed)) return null;

@@ -7,7 +7,7 @@ import { FloorplanState } from './FloorplanState';
 import { TableScreenHeader } from './TableScreenHeader';
 import { SectionManager } from './SectionManager';
 import {
-  removeSectionFromList,
+  sectionDeletePlan,
   normalizedSectionRename,
   renameSectionInList,
   restoreSectionAt,
@@ -1629,8 +1629,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       // immediately before calling this handler, so the fiber has pending lanes and
       // a functional updater's result would still be unreadable. MEASURED
       // 2026-12-26: the functional form wrote `[]` and wiped every section.
-      const removedIndex = sectionsRef.current.indexOf(secName);
-      const updated = removeSectionFromList(sectionsRef.current, secName);
+      const { removedIndex, updated } = sectionDeletePlan(sectionsRef.current, secName);
       setSections(updated);
       // Only a refused SETTING write earns the rollback below: once it
       // lands the deletion is persisted, and a later `loadTables` failure
