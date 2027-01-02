@@ -66,7 +66,7 @@ import { useOptionalToast, type ToastContextValue } from '@/components/Toast';
 import { useFocusTrap } from '@/hooks/useFocusTrap';
 import { useStoreTimezone } from '@/hooks/useStoreTimezone';
 import { l10nErrorMessage } from '@/utils/app-error';
-import { type CartLine, type Money } from '@/types/domain';
+import { type CartLine } from '@/types/domain';
 import {
   getHeldCartScoped,
   holdCartScoped,
@@ -83,10 +83,9 @@ import {
   type Table,
 } from '@/api/tables';
 import { useTabLeases } from '@/features/sales/hooks/useTabLeases';
-import { bareTableNumber } from '@/features/sales/utils/tableLabel';
-import { buildPreCheckoutBillReceipt } from '@/features/sales/payment/completedSale';
+import { buildTableBillReceipt } from './tableBillReceipt';
 import { mergePriceConflict, MERGE_PRICE_CONFLICT_IDS, readHeldCartPriceSettings } from './heldCartMergePricing';
-import { combinedIncludedTaxMinor, heldCartReceiptAmounts, cartLinesMinorUnits, heldCartCurrency, deductionLocationField } from './tableReceiptAmounts';
+import { combinedIncludedTaxMinor, heldCartCurrency, deductionLocationField } from './tableReceiptAmounts';
 import './TableManagementScreen.css';
 
 export type { TableModalState, TableReservationModalState } from './tableModalState';
@@ -501,41 +500,7 @@ export default function TableManagementScreen({ onSelectTable, onBack, hideTitle
       // POS footer uses, then print a breakdown only when it reconciles to the stored
       // total to the minor unit; a tab parked by an older build carries no tax stamp, and
       // there a fabricated tax row would be worse than no rows at all.
-      const currency = heldCartCurrency(full.currency, storeCurrency);
-      const storedTotal: Money = { minor_units: full.total_minor, currency };
-      const settings = readHeldCartPriceSettings(full.cart_data);
-      const amounts = heldCartReceiptAmounts(
-        cartLinesMinorUnits(cartLines),
-        currency,
-        settings,
-        full.total_minor,
-      );
-      const { lines: linesMoney, discountMinor, serviceChargeMinor, tipMinor, taxMinor, reconciles } = amounts;
-      const receipt = buildPreCheckoutBillReceipt({
-        billNumber: `CHECK-${bareTableNumber(t.name) || t.name}-${Date.now().toString().slice(-4)}`,
-        cartLines,
-        cartCurrency: currency,
-        subtotal: reconciles ? linesMoney : storedTotal,
-        total: storedTotal,
-        ...(reconciles
-          ? {
-              discount: discountMinor > 0 ? { minor_units: discountMinor, currency } : null,
-              serviceCharge:
-                serviceChargeMinor > 0
-                  ? { minor_units: serviceChargeMinor, currency }
-                  : null,
-              tip: tipMinor > 0 ? { minor_units: tipMinor, currency } : null,
-              taxAmount:
-                taxMinor > 0
-                  ? { minor_units: taxMinor, currency }
-                  : null,
-            }
-          : {}),
-        tableNumber: t.name,
-        customerName: full.customer_name ?? undefined,
-        storeTz,
-        locale: numLocale,
-      });
+      const receipt = buildTableBillReceipt({ tableName: t.name, full, cartLines, storeCurrency, storeTz, locale: numLocale });
       await printSalesReceipt(sessionToken, receipt);
       addToast({
         message: l10n.getString('tables-toast-bill-printed', { table: t.name }),
