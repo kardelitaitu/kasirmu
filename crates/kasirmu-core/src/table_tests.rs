@@ -115,8 +115,8 @@ fn table_with_active_sale() {
         section: "Patio".into(),
         active: true,
         sort_order: 1,
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     };
     assert_eq!(table.active_sale_id.as_deref(), Some("sale-42"));
     assert_eq!(table.status, "occupied");
@@ -136,11 +136,11 @@ fn table_inactive_soft_delete() {
         height: 0.0,
         status: "cleaning".into(),
         active_sale_id: None,
-        section: String::new(),
+        section: String::default(),
         active: false,
         sort_order: 99,
-        created_at: String::new(),
-        updated_at: String::new(),
+        created_at: String::default(),
+        updated_at: String::default(),
     };
     assert!(!table.active);
     assert_eq!(table.status, "cleaning");

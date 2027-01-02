@@ -3,6 +3,11 @@
 //! transport: batch wiring, pin-hash handling, and error mapping.
 
 use super::*;
+
+/// Environment variable carrying the real-Postgres URL for the
+/// `pg-tests` cases below; one definition so the name cannot drift
+/// between call sites.
+const OZ_TEST_PG_URL_ENV: &str = "OZ_TEST_PG_URL";
 // ── PgTransport::new() ────────────────────────────────────────────
 
 #[test]
@@ -805,7 +810,7 @@ async fn pull_updates_both_with_and_without_since() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pull_updates_scopes_to_tenant() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let ns = format!("pg-isolation-{}", std::process::id());
     let tenant_a = format!("{ns}-a");
@@ -887,7 +892,7 @@ async fn pull_updates_scopes_to_tenant() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn pull_updates_excludes_self_origin_rows() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let ns = format!("pg-origin-{}", std::process::id());
     let tenant = format!("{ns}-t");
@@ -1013,7 +1018,7 @@ async fn pull_updates_excludes_self_origin_rows() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn push_items_batches_across_chunk_boundaries() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let ns = format!("pg-push-batch-{}", std::process::id());
     let tenant = format!("{ns}-t");
@@ -1175,7 +1180,7 @@ async fn push_items_batches_across_chunk_boundaries() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn push_chunk_failure_must_not_roll_back_accepted_chunks() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let ns = format!("pg-push-chunk-fail-{}", std::process::id());
     let tenant = format!("{ns}-t");
@@ -1279,7 +1284,7 @@ async fn push_chunk_failure_must_not_roll_back_accepted_chunks() {
 #[cfg_attr(not(feature = "pg-tests"), ignore)]
 #[tokio::test]
 async fn fetch_snapshot_scopes_to_tenant() {
-    let url = std::env::var("OZ_TEST_PG_URL")
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let ns = format!("pg-snap-isolation-{}", std::process::id());
     let tenant_a = format!("{ns}-a");
@@ -1606,7 +1611,7 @@ fn pg_pull_item_reads_an_empty_origin_as_unknown() {
     // not a terminal named "" whose rows a blank identity would
     // suppress.
     let mut row = pg_pull_row();
-    row.origin_terminal_id = Some(String::new());
+    row.origin_terminal_id = Some(String::default());
     let item = pg_pull_item(row).expect("empty origin maps");
     assert_eq!(item.origin_terminal_id, None);
 

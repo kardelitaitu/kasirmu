@@ -100,7 +100,7 @@ fn tablet_gen_schema_matches_capabilities() {
     let mobile_json = if cap_mobile.exists() {
         fs::read_to_string(&cap_mobile).unwrap_or_default()
     } else {
-        String::new()
+        String::default()
     };
 
     let gen_perms = extract_permissions(&gen_json);

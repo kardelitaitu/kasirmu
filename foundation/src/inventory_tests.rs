@@ -456,7 +456,7 @@ fn inventory_shift_serde_roundtrip() {
         started_at: "2025-01-01T09:00:00Z".into(),
         ended_at: None,
         status: "active".into(),
-        notes: String::new(),
+        notes: String::default(),
     };
     let json = serde_json::to_string(&shift).unwrap();
     let back: InventoryShift = serde_json::from_str(&json).unwrap();

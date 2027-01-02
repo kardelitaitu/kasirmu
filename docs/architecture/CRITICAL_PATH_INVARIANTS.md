@@ -29,7 +29,7 @@ opts in may oversell; a location that does not must be refused.
 > for the policy flag and `Repository::adjust_stock_tx` (`modules/inventory/src/repository.rs:130`) <!-- dead-ref: ok: deliberately quotes the STALE coordinate this note records; repairing it would erase the evidence (verified 2026-10-19) -->
 > for the raw UPDATE. Both were stale: the flag now lives in `foundation` (the inventory
 > model was extracted there), and `adjust_stock_tx` **no longer exists** — `get_stock` and
-> `adjust_stock_tx` were REMOVED on 2026-09-29 (`modules/inventory/src/repository.rs:466`)
+> `adjust_stock_tx` were REMOVED on 2026-09-29 (`modules/inventory/src/repository.rs:504`)
 > because they read `inventory.sku` / `low_stock_threshold`, columns the migrations do not
 > carry, and had no caller. The invariant itself is unchanged; only the anchors were.
 > See the "Not a gate" note at the foot of this file for why this drifted unnoticed.
@@ -100,7 +100,7 @@ mutates a `Sale` directly — which the negative-value guards then catch. Curren
 - `foundation/src/cart_tests.rs:474` — `zero_price_is_a_legitimate_comped_line`
 - `crates/kasirmu-core/src/db/sales_tests.rs:340` — `create_sale_rejects_negative_line_total`
 - `crates/kasirmu-core/src/db/sales_tests.rs:351` — `create_sale_rejects_negative_total`
-- `crates/kasirmu-core/src/db/sales_tests.rs:7042` — `sale_line_filed_under_a_foreign_sale_is_stamped_with_its_own_header`
+- `crates/kasirmu-core/src/db/sales_tests.rs:7086` — `sale_line_filed_under_a_foreign_sale_is_stamped_with_its_own_header`
 
 **Caveat, stated because it is the weak point.** There is no single test asserting
 "header == Σ lines" over arbitrary carts. The invariant holds because

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, useEffect, useRef } from 'react';
+import { useCallback, useMemo, useState, useEffect, useRef, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { useToast } from '@/components/Toast';
 import { useInvalidSession } from '@/hooks/useInvalidSession';
 import { useStoreTimezone } from '@/hooks/useStoreTimezone';
@@ -118,6 +118,7 @@ interface PosScreenProps {
   onNavigate?: (route: string) => void;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
 export default function PosScreen({ onNavigate }: PosScreenProps) {
   const {
     lines,
@@ -159,7 +160,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
   // the STORE's trading day, so both the offset and the operator locale are threaded
   // into their builders (completedSale.ts paperDateLine).
   const storeTz = useStoreTimezone(sessionToken);
-  const numLocale = Array.from((l10n.bundles ?? []) as Iterable<{ locales?: string[] }>)[0]?.locales?.[0] ?? 'en-US';
+  const numLocale = resolveNumLocale(l10n);
   const { products, reload: reloadPosProducts } = useProducts(sessionToken || undefined);
   const [menuRevision, setMenuRevision] = useState(0);
   const { isEnabled } = useFeatures();
@@ -351,43 +352,12 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
     try {
       const raw = localStorage.getItem(LOCKED_CART_KEY) ?? localStorage.getItem(ACTIVE_DRAFT_KEY);
       if (!raw) return;
-      const data = JSON.parse(raw);
-      if (data.lines && Array.isArray(data.lines)) {
-        const revived = reviveDraftLines(data.lines, storeCurrency);
-        if (revived === null) {
-          // Written under a currency the store no longer uses. Its amounts cannot be
-          // re-read in the store's — stamping the new code onto the old minor units
-          // would misprice them by the exponent ratio (100x between IDR and USD) —
-          // so the draft is DROPPED rather than shown wrong. An empty cart is
-          // recoverable; a wrong price at the till is not. Both keys go, or the
-          // refusal would be undone on the next mount by whichever key survived.
-          localStorage.removeItem(LOCKED_CART_KEY);
-          localStorage.removeItem(ACTIVE_DRAFT_KEY);
-          return;
-        }
-        setLines(revived);
-      }
-      if (typeof data.discountPercent === 'number') {
-        setDiscount(data.discountPercent, data.discountLabel || '');
-      }
-      if (Array.isArray(data.appliedPromotions)) {
-        setAppliedPromotions(data.appliedPromotions);
-      }
-      if (typeof data.tipPercent === 'number') {
-        setTipPercent(data.tipPercent);
-      }
-      if (typeof data.serviceChargeEnabled === 'boolean') {
-        setServiceCharge(data.serviceChargeEnabled, data.serviceChargePercent);
-      }
-      if (typeof data.tableNumber === 'string') {
-        setTableNumber(data.tableNumber);
-      }
-      if (typeof data.customerName === 'string') {
-        setCustomerName(data.customerName);
-      }
-      if (typeof data.guestCount === 'string') {
-        setGuestCount(data.guestCount);
-      }
+      const data = JSON.parse(raw) as RestoredDraft;
+      // A foreign-currency draft is dropped whole (see restoreDraftLines): the
+      // field restore below must not run for it either.
+      if (!restoreDraftLines(data, storeCurrency, setLines, LOCKED_CART_KEY, ACTIVE_DRAFT_KEY)) return;
+      restoreDraftCharges(data, { setDiscount, setAppliedPromotions, setTipPercent, setServiceCharge });
+      restoreDraftIdentity(data, { setTableNumber, setCustomerName, setGuestCount });
       // ⚠️ The order type was NOT restored before this, so every restored cart came
       // back as the dine_in default. A cashier who rang up a takeaway, then had the
       // tablet reload / the OS trim memory / the till locked for a break, got a
@@ -637,7 +607,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
     [],
   );
 
-  const activeCurrency = currencyCtx?.currency ?? storeCurrency ?? subtotal?.currency ?? 'IDR';
+  const activeCurrency = resolveActiveCurrency(currencyCtx, storeCurrency, subtotal);
 
   /**
    * Whether a customer has an open tab on this terminal, read by the shift-close
@@ -722,6 +692,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
     changeQty,
     updateLinePrice,
     removeLine,
+    lines,
     setLines,
     setDiscount,
     discountInput,
@@ -948,26 +919,8 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
     unit_price_minor: l.unit_price.minor_units,
   }));
   const retryTaxEstimate = useCallback(() => setTaxRetryNonce((n) => n + 1), []);
-  const cartTax = taxState.taxMinor;
-  const cartTaxExclusive = taxState.hasExclusive ?? false;
-  const cartTaxFresh = taxState.cacheFresh;
-  // Sale must be flagged for recompute whenever the shown tax was not
-  // freshly computed (warn estimate, or unknown after a failed compute).
-  // F2-6 threads this flag into sales.tax_estimate_note.
-  const taxEstimated = lines.length > 0 && !cartTaxFresh;
-  /**
-   * The figure the customer is being asked to pay: the cart total plus EXCLUSIVE tax,
-   * and only while that estimate is fresh. One definition, because three customer-facing
-   * surfaces read it — the printed bill below, the payment modal, and the pole display.
-   *
-   * The pole display used to receive bare `total`, which for an exclusive-tax store is
-   * the pre-tax cart figure: an 11% PPN cart read 100 000 on the display while checkout
-   * charged 111 000. Same class as KIOSK-PRE-TAX-TOTAL-01, on the hardware display.
-   */
-  // The exclusive tax inside `payableTotal`, taken once: the tab stamp
-  // (`includedTaxMinor`) and the total must be built from the SAME gate, or a bill
-  // would print a tax row that its total does not contain.
-  const includedTaxMinor = cartTaxExclusive && cartTax > 0 && cartTaxFresh ? cartTax : 0;
+  const { cartTax, cartTaxExclusive, taxEstimated, includedTaxMinor } =
+    computeCartTaxFigures(lines, taxState);
   const payableTotal: Money | null = useMemo(
     () => (total ? { minor_units: total.minor_units + includedTaxMinor, currency: total.currency } : null),
     [total, includedTaxMinor],
@@ -1107,11 +1060,14 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
   const printingBillRef = useRef(false);
 
   const handlePrintBill = useCallback(async () => {
-    if (lines.length === 0 || !total) return;
-    if (!sessionToken) {
-      addToast({ message: requiredLocalized(l10n, 'pos-toast-auth-required'), type: 'error' });
-      return;
-    }
+    const request = resolvePrintBillRequest({
+      lineCount: lines.length,
+      total,
+      sessionToken,
+      addToast,
+      l10n,
+    });
+    if (!request) return;
     // ⚠️ DINE-IN ONLY — the NINTH site of this rule. Same derivation as the saved-tab
     // builders, but the consequence is on PAPER: completedSale.ts puts this value in
     // the printed args (`tableNumber` on the returned object) and derives the receipt
@@ -1125,37 +1081,32 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
     if (printingBillRef.current) return;
     printingBillRef.current = true;
     try {
-      const receipt = buildPreCheckoutBillReceipt({
-        billNumber: `BILL-${bareTableNumber(billTable) || 'CHECK'}-${Date.now().toString().slice(-4)}`,
-        cartLines: lines,
-        cartCurrency: subtotal?.currency || activeCurrency,
-        subtotal: subtotal ?? { minor_units: 0, currency: activeCurrency },
-        // Narrowed by the guard above: with a non-null total this is that total, or
-        // that total plus exclusive tax.
-        total: payableTotal ?? total,
-        taxAmount: cartTax > 0 ? { minor_units: cartTax, currency: activeCurrency } : undefined,
-        // BILL-DISCOUNT-SERVICE-ROW-ABSENT-01: `total` above already includes the
-        // discount and the service charge, so the bill has to print them or it
-        // cannot add up on paper. The figures come from the cart's own derived
-        // amounts (usePosState: discount by SUBTRACTION, service by its floor),
-        // never from a second rounding here.
-        discount: discountAmount ?? undefined,
-        serviceCharge: serviceChargeAmount ?? undefined,
-        tip: tipAmount ?? undefined,
-        tableNumber: billTable || undefined,
-        customerName: customerName || undefined,
-        storeTz,
-        locale: numLocale,
-      });
-      await printSalesReceipt(sessionToken, receipt);
-      addToast({
-        message: requiredLocalized(l10n, 'pos-toast-bill-printed', { table: billTable }),
-        type: 'success',
-      });
-    } catch (err) {
-      addToast({
-        message: l10nErrorMessage(err, l10n, 'pos-toast-bill-print-failed'),
-        type: 'error',
+      await printBillAndReport({
+        sessionToken: request.sessionToken,
+        billTable,
+        addToast,
+        l10n,
+        receiptArgs: {
+          billTable,
+          lines,
+          subtotal,
+          // Narrowed by the guard above: with a non-null total this is that
+          // total, or that total plus exclusive tax; the tax row prints only
+          // when there is tax to show.
+          ...resolvePrintBillTotals({ payableTotal, total: request.total, cartTax, activeCurrency }),
+          activeCurrency,
+          // BILL-DISCOUNT-SERVICE-ROW-ABSENT-01: `total` above already includes the
+          // discount and the service charge, so the bill has to print them or it
+          // cannot add up on paper. The figures come from the cart's own derived
+          // amounts (usePosState: discount by SUBTRACTION, service by its floor),
+          // never from a second rounding here.
+          discount: discountAmount,
+          serviceCharge: serviceChargeAmount,
+          tip: tipAmount,
+          customerName,
+          storeTz,
+          locale: numLocale,
+        },
       });
     } finally {
       printingBillRef.current = false;
@@ -1177,7 +1128,6 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
           // a tab contradicting itself: {"tableNumber":"T99","orderType":"takeaway"}.
           // An open bill is a table's running tab; a takeaway has none.
           const trimmedTable = orderType === 'dine_in' ? (tableNumber ?? '').trim() : '';
-          const trimmedName = (customerName ?? '').trim();
           // ⚠️ PAX IS DINE-IN ONLY, the same rule the table line above applies. The
           // setting's own description is "party size and number of SEATED GUESTS PER
           // TABLE" (products.ftl:105), and CartPanel.tsx:908 already hides the field
@@ -1185,33 +1135,23 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
           // cashier who typed a pax and then switched to Takeaway saved a party size
           // for an order with no table.
           const trimmedGuest = orderType === 'dine_in' ? (guestCount ?? '').trim() : '';
-          const cartData = JSON.stringify({
-            lines: remainingLines.map((l) => ({
-              sku: l.sku,
-              name: l.name,
-              qty: l.qty,
-              unit_price: l.unit_price,
-              ...(l.courseId ? { courseId: l.courseId } : {}),
-              ...(l.coursingStatus ? { coursingStatus: l.coursingStatus } : {}),
-              ...(l.modifiers && l.modifiers.length > 0 ? { modifiers: l.modifiers } : {}),
-              ...(l.note ? { note: l.note } : {}),
-              ...(typeof l.dispatchedQty === 'number' ? { dispatchedQty: l.dispatchedQty } : {}),
-            })),
+          const remainingTab = buildSplitRemainingTab({
+            remainingLines,
+            trimmedTable,
+            customerName,
+            trimmedGuest,
             discountPercent,
             discountLabel,
-            ...(trimmedTable ? { tableNumber: trimmedTable } : {}),
-            ...(trimmedName ? { customerName: trimmedName } : {}),
-            ...(trimmedGuest ? { guestCount: trimmedGuest } : {}),
-            ...(typeof tipPercent === 'number' && tipPercent > 0 ? { tipPercent } : {}),
-            ...(typeof serviceChargeEnabled === 'boolean' ? { serviceChargeEnabled } : {}),
-            ...(typeof serviceChargePercent === 'number' && serviceChargePercent > 0 ? { serviceChargePercent } : {}),
-            ...(orderType ? { orderType } : {}),
+            tipPercent,
+            serviceChargeEnabled,
+            serviceChargePercent,
+            orderType,
+            activeCurrency,
+            deductionLocationId: deductionLocationIdRef.current,
           });
-          const label = heldCartLabel(trimmedTable, trimmedName) ?? `Open Bill #${Date.now()}`;
-          const remSubtotalMinor = remainingLines.reduce(
-            (sum, l) => sum + l.unit_price.minor_units * l.qty,
-            0,
-          );
+          const cartData = remainingTab.cartData;
+          const label = remainingTab.label;
+          const remSubtotalMinor = remainingTab.totalMinor;
           // CREATE FIRST, DELETE SECOND. This ran the DELETE first, and the delete is
           // what loses the tab: a rejected hold (locked DB, dropped IPC, lapsed session)
           // left the table with no open bill at all while the catch below toasted
@@ -1224,10 +1164,10 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
             cart_data: cartData,
             item_count: remainingLines.length,
             total_minor: remSubtotalMinor,
-            currency: remainingLines[0]?.unit_price.currency || activeCurrency,
+            currency: remainingTab.currency,
             bill_type: 'open_bill',
-            customer_name: trimmedName || (trimmedTable ? `Table ${bareTableNumber(trimmedTable)}` : ''),
-            ...(deductionLocationIdRef.current ? { deduction_location_id: deductionLocationIdRef.current } : {}),
+            customer_name: remainingTab.customerName,
+            ...remainingTab.deduction,
           });
           // The remaining tab exists under this id now, so removing the previous
           // record cannot lose data — a failure here leaves two tabs, not none.
@@ -1283,12 +1223,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
           // sites including this one, on purpose, because reaching the handler needs the
           // whole POS. What nothing shows is the DUPLICATE appearing in the rendered
           // list — that needs this branch to run, and no case drives a split here.
-          try {
-            await loadOpenBills();
-          } catch {
-            /* the toast below already reports the failure */
-          }
-          addToast({ message: requiredLocalized(l10n, 'pos-toast-tab-balance-failed'), type: 'error' });
+          await reportSplitTabFailure(loadOpenBills, addToast, l10n);
           // `false`, not a bare `return`: the modal closes on ANY resolution that
           // is not an explicit false, so returning nothing closed it and stranded
           // the cashier with a half-applied split and no way to retry the balance.
@@ -1359,11 +1294,12 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
         const drinkLines = deltaLines.filter((l) => isBeverageItem(l));
 
         if (foodLines.length > 0) {
-          const foodChit = buildKitchenChitReceipt({
+          const foodChit = buildStationChit({
             cartLines: foodLines,
-            cartCurrency: subtotal?.currency || activeCurrency,
-            tableNumber: chitTable || undefined,
-            customerName: customerName || undefined,
+            subtotal,
+            activeCurrency,
+            tableNumber: chitTable,
+            customerName,
             printerTarget: 'kitchen',
             documentKind: 'kitchen',
             storeTz,
@@ -1384,11 +1320,12 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
         }
 
         if (drinkLines.length > 0) {
-          const barChit = buildKitchenChitReceipt({
+          const barChit = buildStationChit({
             cartLines: drinkLines,
-            cartCurrency: subtotal?.currency || activeCurrency,
-            tableNumber: chitTable || undefined,
-            customerName: customerName || undefined,
+            subtotal,
+            activeCurrency,
+            tableNumber: chitTable,
+            customerName,
             printerTarget: 'bar',
             documentKind: 'bar',
             storeTz,
@@ -1414,18 +1351,12 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
   dispatchKitchenDeltaRef.current = handleDispatchKitchenDelta;
 
   const handleSendToKitchen = useCallback(async () => {
-    if (sendingToKitchenRef.current) return;
     if (!sessionToken) {
       // Reported, not dropped. See handleDispatchKitchenDelta above.
       addToast({ message: requiredLocalized(l10n, 'pos-toast-auth-required'), type: 'warning' });
       return;
     }
-    if (lines.length === 0) return;
-    const deltaLines = lines
-      .filter((l) => (l.qty - (l.dispatchedQty ?? 0)) > 0)
-      .map((l) => ({ ...l, qty: l.qty - (l.dispatchedQty ?? 0) }));
-    if (deltaLines.length === 0) return;
-
+    const deltaLines = computeKitchenDelta(lines);
     // ⚠️ THE SEND IS NOT A NO-OP WHEN THE CHITS ARE OFF (2026-10-19).
     //
     // `handleDispatchKitchenDelta` does ONE thing: print the food/bar chits, and the
@@ -1440,9 +1371,15 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
     // Say so instead of pretending. The lines are still advanced: an operator who has
     // turned printing off is expected to notify the kitchen by other means, and
     // leaving progress behind would let the same items be "sent" again forever.
-    if (autoPrintKitchen === false) {
-      addToast({ message: requiredLocalized(l10n, 'pos-toast-kitchen-print-failed'), type: 'warning' });
-    }
+    // `guardKitchenSend` carries that warning, after the early exits.
+    if (!guardKitchenSend({
+      sending: sendingToKitchenRef.current,
+      lineCount: lines.length,
+      deltaCount: deltaLines.length,
+      autoPrintKitchen,
+      addToast,
+      l10n,
+    })) return;
 
     sendingToKitchenRef.current = true;
     setSendingToKitchen(true);
@@ -1489,13 +1426,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
       // A dispatchedQty ABOVE qty is the 'Sent' badge lying in its worst form, and the
       // tab below persists the value, so the corruption outlives the session.
       const sentById = new Map(deltaLines.map((d) => [d.id, d.qty]));
-      setLines((prev) =>
-        prev.map((l) => {
-          const sentQty = sentById.get(l.id);
-          if (sentQty === undefined) return l;
-          return { ...l, dispatchedQty: (l.dispatchedQty ?? 0) + sentQty };
-        }),
-      );
+      setLines((prev) => advanceDispatchedQty(prev, sentById));
 
       // Persist to open bill if active or table assigned
       //
@@ -1514,7 +1445,6 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
       //     itself, and its customer_name is overwritten with "Table N".
       // A takeaway has no table to open a tab against.
       const trimmedTable = orderType === 'dine_in' ? (tableNumber ?? '').trim() : '';
-      const trimmedName = (customerName ?? '').trim();
       // PAX is dine-in-only — see the split-bill site above for the rule and the
       // reachable sequence.
       const trimmedGuest = orderType === 'dine_in' ? (guestCount ?? '').trim() : '';
@@ -1553,36 +1483,27 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
         // applied it to. `sentById` is already in scope and the dispatch's own write
         // resolved against committed state, so this reproduces it exactly without a
         // second await — and stays a pure function of the values the send used.
-        const persistedLines = lines.map((l) => {
-          const sentQty = sentById.get(l.id);
-          if (sentQty === undefined) return l;
-          return { ...l, dispatchedQty: (l.dispatchedQty ?? 0) + sentQty };
-        });
-        const cartData = JSON.stringify({
-          lines: persistedLines.map((l) => ({
-            sku: l.sku,
-            name: l.name,
-            qty: l.qty,
-            unit_price: l.unit_price,
-            ...(l.courseId ? { courseId: l.courseId } : {}),
-            ...(l.coursingStatus ? { coursingStatus: l.coursingStatus } : {}),
-            ...(l.modifiers && l.modifiers.length > 0 ? { modifiers: l.modifiers } : {}),
-            ...(l.note ? { note: l.note } : {}),
-            ...(typeof l.dispatchedQty === 'number' ? { dispatchedQty: l.dispatchedQty } : {}),
-          })),
+        const persistedLines = advanceDispatchedQty(lines, sentById);
+        const kitchenTab = buildKitchenTabHold({
+          persistedLines,
+          lineCount: lines.length,
+          trimmedTable,
+          customerName,
+          trimmedGuest,
           discountPercent,
           discountLabel,
-          ...(trimmedTable ? { tableNumber: trimmedTable } : {}),
-          ...(trimmedName ? { customerName: trimmedName } : {}),
-          ...(trimmedGuest ? { guestCount: trimmedGuest } : {}),
-          ...(typeof tipPercent === 'number' && tipPercent > 0 ? { tipPercent } : {}),
-          ...(typeof serviceChargeEnabled === 'boolean' ? { serviceChargeEnabled } : {}),
-          ...(typeof serviceChargePercent === 'number' && serviceChargePercent > 0 ? { serviceChargePercent } : {}),
-          ...(includedTaxMinor > 0 ? { includedTaxMinor } : {}),
-          ...(orderType ? { orderType } : {}),
+          tipPercent,
+          serviceChargeEnabled,
+          serviceChargePercent,
+          includedTaxMinor,
+          orderType,
+          payableTotalRef,
+          subtotal,
+          activeCurrency,
+          deductionLocationId: deductionLocationIdRef.current,
         });
-
-        const label = heldCartLabel(trimmedTable, trimmedName) ?? (trimmedTable ? `Table ${trimmedTable}` : `Open Bill #${Date.now()}`);
+        const cartData = kitchenTab.cart_data;
+        const label = kitchenTab.label;
 
         // CREATE FIRST, DELETE SECOND — same fix as the split-bill path above, and it
         // matters more here: this branch runs AFTER the kitchen has been told to cook,
@@ -1592,30 +1513,14 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
         // parked at the figure the footer quotes, not at the pre-discount line sum.
         // `payableTotalRef` carries the discount, service charge, tip and any fresh
         // exclusive tax the footer already added.
-        const parkedTotal = payableTotalRef.current?.total ?? subtotal;
-        const held = await holdCartScoped(sessionToken, {
-          label,
-          cart_data: cartData,
-          item_count: lines.length,
-          total_minor: parkedTotal?.minor_units ?? 0,
-          currency: parkedTotal?.currency ?? activeCurrency,
-          bill_type: 'open_bill',
-          customer_name: trimmedName || (trimmedTable ? `Table ${bareTableNumber(trimmedTable)}` : ''),
-          ...(deductionLocationIdRef.current ? { deduction_location_id: deductionLocationIdRef.current } : {}),
-        });
+        const held = await holdCartScoped(sessionToken, { ...kitchenTab, cart_data: cartData, label });
         setActiveOpenBillId(held.id);
 
         // Safe to drop the previous record now: the tab exists under the new id.
-        if (activeOpenBillId) {
-          await deleteHeldCartScoped(sessionToken, activeOpenBillId);
-        }
-        loadOpenBills();
+        await deleteReplacedKitchenTab(activeOpenBillId, sessionToken, loadOpenBills);
       }
 
-      addToast({
-        message: requiredLocalized(l10n, 'pos-toast-kitchen-dispatched', { table: tableNumber || 'Order' }),
-        type: 'success',
-      });
+      toastKitchenDispatched(tableNumber, addToast, l10n);
     } catch (err) {
       // HALF-COMMITTED — and this is the branch where it matters most, because the
       // kitchen has ALREADY been told to cook (the chit/KDS calls in
@@ -1625,15 +1530,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
       // used to cite line 1259) left the bill list showing the
       // OLD tab. The operator would then reconcile a running order against a list that
       // cannot show both records.
-      try {
-        await loadOpenBills();
-      } catch {
-        /* the toast below already reports the failure */
-      }
-      addToast({
-        message: l10nErrorMessage(err, l10n, 'pos-toast-kitchen-dispatch-failed'),
-        type: 'error',
-      });
+      await reportKitchenDispatchFailure(err, loadOpenBills, addToast, l10n);
     } finally {
       sendingToKitchenRef.current = false;
       setSendingToKitchen(false);
@@ -2118,7 +2015,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
   // table list, acting on a cart the cashier could not see, and `Shift+T`
   // reached into the DOM for a save-tab button that is not even mounted there.
   // The keys belong to the sale view, so they are unbound while it is absent.
-  const saleViewVisible = !showTables && !showSalesHistory && !showStockInquiry;
+  const saleViewVisible = isSaleViewVisible(showTables, showSalesHistory, showStockInquiry);
   const restaurantShortcutHandlers = useMemo<RestaurantShortcutHandlers>(() => {
     if (activeWorkspace !== 'restaurant-pos' || !saleViewVisible) return {};
     return {
@@ -2178,19 +2075,24 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
       // modal is up.
       if (isAnyAriaModalOpen()) return;
       if (isEditableTarget(e.target)) return;
-      if (showTables) { setShowTables(false); return; }
-      if (showSalesHistory) { setShowSalesHistory(false); return; }
-      if (showStockInquiry) { setShowStockInquiry(false); return; }
-      if (showMenuEditor) { setShowMenuEditor(false); return; }
-      if (showReceiptsSettings) { setShowReceiptsSettings(false); return; }
-      if (showPaymentsSettings) { setShowPaymentsSettings(false); return; }
-      if (showRestaurantSettings) { setShowRestaurantSettings(false); return; }
-      if (restaurantSidebarOpen) { setRestaurantSidebarOpen(false); return; }
-      if (showSplitBillModal) { setShowSplitBillModal(false); return; }
-      if (showExitConfirm) { setShowExitConfirm(false); return; }
-      if (showTableNumberSetting) { setShowTableNumberSetting(false); return; }
-      if (showPromotions) { setShowPromotions(false); return; }
-      if (showDiscountInput) { setShowDiscountInput(false); return; }
+      // Outermost first: sub-screens, then the sidebar popover, then dialogs.
+      // The first open layer claims the key and nothing behind it closes.
+      const closers: Array<[boolean, () => void]> = [
+        [showTables, () => setShowTables(false)],
+        [showSalesHistory, () => setShowSalesHistory(false)],
+        [showStockInquiry, () => setShowStockInquiry(false)],
+        [showMenuEditor, () => setShowMenuEditor(false)],
+        [showReceiptsSettings, () => setShowReceiptsSettings(false)],
+        [showPaymentsSettings, () => setShowPaymentsSettings(false)],
+        [showRestaurantSettings, () => setShowRestaurantSettings(false)],
+        [restaurantSidebarOpen, () => setRestaurantSidebarOpen(false)],
+        [showSplitBillModal, () => setShowSplitBillModal(false)],
+        [showExitConfirm, () => setShowExitConfirm(false)],
+        [showTableNumberSetting, () => setShowTableNumberSetting(false)],
+        [showPromotions, () => setShowPromotions(false)],
+        [showDiscountInput, () => setShowDiscountInput(false)],
+      ];
+      closers.find(([open]) => open)?.[1]();
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
@@ -2214,165 +2116,1225 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
   // on the sale view.
   const handleRestaurantAddProduct = useCallback(
     (product: Product, meta?: { courseId?: CourseId; modifiers?: ModifierSelection[] }) => {
-      const defaultCourse = courseFiringEnabled
-        ? (meta?.courseId ?? inferCourseForProduct(product) ?? undefined)
-        : undefined;
-      const combinedMeta = defaultCourse || meta?.modifiers
-        ? {
-            ...(defaultCourse ? { courseId: defaultCourse } : {}),
-            ...(meta?.modifiers ? { modifiers: meta.modifiers } : {}),
-          }
-        : undefined;
-      handleAddProduct(product, combinedMeta);
+      handleAddProduct(product, restaurantAddMeta(product, meta, courseFiringEnabled));
     },
     [handleAddProduct, courseFiringEnabled],
   );
 
-  // ── Sub-screen: Table Management ─────────────────────────────
-  if (showTables) {
-    return (
-      <div className="pos-screen">
-        <div style={{ flex: 1, overflow: 'auto' }}>
-          {/* Crash isolation (F9): this screen and Sales History below were the two
-              sub-screens of SIX that had no boundary, so a throw in either took the
-              whole POS down mid-service — with a cart in progress. `onReset` returns
-              to the sale, which is where the cashier needs to be. */}
-          <LocalizedErrorBoundary onReset={() => setShowTables(false)}>
-            <TableManagementScreen
-              onSelectTable={handleSelectTableFromManagement}
-              onBack={() => setShowTables(false)}
-            />
-          </LocalizedErrorBoundary>
-        </div>
-      </div>
-    );
+  // ── Sub-screens ──────────────────────────────────────────────
+  // A sub-screen REPLACES the sale view (each is an early return, in the
+  // order renderPosSubScreen checks them), and no session replaces it too.
+  // The JSX lives in the render helpers below; this call is the whole
+  // decision, so the sale view below only renders when neither applies.
+  const subScreen = renderPosSubScreen({
+    showTables,
+    showSalesHistory,
+    showStockInquiry,
+    showMenuEditor,
+    showReceiptsSettings,
+    showPaymentsSettings,
+    showRestaurantSettings,
+    hasSession: Boolean(session),
+    sessionToken,
+    tablesEnabled: isEnabled(FEATURES.TABLE_MANAGEMENT),
+    onSelectTable: handleSelectTableFromManagement,
+    onAddProduct: handleAddProduct,
+    onCloseTables: () => setShowTables(false),
+    onCloseSalesHistory: () => setShowSalesHistory(false),
+    onCloseStockInquiry: () => setShowStockInquiry(false),
+    onCloseMenuEditor: () => {
+      setShowMenuEditor(false);
+      setMenuRevision((r) => r + 1);
+      reloadPosProducts();
+    },
+    onCloseReceiptsSettings: () => setShowReceiptsSettings(false),
+    onClosePaymentsSettings: () => setShowPaymentsSettings(false),
+    onCloseRestaurantSettings: () => {
+      setShowRestaurantSettings(false);
+      setSettingsRevision((r) => r + 1);
+    },
+  });
+  if (subScreen) return subScreen;
+
+  // CartPanelProps is a SHARED 77-field contract (see buildPosCartProps):
+  // the builder regroups this call site without changing the type or any
+  // value, handler or prop name CartPanel receives.
+  const { cartPanelProps, restaurantCartActions } = buildPosCartProps({
+    startResize,
+    cartPanelRef,
+    cartWidth,
+    handleCartPanelKeyDown,
+    cartSwipe,
+    activeWorkspace,
+    shiftLoading,
+    activeShift,
+    shiftUnavailable,
+    shiftNow,
+    handleCloseShiftClick,
+    handleOpenShiftClick,
+    shiftErrorExit,
+    closeShiftError,
+    deductionLocationName,
+    handleDeductionBadgeClick,
+    deductionOverridden,
+    deductionLocationIdRef,
+    setDeductionLocationName,
+    setDeductionOverridden,
+    isEnabled,
+    setShowTables,
+    setShowSalesHistory,
+    setShowStockInquiry,
+    onNavigate,
+    handleOpenSettings,
+    handleLock,
+    handleOpenCashDrawer,
+    showTableNumberSetting,
+    tableNumber,
+    setTableNumber,
+    customerName,
+    setCustomerName,
+    guestCount,
+    setGuestCount,
+    customerNameEnabled,
+    guestCountEnabled,
+    saveTabEnabled,
+    orderType,
+    setOrderType,
+    orderTypePromptEnabled,
+    assignCourse,
+    fireCourse,
+    fireAllCourses,
+    syncLineCourse,
+    lines,
+    setCartLineRef,
+    handleRemoveLine,
+    handleDecreaseQty,
+    handleIncreaseQty,
+    updateLineNote,
+    handleEditModifiers,
+    isManager,
+    hasPermission,
+    setOverrideTarget,
+    ensureCart,
+    animatedUndoStack,
+    handleUndoRemove,
+    handleDismissUndo,
+    courseFiringEnabled,
+    discountPercent,
+    discountLabel,
+    discountAmount,
+    showOptions,
+    setShowOptions,
+    showDiscountInput,
+    setShowDiscountInput,
+    setShowPromotions,
+    appliedPromotions,
+    setAppliedPromotions,
+    discountInput,
+    setDiscountInput,
+    discountName,
+    setDiscountName,
+    handleApplyDiscount,
+    handleClearDiscount,
+    subtotal,
+    tipPercent,
+    setTipPercent,
+    tipAmount,
+    serviceChargeEnabled,
+    serviceChargePercent,
+    serviceChargeAmount,
+    setServiceCharge,
+    cartTax,
+    taxEstimated,
+    taxState,
+    retryTaxEstimate,
+    handlePay,
+    addToast,
+    setShowOpenBillInput,
+    setCartId,
+    resetCart,
+    setShowOpenBills,
+    openBills,
+    activeOpenBillId,
+    setActiveOpenBillId,
+    handleOpenBill,
+    printBillEnabled,
+    handlePrintBill,
+    splitBillEnabled,
+    showSplitBillModal,
+    setShowSplitBillModal,
+    handleConfirmSplitBill,
+    hasUndispatchedItems,
+    sendingToKitchen,
+    handleSendToKitchen,
+    session,
+    setShowMenuEditor,
+    setShowReceiptsSettings,
+    setShowPaymentsSettings,
+    setShowRestaurantSettings,
+    handleRequestExit,
+  });
+
+  return (
+    <>
+    <PosSessionBanner
+      showSessionBanner={showSessionBanner}
+      l10nRef={l10nRef}
+      goToWorkspacePicker={goToWorkspacePicker}
+    />
+    <div
+      className="pos-screen"
+      ref={posScreenRef}
+      onContextMenu={(e) => {
+        const target = e.target as HTMLElement | null;
+        if (target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA' || target?.isContentEditable) {
+          return;
+        }
+        e.preventDefault();
+      }}
+    >
+      <PosMenuSection
+        activeWorkspace={activeWorkspace}
+        menuRevision={menuRevision}
+        handleRestaurantAddProduct={handleRestaurantAddProduct}
+        restaurantSidebarOpen={restaurantSidebarOpen}
+        setRestaurantSidebarOpen={setRestaurantSidebarOpen}
+        restaurantCartActions={restaurantCartActions}
+        restaurantProfile={restaurantProfile}
+        handleChangePhoto={handleChangePhoto}
+        handleRequestExit={handleRequestExit}
+        isManager={isManager}
+        isPortraitRestaurant={isPortraitRestaurant}
+        handleAddProduct={handleAddProduct}
+      />
+
+      <PosCartSection
+        isPortraitRestaurant={isPortraitRestaurant}
+        cartPanelProps={cartPanelProps}
+        activeWorkspace={activeWorkspace}
+        restaurantSidebarOpen={restaurantSidebarOpen}
+        lines={lines}
+        total={total}
+        tableNumber={tableNumber}
+        orderType={orderType}
+        cartSheetOpen={cartSheetOpen}
+        setCartSheetOpen={setCartSheetOpen}
+      />
+
+      <PosCartTaxWatcher
+        taxRetryNonce={taxRetryNonce}
+        rawToken={rawToken}
+        taxLines={taxLines}
+        subtotal={subtotal}
+        setTaxState={setTaxState}
+      />
+
+      <PosPaymentSection
+        total={total}
+        payableTotal={payableTotal}
+        setShowPayment={setShowPayment}
+        cartTaxExclusive={cartTaxExclusive}
+        showPayment={showPayment}
+        lines={lines}
+        discountPercent={discountPercent}
+        discountLabel={discountLabel}
+        userId={userId}
+        tipAmount={tipAmount}
+        serviceChargeAmount={serviceChargeAmount}
+        tipPercent={tipPercent}
+        serviceChargeEnabled={serviceChargeEnabled}
+        serviceChargePercent={serviceChargePercent}
+        appliedPromotions={appliedPromotions}
+        includedTaxMinor={includedTaxMinor}
+        taxEstimated={taxEstimated}
+        sessionToken={sessionToken}
+        tableNumber={tableNumber}
+        orderType={orderType}
+        tenderPresets={tenderPresets}
+        autoPrintKitchen={autoPrintKitchen}
+        deductionLocationId={deductionLocationIdRef.current}
+        handlePaymentComplete={handlePaymentComplete}
+      />
+
+      <PosOverridePromotionsSection
+        overrideTarget={overrideTarget}
+        setOverrideTarget={setOverrideTarget}
+        handleOverrideConfirm={handleOverrideConfirm}
+        showPromotions={showPromotions}
+        setShowPromotions={setShowPromotions}
+        sessionToken={sessionToken}
+        subtotal={subtotal}
+        activeCurrency={activeCurrency}
+        appliedPromotions={appliedPromotions}
+        handleSelectPromotions={handleSelectPromotions}
+      />
+
+      {/* -- Open Bill Input modal / Open Bills panel (components/OpenBillModals) -- */}
+      <OpenBillInput
+        openBillInputExit={openBillInputExit}
+        openBillName={openBillName}
+        setOpenBillName={setOpenBillName}
+        openingBill={openingBill}
+        handleOpenBill={handleOpenBill}
+      />
+
+      <OpenBillsPanel
+        openBillsExit={openBillsExit}
+        openBills={openBills}
+        handleResumeOpenBill={handleResumeOpenBill}
+      />
+
+      {/* -- Shift modals (Close Shift confirm / summary / Open Shift) -- */}
+      {/* Crash isolation (F9) on the shift family. These carry the CASH DRAWER
+          reconciliation figures, so a throw here lands on the operator mid-count;
+          `onReset` closes the modal back to the sale rather than reloading the app. */}
+      <LocalizedErrorBoundary onReset={() => closeShiftExit.requestClose()}>
+      <CloseShiftConfirm
+        closeShiftExit={closeShiftExit}
+        activeShift={activeShift}
+        closeShiftError={closeShiftError}
+        setCloseShiftError={setCloseShiftError}
+        closingBalance={closingBalance}
+        setClosingBalance={setClosingBalance}
+        shiftNotes={shiftNotes}
+        setShiftNotes={setShiftNotes}
+        closingShift={closingShift}
+        setShowCloseShift={setShowCloseShift}
+        handleConfirmCloseShift={handleConfirmCloseShift}
+        currency={activeCurrency}
+        sessionToken={sessionToken}
+      />
+      </LocalizedErrorBoundary>
+
+      <LocalizedErrorBoundary onReset={() => shiftSummaryExit.requestClose()}>
+      <ShiftSummary
+        shiftSummaryExit={shiftSummaryExit}
+        closedShiftSummary={closedShiftSummary}
+        currency={activeCurrency}
+      />
+      </LocalizedErrorBoundary>
+
+      <LocalizedErrorBoundary onReset={() => openShiftExit.requestClose()}>
+      <OpenShiftModal
+        openShiftExit={openShiftExit}
+        openingBalance={openingBalance}
+        setOpeningBalance={setOpeningBalance}
+        openingShift={openingShift}
+        handleConfirmOpenShift={handleConfirmOpenShift}
+        currency={activeCurrency}
+      />
+      </LocalizedErrorBoundary>
+
+      {/* ── FastPIN Overlay (ADR-19 §17: badge click → manager override) ── */}
+      <FastPINOverlay
+        open={showFastPINOverlay}
+        onClose={() => setShowFastPINOverlay(false)}
+        onVerified={handleDeductionPinVerified}
+      />
+
+      <PosExitModifierSection
+        showExitConfirm={showExitConfirm}
+        setShowExitConfirm={setShowExitConfirm}
+        goToWorkspacePicker={goToWorkspacePicker}
+        l10n={l10n}
+        activeShift={activeShift}
+        editingCartLine={editingCartLine}
+        editingProduct={editingProduct}
+        setEditingCartLine={setEditingCartLine}
+        setEditingProduct={setEditingProduct}
+        editingModifierGroups={editingModifierGroups}
+        handleConfirmEditModifiers={handleConfirmEditModifiers}
+      />
+    </div>
+  </>
+  );
+}
+
+
+// ── Draft restore helpers ────────────────────────────────────────────────
+// The mount restore above, split by what each piece validates. The payload
+// is whatever a previous session wrote to localStorage, so every field is
+// `unknown` until its own check narrows it — the same checks, in the same
+// order, the inline effect performed.
+interface RestoredDraft {
+  lines?: unknown;
+  discountPercent?: unknown;
+  discountLabel?: unknown;
+  appliedPromotions?: unknown;
+  tipPercent?: unknown;
+  serviceChargeEnabled?: unknown;
+  serviceChargePercent?: unknown;
+  tableNumber?: unknown;
+  customerName?: unknown;
+  guestCount?: unknown;
+  orderType?: unknown;
+}
+
+/**
+ * Restore the cart lines. Returns false when the draft was written under a
+ * currency the store no longer uses: its amounts cannot be re-read in the
+ * store's — stamping the new code onto the old minor units would misprice
+ * them by the exponent ratio (100x between IDR and USD) — so the draft is
+ * DROPPED rather than shown wrong. An empty cart is recoverable; a wrong
+ * price at the till is not. Both keys go, or the refusal would be undone on
+ * the next mount by whichever key survived.
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function restoreDraftLines(
+  data: RestoredDraft,
+  storeCurrency: string,
+  setLines: ReturnType<typeof usePosState>['setLines'],
+  lockedCartKey: string,
+  activeDraftKey: string,
+): boolean {
+  if (data.lines && Array.isArray(data.lines)) {
+    const revived = reviveDraftLines(data.lines, storeCurrency);
+    if (revived === null) {
+      localStorage.removeItem(lockedCartKey);
+      localStorage.removeItem(activeDraftKey);
+      return false;
+    }
+    setLines(revived);
   }
+  return true;
+}
 
-  // ── Sub-screen: Sales History (F6) ───────────────────────────
-  if (showSalesHistory) {
-    return (
-      <div className="pos-screen" style={{ flexDirection: 'column' }}>
-        <div style={{ flex: 1, overflow: 'auto' }}>
-          {/* Crash isolation (F9) — see the Table Management note above. */}
-          <LocalizedErrorBoundary onReset={() => setShowSalesHistory(false)}>
-            <SalesHistoryScreen onBack={() => setShowSalesHistory(false)} />
-          </LocalizedErrorBoundary>
-        </div>
-      </div>
-    );
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function restoreDraftCharges(
+  data: RestoredDraft,
+  setters: {
+    setDiscount: ReturnType<typeof usePosState>['setDiscount'];
+    setAppliedPromotions: Dispatch<SetStateAction<Promotion[]>>;
+    setTipPercent: ReturnType<typeof usePosState>['setTipPercent'];
+    setServiceCharge: ReturnType<typeof usePosState>['setServiceCharge'];
+  },
+): void {
+  if (typeof data.discountPercent === 'number') {
+    setters.setDiscount(data.discountPercent, (data.discountLabel as string) || '');
   }
-
-  // ── Sub-screen: Stock Inquiry (F8) ───────────────────────────
-  if (showStockInquiry) {
-    return (
-      <div className="pos-screen">
-        <div style={{ flex: 1, overflow: 'auto' }}>
-          {/* Crash isolation (F9) — the third of the three that had no boundary. */}
-          <LocalizedErrorBoundary onReset={() => setShowStockInquiry(false)}>
-            <ProductLookupScreen
-              onAddProduct={handleAddProduct}
-              onBack={() => setShowStockInquiry(false)}
-            />
-          </LocalizedErrorBoundary>
-        </div>
-      </div>
-    );
+  if (Array.isArray(data.appliedPromotions)) {
+    setters.setAppliedPromotions(data.appliedPromotions as Promotion[]);
   }
-
-  // ── Sub-screen: Restaurant Menu Editor ───────────────────────
-  if (showMenuEditor) {
-    return (
-      <div className="pos-screen">
-        <div style={{ flex: 1, overflow: 'auto' }}>
-          {/* Crash isolation (F9): a throw in a settings sub-screen must not take
-              the POS screen with it. `onReset` returns to the sale. */}
-          <LocalizedErrorBoundary onReset={() => { setShowMenuEditor(false); setMenuRevision((r) => r + 1); reloadPosProducts(); }}>
-            <RestaurantMenuEditorScreen
-              onBack={() => {
-                setShowMenuEditor(false);
-                setMenuRevision((r) => r + 1);
-                reloadPosProducts();
-              }}
-              sessionToken={sessionToken}
-            />
-          </LocalizedErrorBoundary>
-        </div>
-      </div>
-    );
+  if (typeof data.tipPercent === 'number') {
+    setters.setTipPercent(data.tipPercent);
   }
-
-  // ── Sub-screen: Restaurant Receipts Settings ─────────────────
-  if (showReceiptsSettings) {
-    return (
-      <div className="pos-screen">
-        <div style={{ flex: 1, overflow: 'auto' }}>
-          <LocalizedErrorBoundary onReset={() => setShowReceiptsSettings(false)}>
-            <RestaurantReceiptsScreen
-              onBack={() => setShowReceiptsSettings(false)}
-              tablesEnabled={isEnabled(FEATURES.TABLE_MANAGEMENT)}
-            />
-          </LocalizedErrorBoundary>
-        </div>
-      </div>
-    );
+  if (typeof data.serviceChargeEnabled === 'boolean') {
+    setters.setServiceCharge(data.serviceChargeEnabled, data.serviceChargePercent as number);
   }
+}
 
-  // ── Sub-screen: Restaurant Payments Settings ─────────────────
-  if (showPaymentsSettings) {
-    return (
-      <div className="pos-screen">
-        <div style={{ flex: 1, overflow: 'auto' }}>
-          <LocalizedErrorBoundary onReset={() => setShowPaymentsSettings(false)}>
-            <RestaurantPaymentsScreen onBack={() => setShowPaymentsSettings(false)} />
-          </LocalizedErrorBoundary>
-        </div>
-      </div>
-    );
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function restoreDraftIdentity(
+  data: RestoredDraft,
+  setters: {
+    setTableNumber: Dispatch<SetStateAction<string>>;
+    setCustomerName: Dispatch<SetStateAction<string>>;
+    setGuestCount: Dispatch<SetStateAction<string>>;
+  },
+): void {
+  if (typeof data.tableNumber === 'string') {
+    setters.setTableNumber(data.tableNumber);
   }
-
-  // ── Sub-screen: Restaurant General Settings ──────────────────
-  if (showRestaurantSettings) {
-    return (
-      <div className="pos-screen">
-        <div style={{ flex: 1, overflow: 'auto' }}>
-          <LocalizedErrorBoundary onReset={() => { setShowRestaurantSettings(false); setSettingsRevision((r) => r + 1); }}>
-            <RestaurantSettingsScreen onBack={() => { setShowRestaurantSettings(false); setSettingsRevision((r) => r + 1); }} />
-          </LocalizedErrorBoundary>
-        </div>
-      </div>
-    );
+  if (typeof data.customerName === 'string') {
+    setters.setCustomerName(data.customerName);
   }
-
-  // ── Sub-screen: Settings (4-tab-routing) ──────────────────────
-  // Same pattern as the desktop `RetailOptionsScreen`: four tabs
-  // (Appearance / Features / Data / Sync) that route to the
-  // dedicated settings sub-screens. Lets the restaurant tablet
-  // cover the same Settings surface as the desktop client.
-
-
-  if (!session) {
-    return (
-      <div className="pos-screen">
-        <div className="pos-login-required">
-          {/* This branch IS the whole screen when there is no session, so its
-              heading is the page title. It was an <h2> on a screen with no <h1>. */}
-          <Localized id="pos-login-required">
-            <h1>Login Required</h1>
-          </Localized>
-          <Localized id="pos-login-desc">
-            <p>Please log in to use the POS.</p>
-          </Localized>
-        </div>
-      </div>
-    );
+  if (typeof data.guestCount === 'string') {
+    setters.setGuestCount(data.guestCount);
   }
+}
 
+// ── Print-bill receipt ───────────────────────────────────────────────────
+// The pre-checkout bill's figures, assembled from the cart's own derived
+// amounts. `billTable` arrives already dine-in-gated by the handler.
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function buildPrintBillReceipt(args: {
+  billTable: string;
+  lines: CartLine[];
+  subtotal: Money | null;
+  total: Money;
+  activeCurrency: string;
+  taxAmount: Money | undefined;
+  discount: Money | null;
+  serviceCharge: Money | null;
+  tip: Money | null;
+  customerName: string;
+  storeTz: ReturnType<typeof useStoreTimezone>;
+  locale: string;
+}) {
+  return buildPreCheckoutBillReceipt({
+    billNumber: `BILL-${bareTableNumber(args.billTable) || 'CHECK'}-${Date.now().toString().slice(-4)}`,
+    cartLines: args.lines,
+    cartCurrency: args.subtotal?.currency || args.activeCurrency,
+    subtotal: args.subtotal ?? { minor_units: 0, currency: args.activeCurrency },
+    total: args.total,
+    taxAmount: args.taxAmount,
+    discount: args.discount ?? undefined,
+    serviceCharge: args.serviceCharge ?? undefined,
+    tip: args.tip ?? undefined,
+    tableNumber: args.billTable || undefined,
+    customerName: args.customerName || undefined,
+    storeTz: args.storeTz,
+    locale: args.locale,
+  });
+}
+
+/**
+ * The print-bill validation, in the handler's original order: an empty
+ * cart or a missing total refuses silently (there is nothing to print),
+ * and only then does a missing session refuse with the auth toast.
+ * Returns the narrowed total and session the handler prints with, or
+ * null when it must return. The dine-in table derivation and the
+ * re-entry latch stay in the handler, after this validation.
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function resolvePrintBillRequest(args: {
+  lineCount: number;
+  total: Money | null;
+  sessionToken: string;
+  addToast: ReturnType<typeof useToast>['addToast'];
+  l10n: ReturnType<typeof useLocalization>['l10n'];
+}): { total: Money; sessionToken: string } | null {
+  if (args.lineCount === 0 || !args.total) return null;
+  if (!args.sessionToken) {
+    args.addToast({ message: requiredLocalized(args.l10n, 'pos-toast-auth-required'), type: 'error' });
+    return null;
+  }
+  return { total: args.total, sessionToken: args.sessionToken };
+}
+
+/**
+ * The bill's payable total and its tax row, derived together so the row can
+ * never print a tax the total does not contain: `payableTotal` is the cart
+ * total plus exclusive tax when that tax is known, and the tax row appears
+ * only when there is tax to show. `total` arrives narrowed non-null by the
+ * handler's guard.
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function resolvePrintBillTotals(args: {
+  payableTotal: Money | null;
+  total: Money;
+  cartTax: number;
+  activeCurrency: string;
+}): { total: Money; taxAmount: Money | undefined } {
+  return {
+    total: args.payableTotal ?? args.total,
+    taxAmount:
+      args.cartTax > 0
+        ? { minor_units: args.cartTax, currency: args.activeCurrency }
+        : undefined,
+  };
+}
+
+/**
+ * Build, print and report the interim bill. The receipt is built inside the
+ * same `try` as the print, as it was in the handler, so a build failure
+ * reports as a print failure rather than escaping unreported; the handler
+ * keeps the validation and the re-entry latch around this call.
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+async function printBillAndReport(args: {
+  sessionToken: string;
+  billTable: string;
+  receiptArgs: Parameters<typeof buildPrintBillReceipt>[0];
+  addToast: ReturnType<typeof useToast>['addToast'];
+  l10n: ReturnType<typeof useLocalization>['l10n'];
+}): Promise<void> {
+  try {
+    const receipt = buildPrintBillReceipt(args.receiptArgs);
+    await printSalesReceipt(args.sessionToken, receipt);
+    args.addToast({
+      message: requiredLocalized(args.l10n, 'pos-toast-bill-printed', { table: args.billTable }),
+      type: 'success',
+    });
+  } catch (err) {
+    args.addToast({
+      message: l10nErrorMessage(err, args.l10n, 'pos-toast-bill-print-failed'),
+      type: 'error',
+    });
+  }
+}
+
+// ── Open-bill cart_data serialization ────────────────────────────────────
+// The split-bill remaining tab and the send-to-kitchen tab persist the same
+// cart_data shape; one serializer keeps the two from drifting. Callers pass
+// the table/guest already dine-in-gated (the rule lives at each call site,
+// where the source guards pin it).
+interface OpenBillCartDataArgs {
+  lines: CartLine[];
+  discountPercent: number;
+  discountLabel: string;
+  trimmedTable: string;
+  trimmedName: string;
+  trimmedGuest: string;
+  tipPercent: number;
+  serviceChargeEnabled: boolean;
+  serviceChargePercent: number;
+  includedTaxMinor?: number;
+  orderType: 'dine_in' | 'takeaway' | 'delivery';
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function serializeOpenBillLines(lines: CartLine[]) {
+  return lines.map((l) => ({
+    sku: l.sku,
+    name: l.name,
+    qty: l.qty,
+    unit_price: l.unit_price,
+    ...(l.courseId ? { courseId: l.courseId } : {}),
+    ...(l.coursingStatus ? { coursingStatus: l.coursingStatus } : {}),
+    ...(l.modifiers && l.modifiers.length > 0 ? { modifiers: l.modifiers } : {}),
+    ...(l.note ? { note: l.note } : {}),
+    ...(typeof l.dispatchedQty === 'number' ? { dispatchedQty: l.dispatchedQty } : {}),
+  }));
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function openBillChargeFields(args: OpenBillCartDataArgs) {
+  return {
+    ...(typeof args.tipPercent === 'number' && args.tipPercent > 0 ? { tipPercent: args.tipPercent } : {}),
+    ...(typeof args.serviceChargeEnabled === 'boolean' ? { serviceChargeEnabled: args.serviceChargeEnabled } : {}),
+    ...(typeof args.serviceChargePercent === 'number' && args.serviceChargePercent > 0
+      ? { serviceChargePercent: args.serviceChargePercent }
+      : {}),
+    ...(args.includedTaxMinor !== undefined && args.includedTaxMinor > 0
+      ? { includedTaxMinor: args.includedTaxMinor }
+      : {}),
+  };
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function serializeOpenBillCartData(args: OpenBillCartDataArgs): string {
+  return JSON.stringify({
+    lines: serializeOpenBillLines(args.lines),
+    discountPercent: args.discountPercent,
+    discountLabel: args.discountLabel,
+    ...(args.trimmedTable ? { tableNumber: args.trimmedTable } : {}),
+    ...(args.trimmedName ? { customerName: args.trimmedName } : {}),
+    ...(args.trimmedGuest ? { guestCount: args.trimmedGuest } : {}),
+    ...openBillChargeFields(args),
+    ...(args.orderType ? { orderType: args.orderType } : {}),
+  });
+}
+
+/** The split-bill remaining tab's hold payload figures. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function buildSplitRemainingTab(args: {
+  remainingLines: CartLine[];
+  trimmedTable: string;
+  customerName: string;
+  trimmedGuest: string;
+  discountPercent: number;
+  discountLabel: string;
+  tipPercent: number;
+  serviceChargeEnabled: boolean;
+  serviceChargePercent: number;
+  orderType: 'dine_in' | 'takeaway' | 'delivery';
+  activeCurrency: string;
+  deductionLocationId: string | null;
+}) {
+  const trimmedName = (args.customerName ?? '').trim();
+  return {
+    cartData: serializeOpenBillCartData({ ...args, trimmedName, lines: args.remainingLines }),
+    ...openBillLabelAndCustomer(args.trimmedTable, trimmedName, false),
+    totalMinor: args.remainingLines.reduce(
+      (sum, l) => sum + l.unit_price.minor_units * l.qty,
+      0,
+    ),
+    currency: args.remainingLines[0]?.unit_price.currency || args.activeCurrency,
+    deduction: args.deductionLocationId
+      ? { deduction_location_id: args.deductionLocationId }
+      : {},
+  };
+}
+
+// ── Station chit ─────────────────────────────────────────────────────────
+// One station's kitchen/bar ticket. `chitTable` arrives already
+// dine-in-gated by the dispatch handler (`tableNumber` is the chit table).
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function buildStationChit(args: {
+  cartLines: CartLine[];
+  subtotal: Money | null;
+  activeCurrency: string;
+  tableNumber: string;
+  customerName: string;
+  printerTarget: 'kitchen' | 'bar';
+  documentKind: 'kitchen' | 'bar';
+  storeTz: ReturnType<typeof useStoreTimezone>;
+  locale: string;
+}) {
+  return buildKitchenChitReceipt({
+    cartLines: args.cartLines,
+    cartCurrency: args.subtotal?.currency || args.activeCurrency,
+    tableNumber: args.tableNumber || undefined,
+    customerName: args.customerName || undefined,
+    printerTarget: args.printerTarget,
+    documentKind: args.documentKind,
+    storeTz: args.storeTz,
+    locale: args.locale,
+  });
+}
+
+// ── Kitchen dispatch arithmetic ──────────────────────────────────────────
+/** The undispatched remainder of each line, as the delta to send. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function computeKitchenDelta(lines: CartLine[]): CartLine[] {
+  return lines
+    .filter((l) => (l.qty - (l.dispatchedQty ?? 0)) > 0)
+    .map((l) => ({ ...l, qty: l.qty - (l.dispatchedQty ?? 0) }));
+}
+
+/**
+ * Advance each line's dispatchedQty by the amount the delta carried, keyed
+ * by line id (see the handler: one SKU can occupy two lines). Lines the
+ * delta did not carry are returned untouched.
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function advanceDispatchedQty(lines: CartLine[], sentById: Map<LineId, number>): CartLine[] {
+  return lines.map((l) => {
+    const sentQty = sentById.get(l.id);
+    if (sentQty === undefined) return l;
+    return { ...l, dispatchedQty: (l.dispatchedQty ?? 0) + sentQty };
+  });
+}
+
+/** The send-to-kitchen tab's hold payload, parked at the footer's figure. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function buildKitchenTabHold(args: {
+  persistedLines: CartLine[];
+  lineCount: number;
+  trimmedTable: string;
+  customerName: string;
+  trimmedGuest: string;
+  discountPercent: number;
+  discountLabel: string;
+  tipPercent: number;
+  serviceChargeEnabled: boolean;
+  serviceChargePercent: number;
+  includedTaxMinor: number;
+  orderType: 'dine_in' | 'takeaway' | 'delivery';
+  payableTotalRef: { current: { total: Money; includedTaxMinor: number } | null };
+  subtotal: Money | null;
+  activeCurrency: string;
+  deductionLocationId: string | null;
+}) {
+  const trimmedName = (args.customerName ?? '').trim();
+  const cartData = serializeOpenBillCartData({ ...args, trimmedName, lines: args.persistedLines });
+  const parkedTotal = args.payableTotalRef.current?.total ?? args.subtotal;
+  const { label, customerName } = openBillLabelAndCustomer(args.trimmedTable, trimmedName, true);
+  return {
+    label,
+    cart_data: cartData,
+    item_count: args.lineCount,
+    total_minor: parkedTotal?.minor_units ?? 0,
+    currency: parkedTotal?.currency ?? args.activeCurrency,
+    bill_type: 'open_bill' as const,
+    customer_name: customerName,
+    ...(args.deductionLocationId ? { deduction_location_id: args.deductionLocationId } : {}),
+  };
+}
+
+/**
+ * A failed send may be half-committed (the kitchen was told; the tab write
+ * was not), so re-read the open bills before reporting — best-effort, since
+ * a second failure must not mask the one being reported.
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+async function reportKitchenDispatchFailure(
+  err: unknown,
+  loadOpenBills: ReturnType<typeof usePosHeldCarts>['loadOpenBills'],
+  addToast: ReturnType<typeof useToast>['addToast'],
+  l10n: ReturnType<typeof useLocalization>['l10n'],
+): Promise<void> {
+  try {
+    await loadOpenBills();
+  } catch {
+    /* the toast below already reports the failure */
+  }
+  addToast({
+    message: l10nErrorMessage(err, l10n, 'pos-toast-kitchen-dispatch-failed'),
+    type: 'error',
+  });
+}
+
+// ── Restaurant add-product meta ──────────────────────────────────────────
+/**
+ * The course/modifier meta for a restaurant add: an explicit course wins,
+ * else the product's inferred course, and only while course firing is on.
+ * No course and no modifiers means no meta at all, matching the plain add.
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function restaurantAddMeta(
+  product: Product,
+  meta: { courseId?: CourseId; modifiers?: ModifierSelection[] } | undefined,
+  courseFiringEnabled: boolean | null,
+): { courseId?: CourseId; modifiers?: ModifierSelection[] } | undefined {
+  const defaultCourse = resolveDefaultCourse(product, meta, courseFiringEnabled);
+  return defaultCourse || meta?.modifiers
+    ? {
+        ...(defaultCourse ? { courseId: defaultCourse } : {}),
+        ...(meta?.modifiers ? { modifiers: meta.modifiers } : {}),
+      }
+    : undefined;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function resolveDefaultCourse(
+  product: Product,
+  meta: { courseId?: CourseId; modifiers?: ModifierSelection[] } | undefined,
+  courseFiringEnabled: boolean | null,
+): CourseId | undefined {
+  return courseFiringEnabled
+    ? (meta?.courseId ?? inferCourseForProduct(product) ?? undefined)
+    : undefined;
+}
+
+/**
+ * Whether a kitchen send may proceed, in the handler's original order
+ * (after its session guard): already-sending, empty cart, empty delta,
+ * then the chits-off warning the handler's comment describes.
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function guardKitchenSend(args: {
+  sending: boolean;
+  lineCount: number;
+  deltaCount: number;
+  autoPrintKitchen: boolean | null;
+  addToast: ReturnType<typeof useToast>['addToast'];
+  l10n: ReturnType<typeof useLocalization>['l10n'];
+}): boolean {
+  if (args.sending) return false;
+  if (args.lineCount === 0) return false;
+  if (args.deltaCount === 0) return false;
+  if (args.autoPrintKitchen === false) {
+    args.addToast({ message: requiredLocalized(args.l10n, 'pos-toast-kitchen-print-failed'), type: 'warning' });
+  }
+  return true;
+}
+
+/**
+ * A failed split may be half-committed (hold succeeded, delete did not), so
+ * re-read the open bills before reporting — best-effort, since a second
+ * failure must not mask the one being reported.
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+async function reportSplitTabFailure(
+  loadOpenBills: ReturnType<typeof usePosHeldCarts>['loadOpenBills'],
+  addToast: ReturnType<typeof useToast>['addToast'],
+  l10n: ReturnType<typeof useLocalization>['l10n'],
+): Promise<void> {
+  try {
+    await loadOpenBills();
+  } catch {
+    /* the toast below already reports the failure */
+  }
+  addToast({ message: requiredLocalized(l10n, 'pos-toast-tab-balance-failed'), type: 'error' });
+}
+
+// ── Derived screen values ────────────────────────────────────────────────
+/** The operator locale for printed dates/numbers, from the l10n bundles. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function resolveNumLocale(l10n: ReturnType<typeof useLocalization>['l10n']): string {
+  return Array.from((l10n.bundles ?? []) as Iterable<{ locales?: string[] }>)[0]?.locales?.[0] ?? 'en-US';
+}
+
+/** Currency precedence: provider, then the store read, then the cart. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function resolveActiveCurrency(
+  currencyCtx: ReturnType<typeof useOptionalCurrency>,
+  storeCurrency: string,
+  subtotal: Money | null,
+): string {
+  return currencyCtx?.currency ?? storeCurrency ?? subtotal?.currency ?? 'IDR';
+}
+
+/** A sub-screen replaces the sale view; shortcuts belong to the sale view. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function isSaleViewVisible(showTables: boolean, showSalesHistory: boolean, showStockInquiry: boolean): boolean {
+  return !showTables && !showSalesHistory && !showStockInquiry;
+}
+
+/**
+ * The cart-tax figures the footer, bill and payment modal quote. The
+ * exclusive tax inside the payable total is taken once, from the same gate
+ * as the total itself, or a bill would print a tax row its total does not
+ * contain; a stale estimate is displayed but never added to the amount due.
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function computeCartTaxFigures(lines: CartLine[], taxState: CartTaxCacheState) {
+  const cartTax = taxState.taxMinor;
+  const cartTaxExclusive = taxState.hasExclusive ?? false;
+  const cartTaxFresh = taxState.cacheFresh;
+  // Sale must be flagged for recompute whenever the shown tax was not
+  // freshly computed (warn estimate, or unknown after a failed compute).
+  const taxEstimated = lines.length > 0 && !cartTaxFresh;
+  const includedTaxMinor = cartTaxExclusive && cartTax > 0 && cartTaxFresh ? cartTax : 0;
+  return { cartTax, cartTaxExclusive, taxEstimated, includedTaxMinor };
+}
+
+/**
+ * An open bill's label and customer_name. The kitchen tab falls back to
+ * naming its table; the split remaining tab does not (its table, when it
+ * has one, already rides in cart_data and customer_name).
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function openBillLabelAndCustomer(
+  trimmedTable: string,
+  trimmedName: string,
+  tableLabelFallback: boolean,
+): { label: string; customerName: string } {
+  const fallback = tableLabelFallback && trimmedTable
+    ? `Table ${trimmedTable}`
+    : `Open Bill #${Date.now()}`;
+  return {
+    label: heldCartLabel(trimmedTable, trimmedName) ?? fallback,
+    customerName: trimmedName || (trimmedTable ? `Table ${bareTableNumber(trimmedTable)}` : ''),
+  };
+}
+
+// ── Sub-screen rendering ─────────────────────────────────────────────────
+// Each sub-screen replaces the sale view. Checked in the original order:
+// tables, history, stock, menu editor, receipts, payments, restaurant
+// settings, then the no-session screen. Returns null for the sale view.
+interface PosSubScreenArgs {
+  showTables: boolean;
+  showSalesHistory: boolean;
+  showStockInquiry: boolean;
+  showMenuEditor: boolean;
+  showReceiptsSettings: boolean;
+  showPaymentsSettings: boolean;
+  showRestaurantSettings: boolean;
+  hasSession: boolean;
+  sessionToken: string;
+  tablesEnabled: boolean;
+  onSelectTable: (tableName: string) => void;
+  onAddProduct: ReturnType<typeof usePosCartActions>['handleAddProduct'];
+  onCloseTables: () => void;
+  onCloseSalesHistory: () => void;
+  onCloseStockInquiry: () => void;
+  onCloseMenuEditor: () => void;
+  onCloseReceiptsSettings: () => void;
+  onClosePaymentsSettings: () => void;
+  onCloseRestaurantSettings: () => void;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function renderPosSubScreen(args: PosSubScreenArgs): ReactNode {
+  return renderPosSubScreenA(args) ?? renderPosSubScreenB(args);
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function renderPosSubScreenA(args: PosSubScreenArgs): ReactNode {
+// ── Sub-screen: Table Management ─────────────────────────────
+if (args.showTables) {
+  return (
+    <div className="pos-screen">
+      <div style={{ flex: 1, overflow: 'auto' }}>
+        {/* Crash isolation (F9): this screen and Sales History below were the two
+            sub-screens of SIX that had no boundary, so a throw in either took the
+            whole POS down mid-service — with a cart in progress. `onReset` returns
+            to the sale, which is where the cashier needs to be. */}
+        <LocalizedErrorBoundary onReset={args.onCloseTables}>
+          <TableManagementScreen
+            onSelectTable={args.onSelectTable}
+            onBack={args.onCloseTables}
+          />
+        </LocalizedErrorBoundary>
+      </div>
+    </div>
+  );
+}
+
+// ── Sub-screen: Sales History (F6) ───────────────────────────
+if (args.showSalesHistory) {
+  return (
+    <div className="pos-screen" style={{ flexDirection: 'column' }}>
+      <div style={{ flex: 1, overflow: 'auto' }}>
+        {/* Crash isolation (F9) — see the Table Management note above. */}
+        <LocalizedErrorBoundary onReset={args.onCloseSalesHistory}>
+          <SalesHistoryScreen onBack={args.onCloseSalesHistory} />
+        </LocalizedErrorBoundary>
+      </div>
+    </div>
+  );
+}
+
+// ── Sub-screen: Stock Inquiry (F8) ───────────────────────────
+if (args.showStockInquiry) {
+  return (
+    <div className="pos-screen">
+      <div style={{ flex: 1, overflow: 'auto' }}>
+        {/* Crash isolation (F9) — the third of the three that had no boundary. */}
+        <LocalizedErrorBoundary onReset={args.onCloseStockInquiry}>
+          <ProductLookupScreen
+            onAddProduct={args.onAddProduct}
+            onBack={args.onCloseStockInquiry}
+          />
+        </LocalizedErrorBoundary>
+      </div>
+    </div>
+  );
+}
+
+// ── Sub-screen: Restaurant Menu Editor ───────────────────────
+if (args.showMenuEditor) {
+  return (
+    <div className="pos-screen">
+      <div style={{ flex: 1, overflow: 'auto' }}>
+        {/* Crash isolation (F9): a throw in a settings sub-screen must not take
+            the POS screen with it. `onReset` returns to the sale. */}
+        <LocalizedErrorBoundary onReset={args.onCloseMenuEditor}>
+          <RestaurantMenuEditorScreen
+            onBack={args.onCloseMenuEditor}
+            sessionToken={args.sessionToken}
+          />
+        </LocalizedErrorBoundary>
+      </div>
+    </div>
+  );
+}
+
+  return null;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function renderPosSubScreenB(args: PosSubScreenArgs): ReactNode {
+// ── Sub-screen: Restaurant Receipts Settings ─────────────────
+if (args.showReceiptsSettings) {
+  return (
+    <div className="pos-screen">
+      <div style={{ flex: 1, overflow: 'auto' }}>
+        <LocalizedErrorBoundary onReset={args.onCloseReceiptsSettings}>
+          <RestaurantReceiptsScreen
+            onBack={args.onCloseReceiptsSettings}
+            tablesEnabled={args.tablesEnabled}
+          />
+        </LocalizedErrorBoundary>
+      </div>
+    </div>
+  );
+}
+
+// ── Sub-screen: Restaurant Payments Settings ─────────────────
+if (args.showPaymentsSettings) {
+  return (
+    <div className="pos-screen">
+      <div style={{ flex: 1, overflow: 'auto' }}>
+        <LocalizedErrorBoundary onReset={args.onClosePaymentsSettings}>
+          <RestaurantPaymentsScreen onBack={args.onClosePaymentsSettings} />
+        </LocalizedErrorBoundary>
+      </div>
+    </div>
+  );
+}
+
+// ── Sub-screen: Restaurant General Settings ──────────────────
+if (args.showRestaurantSettings) {
+  return (
+    <div className="pos-screen">
+      <div style={{ flex: 1, overflow: 'auto' }}>
+        <LocalizedErrorBoundary onReset={args.onCloseRestaurantSettings}>
+          <RestaurantSettingsScreen onBack={args.onCloseRestaurantSettings} />
+        </LocalizedErrorBoundary>
+      </div>
+    </div>
+  );
+}
+
+// ── Sub-screen: Settings (4-tab-routing) ──────────────────────
+// Same pattern as the desktop `RetailOptionsScreen`: four tabs
+// (Appearance / Features / Data / Sync) that route to the
+// dedicated settings sub-screens. Lets the restaurant tablet
+// cover the same Settings surface as the desktop client.
+
+
+if (!args.hasSession) {
+  return (
+    <div className="pos-screen">
+      <div className="pos-login-required">
+        {/* This branch IS the whole screen when there is no session, so its
+            heading is the page title. It was an <h2> on a screen with no <h1>. */}
+        <Localized id="pos-login-required">
+          <h1>Login Required</h1>
+        </Localized>
+        <Localized id="pos-login-desc">
+          <p>Please log in to use the POS.</p>
+        </Localized>
+      </div>
+    </div>
+  );
+}
+
+  return null;
+}
+
+// ── CartPanel / restaurant-sidebar prop construction ─────────────────────
+interface PosCartPropsArgs extends Omit<
+  CartPanelProps,
+  | 'customerNameEnabled'
+  | 'guestCountEnabled'
+  | 'saveTabEnabled'
+  | 'printBillEnabled'
+  | 'splitBillEnabled'
+  | 'assignCourse'
+  | 'guestCount'
+  | 'setGuestCount'
+  | 'orderType'
+  | 'setOrderType'
+  | 'orderTypePromptEnabled'
+  | 'updateLineNote'
+  | 'onEditModifiers'
+> {
+  guestCount: string;
+  setGuestCount: Dispatch<SetStateAction<string>>;
+  orderType: 'dine_in' | 'takeaway' | 'delivery';
+  setOrderType: Dispatch<SetStateAction<'dine_in' | 'takeaway' | 'delivery'>>;
+  orderTypePromptEnabled: boolean;
+  updateLineNote: (lineId: LineId, note: string) => void;
+  handleEditModifiers: (line: CartLine) => Promise<void>;
+  customerNameEnabled: boolean | null;
+  guestCountEnabled: boolean | null;
+  saveTabEnabled: boolean | null;
+  printBillEnabled: boolean | null;
+  splitBillEnabled: boolean | null;
+  assignCourse: (lineId: LineId, courseId: CourseId) => void;
+  syncLineCourse: ReturnType<typeof usePosCartActions>['syncLineCourse'];
+  handleOpenCashDrawer: () => Promise<void>;
+  hasPermission: ReturnType<typeof useAuth>['hasPermission'];
+  session: ReturnType<typeof useAuth>['session'];
+  setShowMenuEditor: Dispatch<SetStateAction<boolean>>;
+  setShowReceiptsSettings: Dispatch<SetStateAction<boolean>>;
+  setShowPaymentsSettings: Dispatch<SetStateAction<boolean>>;
+  setShowRestaurantSettings: Dispatch<SetStateAction<boolean>>;
+  handleRequestExit: () => void;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function buildPosCartProps(args: PosCartPropsArgs): {
+  cartPanelProps: CartPanelProps;
+  restaurantCartActions: RestaurantSidebarActions;
+} {
+  const {
+    startResize,
+    cartPanelRef,
+    cartWidth,
+    handleCartPanelKeyDown,
+    cartSwipe,
+    activeWorkspace,
+    shiftLoading,
+    activeShift,
+    shiftUnavailable,
+    shiftNow,
+    handleCloseShiftClick,
+    handleOpenShiftClick,
+    shiftErrorExit,
+    closeShiftError,
+    deductionLocationName,
+    handleDeductionBadgeClick,
+    deductionOverridden,
+    deductionLocationIdRef,
+    setDeductionLocationName,
+    setDeductionOverridden,
+    isEnabled,
+    setShowTables,
+    setShowSalesHistory,
+    setShowStockInquiry,
+    onNavigate,
+    handleOpenSettings,
+    handleLock,
+    handleOpenCashDrawer,
+    showTableNumberSetting,
+    tableNumber,
+    setTableNumber,
+    customerName,
+    setCustomerName,
+    guestCount,
+    setGuestCount,
+    customerNameEnabled,
+    guestCountEnabled,
+    saveTabEnabled,
+    orderType,
+    setOrderType,
+    orderTypePromptEnabled,
+    assignCourse,
+    fireCourse,
+    fireAllCourses,
+    syncLineCourse,
+    lines,
+    setCartLineRef,
+    handleRemoveLine,
+    handleDecreaseQty,
+    handleIncreaseQty,
+    updateLineNote,
+    handleEditModifiers,
+    isManager,
+    hasPermission,
+    setOverrideTarget,
+    ensureCart,
+    animatedUndoStack,
+    handleUndoRemove,
+    handleDismissUndo,
+    courseFiringEnabled,
+    discountPercent,
+    discountLabel,
+    discountAmount,
+    showOptions,
+    setShowOptions,
+    showDiscountInput,
+    setShowDiscountInput,
+    setShowPromotions,
+    appliedPromotions,
+    setAppliedPromotions,
+    discountInput,
+    setDiscountInput,
+    discountName,
+    setDiscountName,
+    handleApplyDiscount,
+    handleClearDiscount,
+    subtotal,
+    tipPercent,
+    setTipPercent,
+    tipAmount,
+    serviceChargeEnabled,
+    serviceChargePercent,
+    serviceChargeAmount,
+    setServiceCharge,
+    cartTax,
+    taxEstimated,
+    taxState,
+    retryTaxEstimate,
+    handlePay,
+    addToast,
+    setShowOpenBillInput,
+    setCartId,
+    resetCart,
+    setShowOpenBills,
+    openBills,
+    activeOpenBillId,
+    setActiveOpenBillId,
+    handleOpenBill,
+    printBillEnabled,
+    handlePrintBill,
+    splitBillEnabled,
+    showSplitBillModal,
+    setShowSplitBillModal,
+    handleConfirmSplitBill,
+    hasUndispatchedItems,
+    sendingToKitchen,
+    handleSendToKitchen,
+    session,
+    setShowMenuEditor,
+    setShowReceiptsSettings,
+    setShowPaymentsSettings,
+    setShowRestaurantSettings,
+    handleRequestExit,
+  } = args;
   // ── CartPanel call-site groups ───────────────────────────────
   // CartPanelProps is a SHARED 77-field contract - features/retail imports it and
   // RetailCartPanel.test.tsx asserts it - so the TYPE DOES NOT CHANGE and CartPanel
-  // still receives the same 77 individual props. Only this call site is regrouped: the
-  // objects below are local to PosScreen, live for one render, and are never handed to
-  // a component as a prop. cartPanelProps carries the CartPanelProps annotation, so a
+  // still receives the same 77 individual props. Only the construction is regrouped
+  // (here, out of the component body): the group objects live for one render and are
+  // never handed to a component as a prop. cartPanelProps carries the CartPanelProps
+  // annotation, so a
   // dropped, renamed or misspelled field is a typecheck error here instead of a silent
   // undefined at render, and a future 78th required prop breaks this screen rather than
   // going unnoticed. Pure construction: no value, handler or prop name changed.
@@ -2411,7 +3373,7 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
   // server copy is what survives a restart. `syncLineCourse` is best-effort (it
   // swallows its own failure and logs), so a sync problem can never block the
   // cashier from putting a course on a line mid-service.
-  // A PLAIN function, not useCallback: this sits below the screen's early returns,
+  // A PLAIN function, not useCallback: this is built below the screen's early returns,
   // and a hook cannot be called conditionally. Nothing here needs memoization -- the
   // object below is rebuilt every render anyway, so a stable identity would buy
   // nothing and would be the only hook in this region.
@@ -2521,8 +3483,23 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
     onOpenCashDrawer: handleOpenCashDrawer,
     onRequestExit: handleRequestExit,
   };
+  return { cartPanelProps, restaurantCartActions };
+}
 
+// ── Sale-view sections ───────────────────────────────────────────────────
+// Presentational sections of the sale view, extracted from PosScreen's
+// return. Each receives exactly the values its JSX reads; the JSX itself
+// is unchanged.
 
+interface PosSessionBannerProps {
+  showSessionBanner: boolean;
+  l10nRef: { current: ReturnType<typeof useLocalization>['l10n'] };
+  goToWorkspacePicker: () => void;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function PosSessionBanner(props: PosSessionBannerProps) {
+  const { showSessionBanner, l10nRef, goToWorkspacePicker } = props;
   return (
     <>
     {/* ── Session died MID-SHIFT ──────────────────────────────────────────
@@ -2549,89 +3526,348 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
         </button>
       </div>
     )}
-    <div
-      className="pos-screen"
-      ref={posScreenRef}
-      onContextMenu={(e) => {
-        const target = e.target as HTMLElement | null;
-        if (target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA' || target?.isContentEditable) {
-          return;
-        }
-        e.preventDefault();
-      }}
-    >
-      {/* ── Section: Product lookup / menu ─────────────────── */}
-      <section className="pos-products">
-        {/* Crash isolation (F9) at the SHELL level, not only inside it. Round 20
-            wrapped two children of RestaurantMenu, but the component itself is
-            rendered here and was still bare: a throw in its own body — the header,
-            the preferences state, the hooks — propagated out of this ternary and
-            took the POS screen down. The children's boundaries only cover what
-            renders INSIDE them. */}
-        {activeWorkspace === 'restaurant-pos' ? (
-          <LocalizedErrorBoundary resetKeys={[activeWorkspace, menuRevision]}>
-          <RestaurantMenu
-            key={menuRevision}
-            onAddProduct={handleRestaurantAddProduct}
-            sidebarOpen={restaurantSidebarOpen}
-            onSidebarOpenChange={setRestaurantSidebarOpen}
-            cartActions={restaurantCartActions}
-            profile={restaurantProfile}
-            onChangePhoto={() => { void handleChangePhoto(); }}
-            onRequestExit={handleRequestExit}
-            isManager={isManager}
-            hasFloatingCartBar={isPortraitRestaurant}
-          />
-          </LocalizedErrorBoundary>
-        ) : (
-          <LocalizedErrorBoundary resetKeys={[activeWorkspace]}>
-          <ProductLookupScreen onAddProduct={handleAddProduct} />
-          </LocalizedErrorBoundary>
-        )}
-      </section>
+    </>
+  );
+}
 
-      {/* ── Resize handle & Cart panel (landscape / desktop) ── */}
-      {!isPortraitRestaurant && (
-        <CartPanel
-          {...cartPanelProps}
-          hidden={activeWorkspace === 'restaurant-pos' && restaurantSidebarOpen}
+interface PosMenuSectionProps {
+  activeWorkspace: ReturnType<typeof useWorkspace>['activeWorkspace'];
+  menuRevision: number;
+  handleRestaurantAddProduct: (product: Product, meta?: { courseId?: CourseId; modifiers?: ModifierSelection[] }) => void;
+  restaurantSidebarOpen: boolean;
+  setRestaurantSidebarOpen: Dispatch<SetStateAction<boolean>>;
+  restaurantCartActions: RestaurantSidebarActions;
+  restaurantProfile: RestaurantSidebarProfile | undefined;
+  handleChangePhoto: () => Promise<void>;
+  handleRequestExit: () => void;
+  isManager: boolean;
+  isPortraitRestaurant: boolean;
+  handleAddProduct: ReturnType<typeof usePosCartActions>['handleAddProduct'];
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function PosMenuSection(props: PosMenuSectionProps) {
+  const { activeWorkspace, menuRevision, handleRestaurantAddProduct, restaurantSidebarOpen, setRestaurantSidebarOpen, restaurantCartActions, restaurantProfile, handleChangePhoto, handleRequestExit, isManager, isPortraitRestaurant, handleAddProduct } = props;
+  return (
+    <>
+    {/* ── Section: Product lookup / menu ─────────────────── */}
+    <section className="pos-products">
+      {/* Crash isolation (F9) at the SHELL level, not only inside it. Round 20
+          wrapped two children of RestaurantMenu, but the component itself is
+          rendered here and was still bare: a throw in its own body — the header,
+          the preferences state, the hooks — propagated out of this ternary and
+          took the POS screen down. The children's boundaries only cover what
+          renders INSIDE them. */}
+      {activeWorkspace === 'restaurant-pos' ? (
+        <LocalizedErrorBoundary resetKeys={[activeWorkspace, menuRevision]}>
+        <RestaurantMenu
+          key={menuRevision}
+          onAddProduct={handleRestaurantAddProduct}
+          sidebarOpen={restaurantSidebarOpen}
+          onSidebarOpenChange={setRestaurantSidebarOpen}
+          cartActions={restaurantCartActions}
+          profile={restaurantProfile}
+          onChangePhoto={() => { void handleChangePhoto(); }}
+          onRequestExit={handleRequestExit}
+          isManager={isManager}
+          hasFloatingCartBar={isPortraitRestaurant}
         />
-      )}
-
-      {/* ── Restaurant Portrait: Floating Cart Bar & Bottom Sheet Drawer ── */}
-      {/* Crash isolation (F9). Portrait — the TABLET form factor — is where the
-          restaurant actually runs, and these two are the cashier's ONLY route to the
-          cart there: the bar opens the sheet, and the sheet is where the sale is
-          edited. Unwrapped, a throw in either unmounted the whole POS screen and took
-          the cart with it mid-sale, which is the F9 failure. They were missed by
-          restaurantPosCrashIsolation.test.ts because neither name ends in `Screen` or
-          `Modal` — the shape every other guarded entry happens to have. Both are now
-          listed there, so removing a boundary fails that guard. */}
-      {isPortraitRestaurant && (
-        <LocalizedErrorBoundary resetKeys={[String(lines.length), activeWorkspace]}>
-          <RestaurantFloatingCartBar
-            lines={lines}
-            total={total}
-            tableNumber={tableNumber}
-            orderType={orderType}
-            onOpenCart={() => setCartSheetOpen(true)}
-          />
-          <RestaurantCartSheet
-            open={cartSheetOpen}
-            onClose={() => setCartSheetOpen(false)}
-            tableNumber={tableNumber}
-            orderType={orderType}
-          >
-            <LocalizedErrorBoundary resetKeys={[String(lines.length)]}>
-              <CartPanel
-                {...cartPanelProps}
-                hidden={false}
-              />
-            </LocalizedErrorBoundary>
-          </RestaurantCartSheet>
+        </LocalizedErrorBoundary>
+      ) : (
+        <LocalizedErrorBoundary resetKeys={[activeWorkspace]}>
+        <ProductLookupScreen onAddProduct={handleAddProduct} />
         </LocalizedErrorBoundary>
       )}
+    </section>
+    </>
+  );
+}
 
+interface PosCartSectionProps {
+  isPortraitRestaurant: boolean;
+  cartPanelProps: CartPanelProps;
+  activeWorkspace: ReturnType<typeof useWorkspace>['activeWorkspace'];
+  restaurantSidebarOpen: boolean;
+  lines: CartLine[];
+  total: Money | null;
+  tableNumber: string;
+  orderType: 'dine_in' | 'takeaway' | 'delivery';
+  cartSheetOpen: boolean;
+  setCartSheetOpen: Dispatch<SetStateAction<boolean>>;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function PosCartSection(props: PosCartSectionProps) {
+  const { isPortraitRestaurant, cartPanelProps, activeWorkspace, restaurantSidebarOpen, lines, total, tableNumber, orderType, cartSheetOpen, setCartSheetOpen } = props;
+  return (
+    <>
+    {/* ── Resize handle & Cart panel (landscape / desktop) ── */}
+    {!isPortraitRestaurant && (
+      <CartPanel
+        {...cartPanelProps}
+        hidden={activeWorkspace === 'restaurant-pos' && restaurantSidebarOpen}
+      />
+    )}
+
+    {/* ── Restaurant Portrait: Floating Cart Bar & Bottom Sheet Drawer ── */}
+    {/* Crash isolation (F9). Portrait — the TABLET form factor — is where the
+        restaurant actually runs, and these two are the cashier's ONLY route to the
+        cart there: the bar opens the sheet, and the sheet is where the sale is
+        edited. Unwrapped, a throw in either unmounted the whole POS screen and took
+        the cart with it mid-sale, which is the F9 failure. They were missed by
+        restaurantPosCrashIsolation.test.ts because neither name ends in `Screen` or
+        `Modal` — the shape every other guarded entry happens to have. Both are now
+        listed there, so removing a boundary fails that guard. */}
+    {isPortraitRestaurant && (
+      <LocalizedErrorBoundary resetKeys={[String(lines.length), activeWorkspace]}>
+        <RestaurantFloatingCartBar
+          lines={lines}
+          total={total}
+          tableNumber={tableNumber}
+          orderType={orderType}
+          onOpenCart={() => setCartSheetOpen(true)}
+        />
+        <RestaurantCartSheet
+          open={cartSheetOpen}
+          onClose={() => setCartSheetOpen(false)}
+          tableNumber={tableNumber}
+          orderType={orderType}
+        >
+          <LocalizedErrorBoundary resetKeys={[String(lines.length)]}>
+            <CartPanel
+              {...cartPanelProps}
+              hidden={false}
+            />
+          </LocalizedErrorBoundary>
+        </RestaurantCartSheet>
+      </LocalizedErrorBoundary>
+    )}
+    </>
+  );
+}
+
+interface PosPaymentSectionProps {
+  total: Money | null;
+  payableTotal: Money | null;
+  setShowPayment: Dispatch<SetStateAction<boolean>>;
+  cartTaxExclusive: boolean;
+  showPayment: boolean;
+  lines: CartLine[];
+  discountPercent: number;
+  discountLabel: string;
+  userId: string;
+  tipAmount: Money | null;
+  serviceChargeAmount: Money | null;
+  tipPercent: number;
+  serviceChargeEnabled: boolean;
+  serviceChargePercent: number;
+  appliedPromotions: Promotion[];
+  includedTaxMinor: number;
+  taxEstimated: boolean;
+  sessionToken: string;
+  tableNumber: string;
+  orderType: 'dine_in' | 'takeaway' | 'delivery';
+  tenderPresets: ReturnType<typeof defaultTenderPresets>;
+  autoPrintKitchen: boolean | null;
+  deductionLocationId: string | null;
+  handlePaymentComplete: () => void;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function PosPaymentSection(props: PosPaymentSectionProps) {
+  const { total, payableTotal, setShowPayment, cartTaxExclusive, showPayment, lines, discountPercent, discountLabel, userId, tipAmount, serviceChargeAmount, tipPercent, serviceChargeEnabled, serviceChargePercent, appliedPromotions, includedTaxMinor, taxEstimated, sessionToken, tableNumber, orderType, tenderPresets, autoPrintKitchen, deductionLocationId, handlePaymentComplete } = props;
+  return (
+    <>
+    {/* ── Payment modal ──────────────────────────── */}
+    {/* Crash isolation (F9), and the highest-stakes surface for it: this is the
+        money dialog, opened after the tender is chosen. Without a scoped boundary
+        a throw here was caught only by AppProviders' FULL-PAGE boundary, whose
+        recovery is a 30s auto-reload — which replaces the POS and logs the cashier
+        out mid-transaction. `onReset` closes the dialog and returns to the cart,
+        which is where they need to be. `autoRefreshMs` is deliberately omitted:
+        that prop belongs to full-page boundaries (AppProviders:28-31). */}
+    {total && (
+      <LocalizedErrorBoundary onReset={() => setShowPayment(false)}>
+      <PaymentModal
+        cartTaxExclusive={cartTaxExclusive}
+        open={showPayment}
+        lineItems={lines}
+        total={payableTotal ?? total}
+        discountPercent={discountPercent}
+        discountLabel={discountLabel}
+        userId={userId}
+        tipMinor={tipAmount?.minor_units ?? 0}
+        serviceChargeMinor={serviceChargeAmount?.minor_units ?? 0}
+        // The CONFIGURATION beside the amounts above: an open bill saves the cart, and
+        // its resume path re-arms the charges from these percents. Without them a tab
+        // parked from this screen reopened charging the lines alone — see
+        // "an open bill keeps the service charge and tip" in PaymentModalSaleFlow.test.tsx.
+        tipPercent={tipPercent}
+        serviceChargeEnabled={serviceChargeEnabled}
+        serviceChargePercent={serviceChargePercent}
+        promotionIds={appliedPromotions.map((p) => p.id)}
+        // The exclusive tax INSIDE `total` above, so a tab parked from the payment
+        // modal's Open Bill tender can stamp it into cart_data and the floor-plan bill
+        // can print the row (instead of a total it cannot decompose).
+        cartTaxMinor={includedTaxMinor}
+        taxEstimated={taxEstimated}
+        {...(sessionToken ? { sessionToken } : {})}
+        tableNumber={tableNumber}
+        orderType={orderType}
+        tenderPresets={tenderPresets}
+        // F20: undefined means "not loaded / never written", which the modal
+        // resolves to its default (print). Passing `null` through would make an
+        // unread setting indistinguishable from an explicit false.
+        {...(autoPrintKitchen === null ? {} : { autoPrintKitchen })}
+        deductionLocationId={deductionLocationId}
+        onComplete={handlePaymentComplete}
+        onClose={() => setShowPayment(false)}
+      />
+      </LocalizedErrorBoundary>
+    )}
+    </>
+  );
+}
+
+interface PosOverridePromotionsSectionProps {
+  overrideTarget: ReturnType<typeof usePosCartActions>['overrideTarget'];
+  setOverrideTarget: ReturnType<typeof usePosCartActions>['setOverrideTarget'];
+  handleOverrideConfirm: ReturnType<typeof usePosCartActions>['handleOverrideConfirm'];
+  showPromotions: boolean;
+  setShowPromotions: Dispatch<SetStateAction<boolean>>;
+  sessionToken: string;
+  subtotal: Money | null;
+  activeCurrency: string;
+  appliedPromotions: Promotion[];
+  handleSelectPromotions: ReturnType<typeof usePosCartActions>['handleSelectPromotions'];
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function PosOverridePromotionsSection(props: PosOverridePromotionsSectionProps) {
+  const { overrideTarget, setOverrideTarget, handleOverrideConfirm, showPromotions, setShowPromotions, sessionToken, subtotal, activeCurrency, appliedPromotions, handleSelectPromotions } = props;
+  return (
+    <>
+    {/* ── Price Override modal ─────────────────────── */}
+    {/* Crash isolation (F9): this modal writes the line price. `resetKeys` keys on
+        the target so picking a different line clears a caught error. */}
+    {overrideTarget && (
+      <LocalizedErrorBoundary onReset={() => setOverrideTarget(null)} resetKeys={[overrideTarget.id]}>
+      <PriceOverrideModal
+        open
+        lineDescription={`${overrideTarget.name ?? overrideTarget.sku} — ${formatMoney(overrideTarget.unit_price)}`}
+        currentPrice={overrideTarget.unit_price}
+        onConfirm={handleOverrideConfirm}
+        onClose={() => setOverrideTarget(null)}
+      />
+      </LocalizedErrorBoundary>
+    )}
+
+    {/* ── Promotions picker modal ───────────────────── */}
+    {/* Crash isolation (F9): applying a promotion changes the discount on the
+        sale. `resetKeys` on the open flag so reopening clears a caught error. */}
+    <LocalizedErrorBoundary onReset={() => setShowPromotions(false)} resetKeys={[showPromotions]}>
+    <PromotionsModal
+      open={showPromotions}
+      sessionToken={sessionToken}
+      subtotalMinor={subtotal?.minor_units ?? 0}
+      currency={activeCurrency}
+      initiallySelectedIds={appliedPromotions.map((p) => p.id)}
+      onApply={handleSelectPromotions}
+      onClose={() => setShowPromotions(false)}
+    />
+    </LocalizedErrorBoundary>
+    </>
+  );
+}
+
+interface PosExitModifierSectionProps {
+  showExitConfirm: boolean;
+  setShowExitConfirm: Dispatch<SetStateAction<boolean>>;
+  goToWorkspacePicker: () => void;
+  l10n: ReturnType<typeof useLocalization>['l10n'];
+  activeShift: CartPanelProps['activeShift'];
+  editingCartLine: CartLine | null;
+  editingProduct: Product | null;
+  setEditingCartLine: Dispatch<SetStateAction<CartLine | null>>;
+  setEditingProduct: Dispatch<SetStateAction<Product | null>>;
+  editingModifierGroups: ReturnType<typeof getProductModifierGroups>;
+  handleConfirmEditModifiers: (selections: ModifierSelection[], totalPriceMinor: number) => void;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function PosExitModifierSection(props: PosExitModifierSectionProps) {
+  const { showExitConfirm, setShowExitConfirm, goToWorkspacePicker, l10n, activeShift, editingCartLine, editingProduct, setEditingCartLine, setEditingProduct, editingModifierGroups, handleConfirmEditModifiers } = props;
+  return (
+    <>
+    {/* ── Restaurant POS Exit Confirmation ────────────────────────── */}
+    <ConfirmDialog
+      open={showExitConfirm}
+      onCancel={() => setShowExitConfirm(false)}
+      onConfirm={() => {
+        setShowExitConfirm(false);
+        goToWorkspacePicker();
+      }}
+      title={l10n.getString('restaurant-exit-confirm-title')}
+      // The warning the old guard was trying to deliver, delivered as INFORMATION.
+      //
+      // A shift that is still open (or a tab still outstanding) is worth saying out
+      // loud before someone walks away from the till — that is the real safety
+      // property. Refusing to navigate is not: it produced a dead end, and the
+      // operator could not act on the refusal from the exit control they were using.
+      // So the message names what is being left behind and the operator decides.
+      message={
+        activeShift !== null
+          ? l10n.getString('restaurant-exit-confirm-open-shift-desc')
+          : l10n.getString('restaurant-exit-confirm-desc')
+      }
+      variant="warning"
+      confirmLabel={l10n.getString('restaurant-exit-confirm-btn')}
+    />
+
+    {/* ── Item Modifier Modal (in-cart customization editing) ────── */}
+    {/* Crash isolation (F9), the same surface wrapped in RestaurantMenu
+        (the `LocalizedErrorBoundary` with `resetKeys={[customizingProduct.sku]}` in
+    RestaurantMenu.tsx) and for the same reason: this is where an existing
+        cart line's options and PRICE are edited, so a throw must cost the dialog,
+        not the sale. `resetKeys` keys on the line so editing a different line
+        clears a caught error. */}
+    {editingCartLine && editingProduct && (
+      <LocalizedErrorBoundary
+        onReset={() => { setEditingCartLine(null); setEditingProduct(null); }}
+        resetKeys={[editingCartLine.id]}
+      >
+      <ItemModifierModal
+        open={true}
+        productName={editingProduct.name}
+        basePriceMinor={editingProduct.price.minor_units}
+        currency={editingCartLine.unit_price.currency}
+        groups={editingModifierGroups}
+        initialSelections={editingCartLine.modifiers}
+        onConfirm={handleConfirmEditModifiers}
+        onClose={() => {
+          setEditingCartLine(null);
+          setEditingProduct(null);
+        }}
+      />
+      </LocalizedErrorBoundary>
+    )}
+    </>
+  );
+}
+
+interface PosCartTaxWatcherProps {
+  taxRetryNonce: number;
+  rawToken: string | null;
+  taxLines: CartLineTaxInput[];
+  subtotal: Money | null;
+  setTaxState: Dispatch<SetStateAction<CartTaxCacheState>>;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function PosCartTaxWatcher(props: PosCartTaxWatcherProps) {
+  const { taxRetryNonce, rawToken, taxLines, subtotal, setTaxState } = props;
+  return (
+    <>
       {/* ── F2-3: cart-tax watcher (retry bumps the key) ─ */}
       <CartTaxWatcher
         key={taxRetryNonce}
@@ -2640,201 +3876,36 @@ export default function PosScreen({ onNavigate }: PosScreenProps) {
         currency={subtotal?.currency ?? 'IDR'}
         onState={setTaxState}
       />
-
-      {/* ── Payment modal ──────────────────────────── */}
-      {/* Crash isolation (F9), and the highest-stakes surface for it: this is the
-          money dialog, opened after the tender is chosen. Without a scoped boundary
-          a throw here was caught only by AppProviders' FULL-PAGE boundary, whose
-          recovery is a 30s auto-reload — which replaces the POS and logs the cashier
-          out mid-transaction. `onReset` closes the dialog and returns to the cart,
-          which is where they need to be. `autoRefreshMs` is deliberately omitted:
-          that prop belongs to full-page boundaries (AppProviders:28-31). */}
-      {total && (
-        <LocalizedErrorBoundary onReset={() => setShowPayment(false)}>
-        <PaymentModal
-          cartTaxExclusive={cartTaxExclusive}
-          open={showPayment}
-          lineItems={lines}
-          total={payableTotal ?? total}
-          discountPercent={discountPercent}
-          discountLabel={discountLabel}
-          userId={userId}
-          tipMinor={tipAmount?.minor_units ?? 0}
-          serviceChargeMinor={serviceChargeAmount?.minor_units ?? 0}
-          // The CONFIGURATION beside the amounts above: an open bill saves the cart, and
-          // its resume path re-arms the charges from these percents. Without them a tab
-          // parked from this screen reopened charging the lines alone — see
-          // "an open bill keeps the service charge and tip" in PaymentModalSaleFlow.test.tsx.
-          tipPercent={tipPercent}
-          serviceChargeEnabled={serviceChargeEnabled}
-          serviceChargePercent={serviceChargePercent}
-          promotionIds={appliedPromotions.map((p) => p.id)}
-          // The exclusive tax INSIDE `total` above, so a tab parked from the payment
-          // modal's Open Bill tender can stamp it into cart_data and the floor-plan bill
-          // can print the row (instead of a total it cannot decompose).
-          cartTaxMinor={includedTaxMinor}
-          taxEstimated={taxEstimated}
-          {...(sessionToken ? { sessionToken } : {})}
-          tableNumber={tableNumber}
-          orderType={orderType}
-          tenderPresets={tenderPresets}
-          // F20: undefined means "not loaded / never written", which the modal
-          // resolves to its default (print). Passing `null` through would make an
-          // unread setting indistinguishable from an explicit false.
-          {...(autoPrintKitchen === null ? {} : { autoPrintKitchen })}
-          deductionLocationId={deductionLocationIdRef.current}
-          onComplete={handlePaymentComplete}
-          onClose={() => setShowPayment(false)}
-        />
-        </LocalizedErrorBoundary>
-      )}
-
-      {/* ── Price Override modal ─────────────────────── */}
-      {/* Crash isolation (F9): this modal writes the line price. `resetKeys` keys on
-          the target so picking a different line clears a caught error. */}
-      {overrideTarget && (
-        <LocalizedErrorBoundary onReset={() => setOverrideTarget(null)} resetKeys={[overrideTarget.id]}>
-        <PriceOverrideModal
-          open
-          lineDescription={`${overrideTarget.name ?? overrideTarget.sku} — ${formatMoney(overrideTarget.unit_price)}`}
-          currentPrice={overrideTarget.unit_price}
-          onConfirm={handleOverrideConfirm}
-          onClose={() => setOverrideTarget(null)}
-        />
-        </LocalizedErrorBoundary>
-      )}
-
-      {/* ── Promotions picker modal ───────────────────── */}
-      {/* Crash isolation (F9): applying a promotion changes the discount on the
-          sale. `resetKeys` on the open flag so reopening clears a caught error. */}
-      <LocalizedErrorBoundary onReset={() => setShowPromotions(false)} resetKeys={[showPromotions]}>
-      <PromotionsModal
-        open={showPromotions}
-        sessionToken={sessionToken}
-        subtotalMinor={subtotal?.minor_units ?? 0}
-        currency={activeCurrency}
-        initiallySelectedIds={appliedPromotions.map((p) => p.id)}
-        onApply={handleSelectPromotions}
-        onClose={() => setShowPromotions(false)}
-      />
-      </LocalizedErrorBoundary>
-
-      {/* -- Open Bill Input modal / Open Bills panel (components/OpenBillModals) -- */}
-      <OpenBillInput
-        openBillInputExit={openBillInputExit}
-        openBillName={openBillName}
-        setOpenBillName={setOpenBillName}
-        openingBill={openingBill}
-        handleOpenBill={handleOpenBill}
-      />
-
-      <OpenBillsPanel
-        openBillsExit={openBillsExit}
-        openBills={openBills}
-        handleResumeOpenBill={handleResumeOpenBill}
-      />
-
-      {/* -- Shift modals (Close Shift confirm / summary / Open Shift) -- */}
-      {/* Crash isolation (F9) on the shift family. These carry the CASH DRAWER
-          reconciliation figures, so a throw here lands on the operator mid-count;
-          `onReset` closes the modal back to the sale rather than reloading the app. */}
-      <LocalizedErrorBoundary onReset={() => closeShiftExit.requestClose()}>
-      <CloseShiftConfirm
-        closeShiftExit={closeShiftExit}
-        activeShift={activeShift}
-        closeShiftError={closeShiftError}
-        setCloseShiftError={setCloseShiftError}
-        closingBalance={closingBalance}
-        setClosingBalance={setClosingBalance}
-        shiftNotes={shiftNotes}
-        setShiftNotes={setShiftNotes}
-        closingShift={closingShift}
-        setShowCloseShift={setShowCloseShift}
-        handleConfirmCloseShift={handleConfirmCloseShift}
-        currency={activeCurrency}
-        sessionToken={sessionToken}
-      />
-      </LocalizedErrorBoundary>
-
-      <LocalizedErrorBoundary onReset={() => shiftSummaryExit.requestClose()}>
-      <ShiftSummary
-        shiftSummaryExit={shiftSummaryExit}
-        closedShiftSummary={closedShiftSummary}
-        currency={activeCurrency}
-      />
-      </LocalizedErrorBoundary>
-
-      <LocalizedErrorBoundary onReset={() => openShiftExit.requestClose()}>
-      <OpenShiftModal
-        openShiftExit={openShiftExit}
-        openingBalance={openingBalance}
-        setOpeningBalance={setOpeningBalance}
-        openingShift={openingShift}
-        handleConfirmOpenShift={handleConfirmOpenShift}
-        currency={activeCurrency}
-      />
-      </LocalizedErrorBoundary>
-
-      {/* ── FastPIN Overlay (ADR-19 §17: badge click → manager override) ── */}
-      <FastPINOverlay
-        open={showFastPINOverlay}
-        onClose={() => setShowFastPINOverlay(false)}
-        onVerified={handleDeductionPinVerified}
-      />
-
-      {/* ── Restaurant POS Exit Confirmation ────────────────────────── */}
-      <ConfirmDialog
-        open={showExitConfirm}
-        onCancel={() => setShowExitConfirm(false)}
-        onConfirm={() => {
-          setShowExitConfirm(false);
-          goToWorkspacePicker();
-        }}
-        title={l10n.getString('restaurant-exit-confirm-title')}
-        // The warning the old guard was trying to deliver, delivered as INFORMATION.
-        //
-        // A shift that is still open (or a tab still outstanding) is worth saying out
-        // loud before someone walks away from the till — that is the real safety
-        // property. Refusing to navigate is not: it produced a dead end, and the
-        // operator could not act on the refusal from the exit control they were using.
-        // So the message names what is being left behind and the operator decides.
-        message={
-          activeShift !== null
-            ? l10n.getString('restaurant-exit-confirm-open-shift-desc')
-            : l10n.getString('restaurant-exit-confirm-desc')
-        }
-        variant="warning"
-        confirmLabel={l10n.getString('restaurant-exit-confirm-btn')}
-      />
-
-      {/* ── Item Modifier Modal (in-cart customization editing) ────── */}
-      {/* Crash isolation (F9), the same surface wrapped in RestaurantMenu
-          (the `LocalizedErrorBoundary` with `resetKeys={[customizingProduct.sku]}` in
-      RestaurantMenu.tsx) and for the same reason: this is where an existing
-          cart line's options and PRICE are edited, so a throw must cost the dialog,
-          not the sale. `resetKeys` keys on the line so editing a different line
-          clears a caught error. */}
-      {editingCartLine && editingProduct && (
-        <LocalizedErrorBoundary
-          onReset={() => { setEditingCartLine(null); setEditingProduct(null); }}
-          resetKeys={[editingCartLine.id]}
-        >
-        <ItemModifierModal
-          open={true}
-          productName={editingProduct.name}
-          basePriceMinor={editingProduct.price.minor_units}
-          currency={editingCartLine.unit_price.currency}
-          groups={editingModifierGroups}
-          initialSelections={editingCartLine.modifiers}
-          onConfirm={handleConfirmEditModifiers}
-          onClose={() => {
-            setEditingCartLine(null);
-            setEditingProduct(null);
-          }}
-        />
-        </LocalizedErrorBoundary>
-      )}
-    </div>
-  </>
+    </>
   );
+}
+
+/** The send's success toast, naming the table or the plain order. */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function toastKitchenDispatched(
+  tableNumber: string,
+  addToast: ReturnType<typeof useToast>['addToast'],
+  l10n: ReturnType<typeof useLocalization>['l10n'],
+): void {
+  addToast({
+    message: requiredLocalized(l10n, 'pos-toast-kitchen-dispatched', { table: tableNumber || 'Order' }),
+    type: 'success',
+  });
+}
+
+/**
+ * Drop the tab record a kitchen send just replaced, then re-read the list.
+ * Only ever called after the replacement hold succeeded, so a failure here
+ * leaves two tabs, not none.
+ */
+// skipcq: JS-0067 -- ES module scope, not the global scope
+async function deleteReplacedKitchenTab(
+  activeOpenBillId: string | null,
+  sessionToken: string,
+  loadOpenBills: ReturnType<typeof usePosHeldCarts>['loadOpenBills'],
+): Promise<void> {
+  if (activeOpenBillId) {
+    await deleteHeldCartScoped(sessionToken, activeOpenBillId);
+  }
+  loadOpenBills();
 }

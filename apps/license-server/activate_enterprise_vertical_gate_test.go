@@ -40,7 +40,7 @@ func TestActivateEnterpriseVerticalRequiresEnterpriseTrialKey(t *testing.T) {
 	// and the refusal consumes nothing: the key stays unused and no
 	// subscription is minted, so the holder can still activate the
 	// trial they were actually issued.
-	seedTrialKey(t, app, "OZ-TRIAL-ENTGATE1", "plus", "unused", "2099-12-31 23:59:59.000Z")
+	seedTrialKey(t, app, "OZ-TRIAL-ENTGATE1", "plus", "unused", futureTestExpiryRFC3339())
 	rec := activate("OZ-TRIAL-ENTGATE1", "entgate-plus@example.com", "entgateplus0001")
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("plus trial key + enterprise_self_serve: expected 403, got %d: %s", rec.Code, rec.Body.String())
@@ -62,7 +62,7 @@ func TestActivateEnterpriseVerticalRequiresEnterpriseTrialKey(t *testing.T) {
 
 	// The approval-code flow's own key (tier_key=enterprise) still
 	// mints the 30-day Enterprise trial through the same vertical.
-	seedTrialKey(t, app, "OZ-TRIAL-ENTGATE2", "enterprise", "unused", "2099-12-31 23:59:59.000Z")
+	seedTrialKey(t, app, "OZ-TRIAL-ENTGATE2", "enterprise", "unused", futureTestExpiryRFC3339())
 	rec = activate("OZ-TRIAL-ENTGATE2", "entgate-ent@example.com", "entgateent00001")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("enterprise trial key + enterprise_self_serve: expected 200, got %d: %s", rec.Code, rec.Body.String())

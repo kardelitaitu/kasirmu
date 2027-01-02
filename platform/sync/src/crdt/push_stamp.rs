@@ -99,9 +99,10 @@ pub fn stamp_payload(payload: &str, terminal_id: &str, counter: Counter) -> Stri
     if let Some(existing) = object.get(VECTOR_FIELD).and_then(|v| v.as_object()) {
         for (terminal, existing_counter) in existing {
             if valid_terminal_id(terminal)
-                && existing_counter.as_u64().is_some_and(|counter| counter > 0)
+                && let Some(existing_counter) = existing_counter.as_u64()
+                && existing_counter > 0
             {
-                vector.insert(terminal.clone(), existing_counter.clone());
+                vector.insert(terminal.clone(), Value::from(existing_counter));
             }
         }
     }

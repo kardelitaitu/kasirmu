@@ -27,12 +27,6 @@
       "reason": "domain wrapper: charset/length/payload rules beyond the trim-blank seam; keep thin over foundation::identity (attempt-id separator rule beside trim/blank)"
     },
     {
-      "path": "crates/kasirmu-bridge/src/purchasing.rs",
-      "fn": "status_for_update",
-      "params": "requested,existing",
-      "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (blank requested status keeps the existing one)"
-    },
-    {
       "path": "crates/kasirmu-cli/src/seed_demo.rs",
       "fn": "store_db_directory",
       "params": "db_path",
@@ -43,12 +37,6 @@
       "fn": "normalise_barcode",
       "params": "barcode",
       "reason": "non-identity trim/blank normalization recorded so the shape scan stays honest; not an identity seam duplicate (barcode is a scanned code, trimmed to absent when blank)"
-    },
-    {
-      "path": "crates/kasirmu-core/src/purchase_order.rs",
-      "fn": "new",
-      "params": "po_number,supplier_id",
-      "reason": "constructor trims a display name and asserts non-blank; the identity field itself is not normalized here (po_number)"
     },
     {
       "path": "crates/kasirmu-core/src/sync_auth.rs",
@@ -163,6 +151,18 @@
       "fn": "validate_not_empty",
       "params": "field,value",
       "reason": "generic field validation in foundation; identity doors should use foundation::identity instead"
+    },
+    {
+      "path": "modules/kitchen/src/routing.rs",
+      "fn": "padded_category",
+      "params": "item,sku_to_category",
+      "reason": "extracted verbatim from resolve_targets for RS-R1000 complexity (PR #199): fact-side category gate distinguishing a blank stored category (legitimate, bears on no rule) from a padded/control one, delegating exactness to foundation::identity::validate_identity_exact; the trim/blank test is the bearing condition, not a normalization seam duplicate"
+    },
+    {
+      "path": "modules/sales/src/repository.rs",
+      "fn": "validate_payment_method_stamp",
+      "params": "sale",
+      "reason": "extracted verbatim from validate_sale_coherence for RS-R1000 complexity (PR #199): the payment-method stamp is trimmed AND lowercased (PaymentKind::stamped_method), a case-folding domain stamp the identity seam does not judge; None stays the legacy no-method shape"
     },
     {
       "path": "platform/core/src/database/manager.rs",

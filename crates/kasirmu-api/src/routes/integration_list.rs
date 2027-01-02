@@ -10,7 +10,8 @@
 //!
 //! Why the SQLite queries live here and not in `kasirmu-core`: the
 //! core sale mapper (`Store::get_sale_for_tenant`) returns the domain
-//! [`Sale`], whose `status` is the [`SaleStatus`] enum — and that
+//! [`kasirmu_core::Sale`], whose `status` is the
+//! [`kasirmu_core::SaleStatus`] enum — and that
 //! enum does not model the stored value `refunded`, let alone a
 //! label a future writer may store; its mappers default unknown
 //! values to `Pending`. ADR-87 D1 rules the API boundary returns the
@@ -77,7 +78,7 @@ fn parse_instant(raw: &str) -> Result<chrono::DateTime<chrono::Utc>, String> {
 /// would sort wrong as text), so it is refused.
 fn normalize_instant(raw: &str, parsed: chrono::DateTime<chrono::Utc>) -> Result<String, String> {
     use chrono::Datelike;
-    let rounded = if parsed.timestamp_subsec_nanos() % 1_000_000 == 0 {
+    let rounded = if parsed.timestamp_subsec_nanos().is_multiple_of(1_000_000) {
         parsed
     } else {
         parsed
@@ -488,7 +489,7 @@ pub(crate) fn list_sales_sqlite(
             .map_or(SqlValue::Null, |(_, id)| SqlValue::Text(id.clone())),
     ];
     let status_clause = if query.statuses.is_empty() {
-        String::new()
+        String::default()
     } else {
         let placeholders = vec!["?"; query.statuses.len()].join(",");
         values.extend(query.statuses.iter().cloned().map(SqlValue::Text));

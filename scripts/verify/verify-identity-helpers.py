@@ -140,6 +140,81 @@ def _repo_root() -> Path:
     return Path(proc.stdout.strip()).resolve()
 
 
+def _blank_span(out: list, src: str, a: int, b: int) -> None:
+    for k in range(a, min(b, len(src))):
+        if out[k] != "\n":
+            out[k] = " "
+
+
+def _line_comment_end(src: str, i: int) -> int:
+    j = src.find("\n", i)
+    return len(src) if j < 0 else j
+
+
+def _block_comment_end(src: str, i: int) -> int:
+    depth, j, n = 1, i + 2, len(src)
+    while j < n and depth:
+        if src[j:j + 2] == "/*":
+            depth += 1
+            j += 2
+        elif src[j:j + 2] == "*/":
+            depth -= 1
+            j += 2
+        else:
+            j += 1
+    return j
+
+
+def _raw_string_end(src: str, i: int) -> int | None:
+    m = RAW_STRING_RE.match(src, i)
+    if not m or (i > 0 and (src[i - 1].isalnum() or src[i - 1] == "_")):
+        return None
+    close = '"' + (m.group(1) or "")
+    j = src.find(close, m.end())
+    return len(src) if j < 0 else j + len(close)
+
+
+def _string_end(src: str, i: int) -> int | None:
+    n = len(src)
+    is_plain = src[i] == '"'
+    is_byte = (
+        src[i] == "b" and i + 1 < n and src[i + 1] == '"'
+        and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_"))
+    )
+    if not (is_plain or is_byte):
+        return None
+    j = i + 1 if is_plain else i + 2
+    while j < n:
+        if src[j] == "\\":
+            j += 2
+            continue
+        if src[j] == '"':
+            return j + 1
+        j += 1
+    return j
+
+
+def _char_end(src: str, i: int) -> int | None:
+    if src[i] != "'":
+        return None
+    m = CHAR_RE.match(src, i)
+    return m.end() if m else None
+
+
+def _literal_end(src: str, i: int) -> int | None:
+    """End offset of the comment/literal starting at i, or None."""
+    two = src[i:i + 2]
+    if two == "//":
+        return _line_comment_end(src, i)
+    if two == "/*":
+        return _block_comment_end(src, i)
+    for probe in (_raw_string_end, _string_end, _char_end):
+        end = probe(src, i)
+        if end is not None:
+            return end
+    return None
+
+
 def strip_comments_and_strings(src: str) -> str:
     """Blank comments and string/char/raw-string literals, preserving
     offsets and newlines so line numbers stay true. Raw strings matter:
@@ -147,64 +222,13 @@ def strip_comments_and_strings(src: str) -> str:
     brace matching for the rest of the file."""
     out = list(src)
     i, n = 0, len(src)
-
-    def blank(a: int, b: int) -> None:
-        for k in range(a, min(b, n)):
-            if out[k] != "\n":
-                out[k] = " "
-
     while i < n:
-        two = src[i:i + 2]
-        if two == "//":
-            j = src.find("\n", i)
-            j = n if j < 0 else j
-            blank(i, j)
-            i = j
+        end = _literal_end(src, i)
+        if end is None:
+            i += 1
             continue
-        if two == "/*":
-            depth, j = 1, i + 2
-            while j < n and depth:
-                if src[j:j + 2] == "/*":
-                    depth += 1
-                    j += 2
-                elif src[j:j + 2] == "*/":
-                    depth -= 1
-                    j += 2
-                else:
-                    j += 1
-            blank(i, j)
-            i = j
-            continue
-        m = RAW_STRING_RE.match(src, i)
-        if m and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
-            close = '"' + (m.group(1) or "")
-            j = src.find(close, m.end())
-            j = n if j < 0 else j + len(close)
-            blank(i, j)
-            i = j
-            continue
-        if src[i] == '"' or (
-                src[i] == "b" and i + 1 < n and src[i + 1] == '"'
-                and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_"))):
-            j = i + 1 if src[i] == '"' else i + 2
-            while j < n:
-                if src[j] == "\\":
-                    j += 2
-                    continue
-                if src[j] == '"':
-                    j += 1
-                    break
-                j += 1
-            blank(i, j)
-            i = j
-            continue
-        if src[i] == "'":
-            m2 = CHAR_RE.match(src, i)
-            if m2:
-                blank(i, m2.end())
-                i = m2.end()
-                continue
-        i += 1
+        _blank_span(out, src, i, end)
+        i = end
     return "".join(out)
 
 
@@ -252,48 +276,56 @@ def param_names(sig: str) -> str:
     return ",".join(names)
 
 
-def extract_fns(src: str) -> list[dict]:
-    clean = strip_comments_and_strings(src)
-    test_spans = []
-    for m in CFG_TEST_MOD_RE.finditer(clean):
-        test_spans.append((m.start(), matching_brace(clean, m.end() - 1)))
-    raw = []
-    for m in FN_RE.finditer(clean):
-        i, depth = m.end() - 1, 0
-        while i < len(clean):
-            if clean[i] == "(":
-                depth += 1
-            elif clean[i] == ")":
-                depth -= 1
-                if depth == 0:
-                    break
-            i += 1
-        if i >= len(clean):
-            continue
-        sig = clean[m.start():i + 1]
-        brace, j = None, i + 1
-        while j < len(clean) and j < i + 800:
-            if clean[j] == "{":
-                brace = j
-                break
-            if clean[j] == ";":
-                break
-            j += 1
-        if brace is None:
-            continue
-        # #[cfg(test)] directly decorating this fn.
-        before = clean[max(0, m.start() - 200):m.start()]
-        cfg_test_fn = bool(re.search(
-            r"#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*"
-            r"(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?$", before))
-        raw.append({
-            "name": m.group(1), "sig": sig, "ret": clean[i + 1:brace],
-            "brace": brace, "end": matching_brace(clean, brace),
-            "start": m.start(),
-            "line": clean.count("\n", 0, m.start()) + 1,
-            "in_test": cfg_test_fn or any(
-                a <= m.start() <= b for a, b in test_spans),
-        })
+def _sig_close_paren(clean: str, start: int) -> int | None:
+    i, depth = start, 0
+    while i < len(clean):
+        if clean[i] == "(":
+            depth += 1
+        elif clean[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
+
+
+def _body_brace(clean: str, close_paren: int) -> int | None:
+    j = close_paren + 1
+    while j < len(clean) and j < close_paren + 1 + 799:
+        if clean[j] == "{":
+            return j
+        if clean[j] == ";":
+            return None
+        j += 1
+    return None
+
+
+def _cfg_test_decorated(clean: str, start: int) -> bool:
+    before = clean[max(0, start - 200):start]
+    return bool(re.search(
+        r"#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*"
+        r"(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?$", before))
+
+
+def _extract_one_fn(clean: str, m, test_spans: list) -> dict | None:
+    close = _sig_close_paren(clean, m.end() - 1)
+    if close is None:
+        return None
+    brace = _body_brace(clean, close)
+    if brace is None:
+        return None
+    return {
+        "name": m.group(1), "sig": clean[m.start():close + 1],
+        "ret": clean[close + 1:brace],
+        "brace": brace, "end": matching_brace(clean, brace),
+        "start": m.start(),
+        "line": clean.count("\n", 0, m.start()) + 1,
+        "in_test": _cfg_test_decorated(clean, m.start()) or any(
+            a <= m.start() <= b for a, b in test_spans),
+    }
+
+
+def _blank_nested_bodies(clean: str, raw: list) -> None:
     for r in raw:
         body = list(clean[r["brace"] + 1:r["end"]])
         for o in raw:
@@ -305,6 +337,20 @@ def extract_fns(src: str) -> list[dict]:
                     if 0 <= k < len(body) and body[k] != "\n":
                         body[k] = " "
         r["body"] = "".join(body)
+
+
+def extract_fns(src: str) -> list[dict]:
+    clean = strip_comments_and_strings(src)
+    test_spans = [
+        (m.start(), matching_brace(clean, m.end() - 1))
+        for m in CFG_TEST_MOD_RE.finditer(clean)
+    ]
+    raw = [
+        fn for fn in (_extract_one_fn(clean, m, test_spans)
+                      for m in FN_RE.finditer(clean))
+        if fn is not None
+    ]
+    _blank_nested_bodies(clean, raw)
     return raw
 
 

@@ -1,5 +1,8 @@
 root = true
 
+# Defaults match the formatters actually in use: no Prettier/rustfmt
+# config files exist in tree, so their defaults rule (2-space JS/TS/CSS,
+# rustfmt 4-space/100 cols). Sections below only state what differs.
 [*]
 charset = utf-8
 end_of_line = lf
@@ -12,8 +15,46 @@ trim_trailing_whitespace = true
 indent_size = 4
 max_line_length = 100
 
-[*.{yml,yaml,json,md}]
+# Python (PEP 8), Kotlin, SQL and Lua in tree are 4-space.
+[*.{py,kt,kts,sql,lua}]
+indent_size = 4
+
+# gofmt is tabs, unconditionally.
+[*.go]
+indent_style = tab
+tab_width = 4
+
+[*.{yml,yaml,json,md,ts,tsx,js,mjs,css,astro,html,svg,xml,ftl,sh,bats,ps1}]
 indent_size = 2
+
+# Markdown: two trailing spaces are a hard line break, so editors must
+# not strip trailing whitespace on save.
+[*.md]
+trim_trailing_whitespace = false
 
 [Makefile]
 indent_style = tab
+
+# Batch files check out CRLF (see .gitattributes); edit them that way.
+[*.{bat,cmd}]
+end_of_line = crlf
+
+# Lockfiles and generated output: do not reformat or trim on save.
+[{Cargo.lock,package-lock.json,go.sum,docs/index.json}]
+indent_size = unset
+trim_trailing_whitespace = unset
+insert_final_newline = unset
+
+[ui/src/api/generated/**]
+indent_size = unset
+trim_trailing_whitespace = unset
+insert_final_newline = unset
+
+# Binary and byte-exact fixtures: no editor normalisation at all.
+[*.{png,jpg,jpeg,gif,webp,ico,icns,mp3,jar,syso,ai,sig,bin}]
+charset = unset
+end_of_line = unset
+indent_style = unset
+indent_size = unset
+insert_final_newline = unset
+trim_trailing_whitespace = unset

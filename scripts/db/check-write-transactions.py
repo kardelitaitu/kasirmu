@@ -917,7 +917,8 @@ def fmt_let_map(code: str, taken: dict[str, str] | None = None) -> dict[str, str
 # transaction the caller could hold open changes what it does: grading it as a
 # write through a door reports an atomicity gap where there is no statement to
 # make atomic. Measured at HEAD, that is crates/kasirmu-cli/src/commands/
-# backup.rs:82 fn run_restore, one of the 25 doors the rest widening surfaced.
+# crates/kasirmu-cli/src/commands/backup.rs:473 in restore_database (split out of run_restore), one of the
+# 25 doors the rest widening surfaced.
 # It stays a graded SITE - a reader can still see it ran - and stops being a
 # write.
 def classify(sql: str) -> str:
@@ -2659,7 +2660,7 @@ def main(argv: list[str] | None = None) -> int:
         # A no-tx terminal and a root terminal are DIFFERENT findings and used to
         # print the same sentence, which made the second one read like a
         # self-referential gap: 'prepare_and_launch_update reaches
-        # prepare_and_launch_update (commands/updater.rs:990) with no transaction
+        # prepare_and_launch_update (commands/updater.rs:1320) with no transaction
         # anywhere on the chain' is a frame with NO RUST CALLER (it is a Tauri
         # command the WebView invokes), not a frame whose caller forgot a
         # transaction. A reader who believes the old sentence greps a name that is
@@ -3863,7 +3864,7 @@ impl Store {
         # A PRAGMA is not a data write, and `truncate` is that pragma's mode
         # argument rather than the DDL keyword WRITE_WORDS matches. Graded as a
         # write it produced one of the 25 doors the rest widening surfaced -
-        # crates/kasirmu-cli/src/commands/backup.rs:403 fn restore_database - and an
+        # crates/kasirmu-cli/src/commands/backup.rs:424 fn restore_database - and an
         # atomicity gap where rusqlite runs the statement on the connection, so
         # no transaction the caller could hold open changes what it does.
         want(
@@ -4872,7 +4873,7 @@ fn apply_it(db: &rusqlite::Connection) {
         # A #[tauri::command] has NO Rust caller: the WebView invokes it over
         # IPC. The walk reported
         #   prepare_and_launch_update reaches prepare_and_launch_update
-        #   (apps/mobile-tauri/src/commands/updater.rs:990) with no transaction
+        #   (apps/mobile-tauri/src/commands/updater.rs:1320) with no transaction
         #   anywhere on the chain
         # which reads as self-recursion. The fix is a WORDING fix plus a
         # measured flag, and these directions pin both halves: the flag exists

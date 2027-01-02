@@ -29,7 +29,7 @@ fn padded_identity_is_trimmed_before_use() {
 #[test]
 fn blank_identity_reads_as_absent() {
     assert_eq!(trimmed_identity(None), None);
-    assert_eq!(trimmed_identity(Some(String::new())), None);
+    assert_eq!(trimmed_identity(Some(String::default())), None);
     assert_eq!(trimmed_identity(Some("   ".to_string())), None);
     assert_eq!(trimmed_identity(Some("\t\n".to_string())), None);
 }
@@ -96,7 +96,7 @@ fn first_strict_control_identity_skips_blank_and_garbled_candidates() {
     // through to minting a fresh random device id instead of using
     // the HOSTNAME identity the terminal row names.
     assert_eq!(
-        first_trimmed_identity_strict_control([Some(String::new()), Some("pos-host".into())]),
+        first_trimmed_identity_strict_control([Some(String::default()), Some("pos-host".into())]),
         Some("pos-host".to_string())
     );
     // Whitespace-only is blank too, and padding on the winning
@@ -367,4 +367,20 @@ fn identity_bearing_core_strips_edge_whitespace_and_controls_only() {
     // Nothing but edge material bears on no identity.
     assert_eq!(identity_bearing_core("\u{1b} \u{7}"), "");
     assert_eq!(identity_bearing_core(""), "");
+}
+
+#[test]
+fn blank_verbatim_reads_absent_and_padded_round_trips() {
+    // A blank stored secret is no secret; a padded real secret is
+    // exact material and must not be re-spelled by trimming.
+    assert_eq!(present_verbatim(None), None);
+    assert_eq!(present_verbatim(Some(String::default())), None);
+    assert_eq!(present_verbatim(Some(" \t\n".to_string())), None);
+    assert_eq!(
+        present_verbatim(Some(" s3cret ".to_string())),
+        Some(" s3cret ".to_string())
+    );
+    assert_eq!(present_verbatim_ref(None), None);
+    assert_eq!(present_verbatim_ref(Some("   ")), None);
+    assert_eq!(present_verbatim_ref(Some(" s3cret ")), Some(" s3cret "));
 }

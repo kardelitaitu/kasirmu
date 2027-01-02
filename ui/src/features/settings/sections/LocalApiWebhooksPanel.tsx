@@ -18,8 +18,8 @@ import {
   type WebhookDeliveryDto,
 } from '@/api/localApi';
 import { isTabletShell } from '@/utils/shellKind';
-import { parseAppError, redactDiagnostic } from '@/utils/app-error';
 import { ShownOnceSecret } from './LocalApiKeysPanel';
+import { datePart, operatorErrorMessage } from './localApiShared';
 
 /** The subscribable events (ADR-89 D2 + section 9 v1.1); ping is a test action, not a subscription. */
 const WEBHOOK_EVENTS = [
@@ -33,34 +33,6 @@ const WEBHOOK_EVENTS = [
 ] as const;
 
 const DELIVERY_LOG_LIMIT = 50;
-
-/**
- * Operator-facing text for a refused webhook door call, the LAN
- * panel's shape: the backend raises validation/tier/cap refusals as
- * `AppError::Invalid` with a message written for the operator (the
- * tier refusal names the upgrade remedy), so that one kind is
- * surfaced — redacted and capped. Every other typed kind collapses
- * to the localized fallback: raw backend text must never render
- * (app-error.ts). A plain `Error` only comes from the dev-mock,
- * which mirrors the same operator messages.
- */
-function webhookErrorMessage(err: unknown, fallback: string): string {
-  const typed = parseAppError(err);
-  if (typed) {
-    return typed.kind === 'invalid' && typed.message
-      ? redactDiagnostic(typed.message).slice(0, 300)
-      : fallback;
-  }
-  if (err instanceof Error && err.message) {
-    return redactDiagnostic(err.message).slice(0, 300);
-  }
-  return fallback;
-}
-
-/** ISO timestamp → its calendar date (YYYY-MM-DD), as the keys panel shows. */
-function datePart(iso: string): string {
-  return iso.slice(0, 10);
-}
 
 /**
  * Settings → Local API → Webhooks (ADR-89 D8/D9, slice 5): outbound
@@ -168,7 +140,13 @@ export default function LocalApiWebhooksPanel({
     if (isTabletShell()) {
       return;
     } else {
-      if (!sessionToken) return;
+      // REPORT, not a silent return: the session can lapse while this
+      // panel is open, and a click that does nothing reads as a broken
+      // button (the LanPeersSection shape).
+      if (!sessionToken) {
+        addToast({ message: l10n.getString('pos-toast-auth-required'), type: 'warning' });
+        return;
+      }
       const trimmedName = name.trim();
       const trimmedUrl = url.trim();
       if (!trimmedName || !trimmedUrl || eventTypes.length === 0) return;
@@ -199,7 +177,7 @@ export default function LocalApiWebhooksPanel({
         // Tier/cap refusals surface their operator message inline —
         // a generic toast would hide the remedy (upgrade / disable).
         setError(
-          webhookErrorMessage(
+          operatorErrorMessage(
             err,
             l10n.getString(
               editingId
@@ -227,7 +205,10 @@ export default function LocalApiWebhooksPanel({
     if (isTabletShell()) {
       return;
     } else {
-      if (!sessionToken) return;
+      if (!sessionToken) {
+        addToast({ message: l10n.getString('pos-toast-auth-required'), type: 'warning' });
+        return;
+      }
       setBusy(`active:${endpoint.id}`);
       setError(null);
       try {
@@ -235,7 +216,7 @@ export default function LocalApiWebhooksPanel({
         void loadEndpoints();
       } catch (err) {
         setError(
-          webhookErrorMessage(
+          operatorErrorMessage(
             err,
             l10n.getString('settings-local-api-webhooks-active-failed'),
           ),
@@ -250,7 +231,10 @@ export default function LocalApiWebhooksPanel({
     if (isTabletShell()) {
       return;
     } else {
-      if (!sessionToken) return;
+      if (!sessionToken) {
+        addToast({ message: l10n.getString('pos-toast-auth-required'), type: 'warning' });
+        return;
+      }
       setBusy(`rotate:${endpoint.id}`);
       setError(null);
       try {
@@ -259,7 +243,7 @@ export default function LocalApiWebhooksPanel({
         void loadEndpoints();
       } catch (err) {
         setError(
-          webhookErrorMessage(
+          operatorErrorMessage(
             err,
             l10n.getString('settings-local-api-webhooks-rotate-failed'),
           ),
@@ -274,7 +258,10 @@ export default function LocalApiWebhooksPanel({
     if (isTabletShell()) {
       return;
     } else {
-      if (!sessionToken) return;
+      if (!sessionToken) {
+        addToast({ message: l10n.getString('pos-toast-auth-required'), type: 'warning' });
+        return;
+      }
       setBusy(`delete:${endpoint.id}`);
       setError(null);
       try {
@@ -289,7 +276,7 @@ export default function LocalApiWebhooksPanel({
         void loadDeliveries();
       } catch (err) {
         setError(
-          webhookErrorMessage(
+          operatorErrorMessage(
             err,
             l10n.getString('settings-local-api-webhooks-delete-failed'),
           ),
@@ -304,7 +291,10 @@ export default function LocalApiWebhooksPanel({
     if (isTabletShell()) {
       return;
     } else {
-      if (!sessionToken) return;
+      if (!sessionToken) {
+        addToast({ message: l10n.getString('pos-toast-auth-required'), type: 'warning' });
+        return;
+      }
       setBusy(`ping:${endpoint.id}`);
       setError(null);
       try {
@@ -314,7 +304,7 @@ export default function LocalApiWebhooksPanel({
         void loadDeliveries();
       } catch (err) {
         setError(
-          webhookErrorMessage(
+          operatorErrorMessage(
             err,
             l10n.getString('settings-local-api-webhooks-ping-failed'),
           ),
@@ -329,7 +319,10 @@ export default function LocalApiWebhooksPanel({
     if (isTabletShell()) {
       return;
     } else {
-      if (!sessionToken) return;
+      if (!sessionToken) {
+        addToast({ message: l10n.getString('pos-toast-auth-required'), type: 'warning' });
+        return;
+      }
       setBusy(`requeue:${delivery.id}`);
       setError(null);
       try {
@@ -342,7 +335,7 @@ export default function LocalApiWebhooksPanel({
         void loadEndpoints();
       } catch (err) {
         setError(
-          webhookErrorMessage(
+          operatorErrorMessage(
             err,
             l10n.getString('settings-local-api-webhooks-requeue-failed'),
           ),
@@ -467,287 +460,43 @@ export default function LocalApiWebhooksPanel({
           </Localized>
         </p>
       ) : (
-        endpoints.map((endpoint) => {
-          const ping = pingResults[endpoint.id];
-          return (
-            <div
-              key={endpoint.id}
-              className="settings-field settings-field--horizontal"
-              data-testid="local-api-webhook-row"
-            >
-              <span className="settings-label">{endpoint.name}</span>
-              <span className="settings-field-input-wrap">
-                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                  <span>{endpoint.host}</span>
-                  <span className="settings-hint">{classLabel(endpoint.destinationClass)}</span>
-                  <span>{endpoint.eventTypes.join(', ')}</span>
-                  <span>{endpoint.secretPrefix}…</span>
-                </div>
-                <p className="settings-hint">{stateLabel(endpoint)}</p>
-                <p className="settings-hint">
-                  {endpoint.lastSuccessAt
-                    ? l10n.getString('settings-local-api-webhooks-last-success', {
-                        date: datePart(endpoint.lastSuccessAt),
-                      })
-                    : `${l10n.getString('settings-local-api-webhooks-last-success', {
-                        date: l10n.getString('settings-local-api-webhooks-never'),
-                      })}`}
-                  {' · '}
-                  {endpoint.lastFailureAt
-                    ? l10n.getString('settings-local-api-webhooks-last-failure', {
-                        date: datePart(endpoint.lastFailureAt),
-                      })
-                    : l10n.getString('settings-local-api-webhooks-last-failure', {
-                        date: l10n.getString('settings-local-api-webhooks-never'),
-                      })}
-                  {endpoint.consecutiveDeadLetters > 0 && (
-                    <>
-                      {' · '}
-                      {l10n.getString('settings-local-api-webhooks-dead-letters', {
-                        count: endpoint.consecutiveDeadLetters,
-                      })}
-                    </>
-                  )}
-                </p>
-                {ping && (
-                  <p className="settings-hint" data-testid="local-api-webhook-ping-result">
-                    {ping.delivered
-                      ? l10n.getString('settings-local-api-webhooks-ping-delivered')
-                      : l10n.getString('settings-local-api-webhooks-ping-not-delivered', {
-                          reason: ping.reason,
-                        })}
-                  </p>
-                )}
-                {confirmRotateId === endpoint.id ? (
-                  <>
-                    <p className="settings-hint">
-                      <Localized id="settings-local-api-webhooks-rotate-warning">
-                        <span>
-                          Rotating replaces the signing secret immediately with no grace
-                          period: the receiver must be updated with the new secret or every
-                          delivery will fail signature checks.
-                        </span>
-                      </Localized>
-                    </p>
-                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                      <Button
-                        variant="ghost"
-                        loading={busy === `rotate:${endpoint.id}`}
-                        onClick={() => void onRotate(endpoint)}
-                      >
-                        <Localized id="settings-local-api-webhooks-rotate-confirm">
-                          <span>Confirm rotate</span>
-                        </Localized>
-                      </Button>
-                      <Button variant="ghost" onClick={() => setConfirmRotateId(null)}>
-                        <Localized id="settings-local-api-webhooks-cancel">
-                          <span>Cancel</span>
-                        </Localized>
-                      </Button>
-                    </div>
-                  </>
-                ) : confirmDeleteId === endpoint.id ? (
-                  <>
-                    <p className="settings-hint">
-                      <Localized id="settings-local-api-webhooks-delete-warning">
-                        <span>
-                          Delete this endpoint? Pending deliveries for it will stop and
-                          cannot be resumed.
-                        </span>
-                      </Localized>
-                    </p>
-                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                      <Button
-                        variant="ghost"
-                        loading={busy === `delete:${endpoint.id}`}
-                        onClick={() => void onDelete(endpoint)}
-                      >
-                        <Localized id="settings-local-api-webhooks-delete-confirm">
-                          <span>Confirm delete</span>
-                        </Localized>
-                      </Button>
-                      <Button variant="ghost" onClick={() => setConfirmDeleteId(null)}>
-                        <Localized id="settings-local-api-webhooks-cancel">
-                          <span>Cancel</span>
-                        </Localized>
-                      </Button>
-                    </div>
-                  </>
-                ) : (
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <Button variant="ghost" onClick={() => onEdit(endpoint)}>
-                      <Localized id="settings-local-api-webhooks-edit">
-                        <span>Edit</span>
-                      </Localized>
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      loading={busy === `active:${endpoint.id}`}
-                      onClick={() => void onSetActive(endpoint, !endpoint.active)}
-                    >
-                      <Localized
-                        id={
-                          endpoint.active
-                            ? 'settings-local-api-webhooks-disable'
-                            : 'settings-local-api-webhooks-enable'
-                        }
-                      >
-                        <span>{endpoint.active ? 'Disable' : 'Enable'}</span>
-                      </Localized>
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      loading={busy === `ping:${endpoint.id}`}
-                      disabled={!endpoint.active}
-                      onClick={() => void onPing(endpoint)}
-                    >
-                      <Localized id="settings-local-api-webhooks-ping">
-                        <span>Send test ping</span>
-                      </Localized>
-                    </Button>
-                    <Button variant="ghost" onClick={() => setConfirmRotateId(endpoint.id)}>
-                      <Localized id="settings-local-api-webhooks-rotate">
-                        <span>Rotate secret</span>
-                      </Localized>
-                    </Button>
-                    <Button variant="ghost" onClick={() => setConfirmDeleteId(endpoint.id)}>
-                      <Localized id="settings-local-api-webhooks-delete">
-                        <span>Delete</span>
-                      </Localized>
-                    </Button>
-                  </div>
-                )}
-              </span>
-            </div>
-          );
-        })
+        endpoints.map((endpoint) => (
+          <WebhookEndpointRow
+            key={endpoint.id}
+            endpoint={endpoint}
+            ping={pingResults[endpoint.id]}
+            busy={busy}
+            confirmRotateId={confirmRotateId}
+            confirmDeleteId={confirmDeleteId}
+            setConfirmRotateId={setConfirmRotateId}
+            setConfirmDeleteId={setConfirmDeleteId}
+            onEdit={onEdit}
+            onSetActive={onSetActive}
+            onRotate={onRotate}
+            onDelete={onDelete}
+            onPing={onPing}
+            classLabel={classLabel}
+            stateLabel={stateLabel}
+          />
+        ))
       )}
 
-      <div className="settings-field settings-field--horizontal">
-        <label htmlFor="local-api-webhook-name" className="settings-label">
-          {l10n.getString('settings-local-api-webhooks-name')}
-        </label>
-        <span className="settings-field-input-wrap">
-          <Localized id="settings-local-api-webhooks-name-placeholder" attrs={{ placeholder: true }}>
-            <input
-              className="settings-input"
-              type="text"
-              id="local-api-webhook-name"
-              placeholder="accounting-sync"
-              maxLength={64}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </Localized>
-        </span>
-      </div>
-
-      <div className="settings-field settings-field--horizontal">
-        <label htmlFor="local-api-webhook-url" className="settings-label">
-          {l10n.getString('settings-local-api-webhooks-url')}
-        </label>
-        <span className="settings-field-input-wrap">
-          <Localized id="settings-local-api-webhooks-url-placeholder" attrs={{ placeholder: true }}>
-            <input
-              className="settings-input"
-              type="url"
-              id="local-api-webhook-url"
-              placeholder="https://example.com/hooks/kasirmu"
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-            />
-          </Localized>
-        </span>
-      </div>
-
-      <div className="settings-field settings-field--horizontal">
-        <label htmlFor="local-api-webhook-class" className="settings-label">
-          {l10n.getString('settings-local-api-webhooks-class')}
-        </label>
-        <span className="settings-field-input-wrap">
-          <select
-            id="local-api-webhook-class"
-            className="settings-input"
-            value={destinationClass}
-            onChange={(e) => setDestinationClass(e.target.value)}
-          >
-            <option value="public_https">{classLabel('public_https')}</option>
-            <option value="private">{classLabel('private')}</option>
-          </select>
-          {destinationClass === 'private' && (
-            <p className="settings-hint" data-testid="local-api-webhook-private-warning">
-              <Localized id="settings-local-api-webhooks-class-private-warning">
-                <span>
-                  Private destinations may use plain HTTP on your local network: event
-                  summaries and signatures travel unencrypted and anyone on that network
-                  can read or replay them. Prefer HTTPS where the receiver supports it.
-                </span>
-              </Localized>
-            </p>
-          )}
-        </span>
-      </div>
-
-      <div className="settings-field settings-field--horizontal">
-        <span className="settings-label">
-          <Localized id="settings-local-api-webhooks-events">
-            <span>Events</span>
-          </Localized>
-        </span>
-        <span className="settings-field-input-wrap">
-          {WEBHOOK_EVENTS.map((event) => (
-            <label
-              key={event.type}
-              htmlFor={`local-api-webhook-event-${event.type}`}
-              style={{ display: 'flex', gap: 8, alignItems: 'center' }}
-            >
-              <input
-                id={`local-api-webhook-event-${event.type}`}
-                type="checkbox"
-                checked={eventTypes.includes(event.type)}
-                onChange={(e) =>
-                  setEventTypes((prev) =>
-                    e.target.checked
-                      ? [...prev, event.type]
-                      : prev.filter((t) => t !== event.type),
-                  )
-                }
-              />
-              <span>{l10n.getString(event.labelId)}</span>
-            </label>
-          ))}
-          <p className="settings-hint" data-testid="local-api-webhook-consent">
-            {l10n.getString('settings-local-api-webhooks-consent', {
-              class: classLabel(destinationClass),
-            })}
-          </p>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <Button
-              variant="ghost"
-              loading={busy === 'form'}
-              disabled={submitDisabled}
-              onClick={() => void onSubmitForm()}
-            >
-              <Localized
-                id={
-                  editingId
-                    ? 'settings-local-api-webhooks-save'
-                    : 'settings-local-api-webhooks-create'
-                }
-              >
-                <span>{editingId ? 'Save changes' : 'Create webhook'}</span>
-              </Localized>
-            </Button>
-            {editingId && (
-              <Button variant="ghost" disabled={busy === 'form'} onClick={resetForm}>
-                <Localized id="settings-local-api-webhooks-cancel">
-                  <span>Cancel</span>
-                </Localized>
-              </Button>
-            )}
-          </div>
-        </span>
-      </div>
+      <WebhookEndpointForm
+        name={name}
+        setName={setName}
+        url={url}
+        setUrl={setUrl}
+        destinationClass={destinationClass}
+        setDestinationClass={setDestinationClass}
+        eventTypes={eventTypes}
+        setEventTypes={setEventTypes}
+        editingId={editingId}
+        busy={busy}
+        submitDisabled={submitDisabled}
+        onSubmitForm={onSubmitForm}
+        resetForm={resetForm}
+        classLabel={classLabel}
+      />
 
       {created && (
         <ShownOnceSecret
@@ -784,56 +533,404 @@ export default function LocalApiWebhooksPanel({
         </p>
       ) : (
         deliveries.map((delivery) => (
-          <div
+          <WebhookDeliveryRow
             key={delivery.id}
-            className="settings-field settings-field--horizontal"
-            data-testid="local-api-webhook-delivery-row"
-          >
-            <span className="settings-label">{delivery.eventType}</span>
-            <span className="settings-field-input-wrap">
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                <span>{endpointName(delivery.endpointId)}</span>
-                <span>{deliveryStatusLabel(delivery.status)}</span>
-                <span>
-                  {l10n.getString('settings-local-api-webhooks-delivery-attempts', {
-                    count: delivery.attempts,
-                  })}
-                </span>
-              </div>
-              <p className="settings-hint">
-                {datePart(delivery.createdAt)}
-                {delivery.nextAttemptAt && delivery.status === 'pending' && (
-                  <>
-                    {' · '}
-                    {l10n.getString('settings-local-api-webhooks-delivery-next-retry', {
-                      date: datePart(delivery.nextAttemptAt),
-                    })}
-                  </>
-                )}
-                {delivery.lastError && (
-                  <>
-                    {' · '}
-                    {l10n.getString('settings-local-api-webhooks-delivery-error', {
-                      code: delivery.lastError,
-                    })}
-                  </>
-                )}
-              </p>
-              {delivery.status === 'dead_letter' && (
-                <Button
-                  variant="ghost"
-                  loading={busy === `requeue:${delivery.id}`}
-                  onClick={() => void onRequeue(delivery)}
-                >
-                  <Localized id="settings-local-api-webhooks-requeue">
-                    <span>Requeue</span>
-                  </Localized>
-                </Button>
-              )}
-            </span>
-          </div>
+            delivery={delivery}
+            busy={busy}
+            endpointName={endpointName}
+            deliveryStatusLabel={deliveryStatusLabel}
+            onRequeue={onRequeue}
+          />
         ))
       )}
     </div>
+  );
+}
+
+function WebhookEndpointRow(props: {
+  endpoint: WebhookEndpointDto;
+  ping: WebhookPingDto | undefined;
+  busy: string | null;
+  confirmRotateId: string | null;
+  confirmDeleteId: string | null;
+  setConfirmRotateId: (id: string | null) => void;
+  setConfirmDeleteId: (id: string | null) => void;
+  onEdit: (endpoint: WebhookEndpointDto) => void;
+  onSetActive: (endpoint: WebhookEndpointDto, active: boolean) => Promise<void>;
+  onRotate: (endpoint: WebhookEndpointDto) => Promise<void>;
+  onDelete: (endpoint: WebhookEndpointDto) => Promise<void>;
+  onPing: (endpoint: WebhookEndpointDto) => Promise<void>;
+  classLabel: (cls: string) => string;
+  stateLabel: (endpoint: WebhookEndpointDto) => string;
+}) {
+  const { l10n } = useLocalization();
+  const {
+    endpoint, ping, busy, confirmRotateId, confirmDeleteId, setConfirmRotateId,
+    setConfirmDeleteId, onEdit, onSetActive, onRotate, onDelete, onPing,
+    classLabel, stateLabel,
+  } = props;
+  return (
+  <div
+    key={endpoint.id}
+    className="settings-field settings-field--horizontal"
+    data-testid="local-api-webhook-row"
+  >
+    <span className="settings-label">{endpoint.name}</span>
+    <span className="settings-field-input-wrap">
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <span>{endpoint.host}</span>
+        <span className="settings-hint">{classLabel(endpoint.destinationClass)}</span>
+        <span>{endpoint.eventTypes.join(', ')}</span>
+        <span>{endpoint.secretPrefix}…</span>
+      </div>
+      <p className="settings-hint">{stateLabel(endpoint)}</p>
+      <p className="settings-hint">
+        {endpoint.lastSuccessAt
+          ? l10n.getString('settings-local-api-webhooks-last-success', {
+              date: datePart(endpoint.lastSuccessAt),
+            })
+          : `${l10n.getString('settings-local-api-webhooks-last-success', {
+              date: l10n.getString('settings-local-api-webhooks-never'),
+            })}`}
+        {' · '}
+        {endpoint.lastFailureAt
+          ? l10n.getString('settings-local-api-webhooks-last-failure', {
+              date: datePart(endpoint.lastFailureAt),
+            })
+          : l10n.getString('settings-local-api-webhooks-last-failure', {
+              date: l10n.getString('settings-local-api-webhooks-never'),
+            })}
+        {endpoint.consecutiveDeadLetters > 0 && (
+          <>
+            {' · '}
+            {l10n.getString('settings-local-api-webhooks-dead-letters', {
+              count: endpoint.consecutiveDeadLetters,
+            })}
+          </>
+        )}
+      </p>
+      {ping && (
+        <p className="settings-hint" data-testid="local-api-webhook-ping-result">
+          {ping.delivered
+            ? l10n.getString('settings-local-api-webhooks-ping-delivered')
+            : l10n.getString('settings-local-api-webhooks-ping-not-delivered', {
+                reason: ping.reason,
+              })}
+        </p>
+      )}
+      {confirmRotateId === endpoint.id ? (
+        <>
+          <p className="settings-hint">
+            <Localized id="settings-local-api-webhooks-rotate-warning">
+              <span>
+                Rotating replaces the signing secret immediately with no grace
+                period: the receiver must be updated with the new secret or every
+                delivery will fail signature checks.
+              </span>
+            </Localized>
+          </p>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <Button
+              variant="ghost"
+              loading={busy === `rotate:${endpoint.id}`}
+              onClick={() => void onRotate(endpoint)}
+            >
+              <Localized id="settings-local-api-webhooks-rotate-confirm">
+                <span>Confirm rotate</span>
+              </Localized>
+            </Button>
+            <Button variant="ghost" onClick={() => setConfirmRotateId(null)}>
+              <Localized id="settings-local-api-webhooks-cancel">
+                <span>Cancel</span>
+              </Localized>
+            </Button>
+          </div>
+        </>
+      ) : confirmDeleteId === endpoint.id ? (
+        <>
+          <p className="settings-hint">
+            <Localized id="settings-local-api-webhooks-delete-warning">
+              <span>
+                Delete this endpoint? Pending deliveries for it will stop and
+                cannot be resumed.
+              </span>
+            </Localized>
+          </p>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <Button
+              variant="ghost"
+              loading={busy === `delete:${endpoint.id}`}
+              onClick={() => void onDelete(endpoint)}
+            >
+              <Localized id="settings-local-api-webhooks-delete-confirm">
+                <span>Confirm delete</span>
+              </Localized>
+            </Button>
+            <Button variant="ghost" onClick={() => setConfirmDeleteId(null)}>
+              <Localized id="settings-local-api-webhooks-cancel">
+                <span>Cancel</span>
+              </Localized>
+            </Button>
+          </div>
+        </>
+      ) : (
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <Button variant="ghost" onClick={() => onEdit(endpoint)}>
+            <Localized id="settings-local-api-webhooks-edit">
+              <span>Edit</span>
+            </Localized>
+          </Button>
+          <Button
+            variant="ghost"
+            loading={busy === `active:${endpoint.id}`}
+            onClick={() => void onSetActive(endpoint, !endpoint.active)}
+          >
+            <Localized
+              id={
+                endpoint.active
+                  ? 'settings-local-api-webhooks-disable'
+                  : 'settings-local-api-webhooks-enable'
+              }
+            >
+              <span>{endpoint.active ? 'Disable' : 'Enable'}</span>
+            </Localized>
+          </Button>
+          <Button
+            variant="ghost"
+            loading={busy === `ping:${endpoint.id}`}
+            disabled={!endpoint.active}
+            onClick={() => void onPing(endpoint)}
+          >
+            <Localized id="settings-local-api-webhooks-ping">
+              <span>Send test ping</span>
+            </Localized>
+          </Button>
+          <Button variant="ghost" onClick={() => setConfirmRotateId(endpoint.id)}>
+            <Localized id="settings-local-api-webhooks-rotate">
+              <span>Rotate secret</span>
+            </Localized>
+          </Button>
+          <Button variant="ghost" onClick={() => setConfirmDeleteId(endpoint.id)}>
+            <Localized id="settings-local-api-webhooks-delete">
+              <span>Delete</span>
+            </Localized>
+          </Button>
+        </div>
+      )}
+    </span>
+  </div>
+  );
+}
+
+function WebhookEndpointForm(props: {
+  name: string;
+  setName: (value: string) => void;
+  url: string;
+  setUrl: (value: string) => void;
+  destinationClass: string;
+  setDestinationClass: (value: string) => void;
+  eventTypes: string[];
+  setEventTypes: (updater: (prev: string[]) => string[]) => void;
+  editingId: string | null;
+  busy: string | null;
+  submitDisabled: boolean;
+  onSubmitForm: () => Promise<void>;
+  resetForm: () => void;
+  classLabel: (cls: string) => string;
+}) {
+  const { l10n } = useLocalization();
+  const {
+    name, setName, url, setUrl, destinationClass, setDestinationClass,
+    eventTypes, setEventTypes, editingId, busy, submitDisabled,
+    onSubmitForm, resetForm, classLabel,
+  } = props;
+  return (
+    <>
+<div className="settings-field settings-field--horizontal">
+  <label htmlFor="local-api-webhook-name" className="settings-label">
+    {l10n.getString('settings-local-api-webhooks-name')}
+  </label>
+  <span className="settings-field-input-wrap">
+    <Localized id="settings-local-api-webhooks-name-placeholder" attrs={{ placeholder: true }}>
+      <input
+        className="settings-input"
+        type="text"
+        id="local-api-webhook-name"
+        placeholder="accounting-sync"
+        maxLength={64}
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+      />
+    </Localized>
+  </span>
+</div>
+
+<div className="settings-field settings-field--horizontal">
+  <label htmlFor="local-api-webhook-url" className="settings-label">
+    {l10n.getString('settings-local-api-webhooks-url')}
+  </label>
+  <span className="settings-field-input-wrap">
+    <Localized id="settings-local-api-webhooks-url-placeholder" attrs={{ placeholder: true }}>
+      <input
+        className="settings-input"
+        type="url"
+        id="local-api-webhook-url"
+        placeholder="https://example.com/hooks/kasirmu"
+        value={url}
+        onChange={(e) => setUrl(e.target.value)}
+      />
+    </Localized>
+  </span>
+</div>
+
+<div className="settings-field settings-field--horizontal">
+  <label htmlFor="local-api-webhook-class" className="settings-label">
+    {l10n.getString('settings-local-api-webhooks-class')}
+  </label>
+  <span className="settings-field-input-wrap">
+    <select
+      id="local-api-webhook-class"
+      className="settings-input"
+      value={destinationClass}
+      onChange={(e) => setDestinationClass(e.target.value)}
+    >
+      <option value="public_https">{classLabel('public_https')}</option>
+      <option value="private">{classLabel('private')}</option>
+    </select>
+    {destinationClass === 'private' && (
+      <p className="settings-hint" data-testid="local-api-webhook-private-warning">
+        <Localized id="settings-local-api-webhooks-class-private-warning">
+          <span>
+            Private destinations may use plain HTTP on your local network: event
+            summaries and signatures travel unencrypted and anyone on that network
+            can read or replay them. Prefer HTTPS where the receiver supports it.
+          </span>
+        </Localized>
+      </p>
+    )}
+  </span>
+</div>
+
+<div className="settings-field settings-field--horizontal">
+  <span className="settings-label">
+    <Localized id="settings-local-api-webhooks-events">
+      <span>Events</span>
+    </Localized>
+  </span>
+  <span className="settings-field-input-wrap">
+    {WEBHOOK_EVENTS.map((event) => (
+      <label
+        key={event.type}
+        htmlFor={`local-api-webhook-event-${event.type}`}
+        style={{ display: 'flex', gap: 8, alignItems: 'center' }}
+      >
+        <input
+          id={`local-api-webhook-event-${event.type}`}
+          type="checkbox"
+          checked={eventTypes.includes(event.type)}
+          onChange={(e) =>
+            setEventTypes((prev) =>
+              e.target.checked
+                ? [...prev, event.type]
+                : prev.filter((t) => t !== event.type),
+            )
+          }
+        />
+        <span>{l10n.getString(event.labelId)}</span>
+      </label>
+    ))}
+    <p className="settings-hint" data-testid="local-api-webhook-consent">
+      {l10n.getString('settings-local-api-webhooks-consent', {
+        class: classLabel(destinationClass),
+      })}
+    </p>
+    <div style={{ display: 'flex', gap: 8 }}>
+      <Button
+        variant="ghost"
+        loading={busy === 'form'}
+        disabled={submitDisabled}
+        onClick={() => void onSubmitForm()}
+      >
+        <Localized
+          id={
+            editingId
+              ? 'settings-local-api-webhooks-save'
+              : 'settings-local-api-webhooks-create'
+          }
+        >
+          <span>{editingId ? 'Save changes' : 'Create webhook'}</span>
+        </Localized>
+      </Button>
+      {editingId && (
+        <Button variant="ghost" disabled={busy === 'form'} onClick={resetForm}>
+          <Localized id="settings-local-api-webhooks-cancel">
+            <span>Cancel</span>
+          </Localized>
+        </Button>
+      )}
+    </div>
+  </span>
+</div>
+    </>
+  );
+}
+
+function WebhookDeliveryRow(props: {
+  delivery: WebhookDeliveryDto;
+  busy: string | null;
+  endpointName: (endpointId: string) => string;
+  deliveryStatusLabel: (status: string) => string;
+  onRequeue: (delivery: WebhookDeliveryDto) => Promise<void>;
+}) {
+  const { l10n } = useLocalization();
+  const { delivery, busy, endpointName, deliveryStatusLabel, onRequeue } = props;
+  return (
+  <div
+    className="settings-field settings-field--horizontal"
+    data-testid="local-api-webhook-delivery-row"
+  >
+    <span className="settings-label">{delivery.eventType}</span>
+    <span className="settings-field-input-wrap">
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+        <span>{endpointName(delivery.endpointId)}</span>
+        <span>{deliveryStatusLabel(delivery.status)}</span>
+        <span>
+          {l10n.getString('settings-local-api-webhooks-delivery-attempts', {
+            count: delivery.attempts,
+          })}
+        </span>
+      </div>
+      <p className="settings-hint">
+        {datePart(delivery.createdAt)}
+        {delivery.nextAttemptAt && delivery.status === 'pending' && (
+          <>
+            {' · '}
+            {l10n.getString('settings-local-api-webhooks-delivery-next-retry', {
+              date: datePart(delivery.nextAttemptAt),
+            })}
+          </>
+        )}
+        {delivery.lastError && (
+          <>
+            {' · '}
+            {l10n.getString('settings-local-api-webhooks-delivery-error', {
+              code: delivery.lastError,
+            })}
+          </>
+        )}
+      </p>
+      {delivery.status === 'dead_letter' && (
+        <Button
+          variant="ghost"
+          loading={busy === `requeue:${delivery.id}`}
+          onClick={() => void onRequeue(delivery)}
+        >
+          <Localized id="settings-local-api-webhooks-requeue">
+            <span>Requeue</span>
+          </Localized>
+        </Button>
+      )}
+    </span>
+  </div>
   );
 }

@@ -55,14 +55,14 @@ Save the returned `id` (e.g., `repo_...`). Use `external_id` to avoid duplicates
 
 ### Step 2: Sync code
 
-Use the bundled `scripts/sync_repo.sh` script:
+Use the bundled `.agents/skills/sentinel-api/scripts/sync_repo.sh` script:
 
 ```bash
 # Full sync (first time)
-./scripts/sync_repo.sh /path/to/repo <repo_id>
+./.agents/skills/sentinel-api/scripts/sync_repo.sh /path/to/repo <repo_id>
 
 # Incremental sync (subsequent updates)
-./scripts/sync_repo.sh /path/to/repo <repo_id> <base_ref>
+./.agents/skills/sentinel-api/scripts/sync_repo.sh /path/to/repo <repo_id> <base_ref>
 ```
 
 The script creates a git bundle, obtains a signed upload URL, uploads the bundle, and polls until sync completes. It outputs the sync ID on success.
@@ -105,10 +105,10 @@ curl -X POST https://sentinel.deepsource.com/api/v1/analysis \
 
 ### Step 4: Poll for results
 
-Use the bundled `scripts/poll_analysis.sh` script:
+Use the bundled `.agents/skills/sentinel-api/scripts/poll_analysis.sh` script:
 
 ```bash
-RESULT=$(./scripts/poll_analysis.sh <analysis_id>)
+RESULT=$(./.agents/skills/sentinel-api/scripts/poll_analysis.sh <analysis_id>)
 ```
 
 Or poll manually: `GET /analysis/{id}` until `status` is `completed`.

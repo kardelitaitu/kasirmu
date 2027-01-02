@@ -415,9 +415,9 @@ fn blank_target_instance_refuses_and_creates_no_unreachable_ticket() {
     store.create_sale(&sale).unwrap();
 
     for targets in [
-        vec![String::new()],
+        vec![String::default()],
         vec!["  ".to_owned()],
-        vec!["kds-main".to_owned(), String::new()],
+        vec!["kds-main".to_owned(), String::default()],
     ] {
         let err = create_from_sale(&conn, &sale.id, "store-9", Some(&targets)).unwrap_err();
         assert!(

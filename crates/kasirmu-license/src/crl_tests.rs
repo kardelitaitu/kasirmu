@@ -104,7 +104,7 @@ fn crl_signature_verifies_and_refuses_every_forgery_shape() {
     // Hash-only serialisation: the legacy cleartext entry verifies and
     // revokes (derived digest) but its key never round-trips.
     let mut expected = payload();
-    expected.entries[0].key = String::new();
+    expected.entries[0].key = String::default();
     assert_eq!(verified, expected);
 
     // Tampered payload under a genuine signature.
@@ -472,7 +472,7 @@ fn crl_payload_omitted_lists_default_and_none_fields_stay_omitted() {
     ));
 
     let entry = CrlEntry {
-        key: String::new(),
+        key: String::default(),
         key_hash: "abc123".into(),
         tenant_id: None,
         revoked_at: "2026-01-01T00:00:00Z".into(),

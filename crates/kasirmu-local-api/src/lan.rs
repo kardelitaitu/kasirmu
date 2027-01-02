@@ -351,7 +351,7 @@ fn bind_failure_message(context: &str, bind: IpAddr, port: u16, error: &std::io:
 /// shop-LAN interface.
 #[must_use]
 pub fn suggested_bind() -> Option<IpAddr> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?; // skipcq: RS-S1006 -- ephemeral connect-only UDP route probe, never receives
     socket.connect(("8.8.8.8", 80)).ok()?;
     let ip = socket.local_addr().ok()?.ip();
     bind_refusal(ip).is_none().then_some(ip)

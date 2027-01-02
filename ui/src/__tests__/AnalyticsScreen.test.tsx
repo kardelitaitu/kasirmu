@@ -1767,6 +1767,15 @@ describe('AnalyticsScreen layout shell', () => {
 
   it('switches card titles when workspace changes to restaurant', async () => {
     vi.useFakeTimers();
+    // Pin "now" to a week that SPANS the New Year (Mon 2026-12-28 ..
+    // Fri 2027-01-01, store zone = UTC fallback). Unpinned, this case was a
+    // calendar bomb: revenueLabel adds the "/YY" year suffix to weekly
+    // bucket labels only when the queried range spans calendar years, so
+    // the Low assertion below passed for 51 weeks and then failed in every
+    // timezone on 2027-01-01, when the current week first spanned the year
+    // boundary. Pinning to the spanning week makes the suffix part of the
+    // expected label year-round instead of one week in fifty-two.
+    vi.setSystemTime(new Date('2027-01-01T10:00:00Z'));
     renderWithFluentSync(<AnalyticsScreen />, analyticsFtl, sharedFtl, reportsFtl);
 
     // Retail defaults
@@ -1789,12 +1798,13 @@ describe('AnalyticsScreen layout shell', () => {
     expect(screen.getByText('134 min')).toBeTruthy();
 
     // With a single weekly bucket the zero-filled no-orders day can no
-    // longer surface as a spurious "lowest turn time" reading. The labels
-    // are derived from the current week (the mock is range-anchored), so
-    // compute the Monday and the no-orders day the same way the loader does.
-    const monday = isoLocalMonday();
-    expect(screen.queryByText(`Low: ${daysAfter(monday, 3).slice(5)} · 0 min`)).toBeNull();
-    expect(screen.getByText(`Low: ${monday.slice(5)} · 134 min`)).toBeTruthy();
+    // longer surface as a spurious "lowest turn time" reading. The pinned
+    // week spans the year boundary, so the Monday bucket label carries the
+    // "/26" year suffix (revenueLabel's multi-year form) -- asserting the
+    // bare "12-28" here is exactly what reddened on 2027-01-01.
+    expect(isoLocalMonday()).toBe('2026-12-28');
+    expect(screen.queryByText('Low: 12-31/26 · 0 min')).toBeNull();
+    expect(screen.getByText('Low: 12-28/26 · 134 min')).toBeTruthy();
 
     // Occupancy card renders its real hourly curve (peak derived from the
     // hourly-activity mock → 19:00) and the live rate from the tables

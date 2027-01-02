@@ -450,70 +450,7 @@ function startKdsAutoProgress(): void {
     let changed = false;
     const now = Date.now();
     for (const order of mockKdsOrders) {
-      const status = order['status'] as string;
-      const receivedAt = new Date(order['received_at'] as string).getTime();
-      const elapsed = now - receivedAt;
-
-      if (status === 'pending') {
-        const threshold = KDS_PENDING_TO_PREPARING_MIN_MS +
-          Math.random() * (KDS_PENDING_TO_PREPARING_MAX_MS - KDS_PENDING_TO_PREPARING_MIN_MS);
-        if (elapsed >= threshold) {
-          order['status'] = 'preparing';
-          order['started_at'] = new Date().toISOString();
-          // Progress some line items to 'cooking'
-          const lines = mockKdsLineItems[order['id'] as string];
-          if (lines) {
-            for (const line of lines) {
-              if (line['item_status'] === 'pending') {
-                line['item_status'] = 'cooking';
-                line['started_at'] = new Date().toISOString();
-                break; // only start one item at a time
-              }
-            }
-          }
-          changed = true;
-        }
-      } else if (status === 'preparing') {
-        const threshold = KDS_PREPARING_TO_READY_MIN_MS +
-          Math.random() * (KDS_PREPARING_TO_READY_MAX_MS - KDS_PREPARING_TO_READY_MIN_MS);
-        if (elapsed >= threshold) {
-          order['status'] = 'ready';
-          order['ready_at'] = new Date().toISOString();
-          // Mark all line items as ready
-          const lines = mockKdsLineItems[order['id'] as string];
-          if (lines) {
-            for (const line of lines) {
-              if (line['item_status'] !== 'ready') {
-                line['item_status'] = 'ready';
-                line['ready_at'] = new Date().toISOString();
-              }
-            }
-          }
-          changed = true;
-        }
-      } else if (status === 'ready') {
-        // Auto-serve after 5-10 minutes of being ready
-        const readyAt = order['ready_at'] ? new Date(order['ready_at'] as string).getTime() : receivedAt;
-        const readyElapsed = now - readyAt;
-        if (readyElapsed >= 300_000 + Math.random() * 300_000) {
-          order['status'] = 'served';
-          order['served_at'] = new Date().toISOString();
-          const lines = mockKdsLineItems[order['id'] as string];
-          if (lines) {
-            for (const line of lines) {
-              line['item_status'] = 'served';
-              line['served_at'] = new Date().toISOString();
-            }
-          }
-          changed = true;
-        }
-      }
-
-      // Escalate priority after 10 minutes total
-      if (elapsed >= 600_000 && !order['priority']) {
-        order['priority'] = true;
-        changed = true;
-      }
+      if (advanceKdsOrder(order, now)) changed = true;
     }
     if (changed) {
       evictCompletedOrders();
@@ -521,6 +458,92 @@ function startKdsAutoProgress(): void {
       void emit('kds:orders-changed', null);
     }
   }, KDS_PROGRESS_INTERVAL_MS);
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function advanceKdsOrder(order: Record<string, unknown>, now: number): boolean {
+  const status = order['status'] as string;
+  const receivedAt = new Date(order['received_at'] as string).getTime();
+  const elapsed = now - receivedAt;
+  let changed = false;
+
+  if (status === 'pending') {
+    changed = advancePendingKdsOrder(order, elapsed);
+  } else if (status === 'preparing') {
+    changed = advancePreparingKdsOrder(order, elapsed);
+  } else if (status === 'ready') {
+    changed = advanceReadyKdsOrder(order, receivedAt, now);
+  }
+
+  // Escalate priority after 10 minutes total
+  if (elapsed >= 600_000 && !order['priority']) {
+    order['priority'] = true;
+    changed = true;
+  }
+  return changed;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function advancePendingKdsOrder(order: Record<string, unknown>, elapsed: number): boolean {
+  const threshold = KDS_PENDING_TO_PREPARING_MIN_MS +
+    Math.random() * (KDS_PENDING_TO_PREPARING_MAX_MS - KDS_PENDING_TO_PREPARING_MIN_MS);
+  if (elapsed < threshold) return false;
+  order['status'] = 'preparing';
+  order['started_at'] = new Date().toISOString();
+  // Progress some line items to 'cooking'
+  const lines = mockKdsLineItems[order['id'] as string];
+  if (lines) {
+    for (const line of lines) {
+      if (line['item_status'] === 'pending') {
+        line['item_status'] = 'cooking';
+        line['started_at'] = new Date().toISOString();
+        break; // only start one item at a time
+      }
+    }
+  }
+  return true;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function advancePreparingKdsOrder(order: Record<string, unknown>, elapsed: number): boolean {
+  const threshold = KDS_PREPARING_TO_READY_MIN_MS +
+    Math.random() * (KDS_PREPARING_TO_READY_MAX_MS - KDS_PREPARING_TO_READY_MIN_MS);
+  if (elapsed < threshold) return false;
+  order['status'] = 'ready';
+  order['ready_at'] = new Date().toISOString();
+  // Mark all line items as ready
+  const lines = mockKdsLineItems[order['id'] as string];
+  if (lines) {
+    for (const line of lines) {
+      if (line['item_status'] !== 'ready') {
+        line['item_status'] = 'ready';
+        line['ready_at'] = new Date().toISOString();
+      }
+    }
+  }
+  return true;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function advanceReadyKdsOrder(
+  order: Record<string, unknown>,
+  receivedAt: number,
+  now: number,
+): boolean {
+  // Auto-serve after 5-10 minutes of being ready
+  const readyAt = order['ready_at'] ? new Date(order['ready_at'] as string).getTime() : receivedAt;
+  const readyElapsed = now - readyAt;
+  if (readyElapsed < 300_000 + Math.random() * 300_000) return false;
+  order['status'] = 'served';
+  order['served_at'] = new Date().toISOString();
+  const lines = mockKdsLineItems[order['id'] as string];
+  if (lines) {
+    for (const line of lines) {
+      line['item_status'] = 'served';
+      line['served_at'] = new Date().toISOString();
+    }
+  }
+  return true;
 }
 
 startKdsAutoProgress();

@@ -1,4 +1,4 @@
-import { useState, useMemo, useRef, useEffect, useCallback, type ReactNode } from 'react';
+import { useState, useMemo, useRef, useEffect, useCallback, type ComponentProps, type ReactNode } from 'react';
 import { Localized, useLocalization } from '@fluent/react';
 import { useToast } from '@/components/Toast';
 import { useWorkspace } from '@/contexts/WorkspaceContext';
@@ -231,6 +231,217 @@ const GRID_SIZE = 24;
  *  folding deliberately-separated nudges into one undo step. */
 const NUDGE_COALESCE_MS = 1500;
 const snap = (v: number) => Math.round(v / GRID_SIZE) * GRID_SIZE;
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function wirePreviewTargetPoint(
+  hoveredTarget: { nodeId: string; port: string; variantIndex: number } | null,
+  nodes: TopologyNodeData[],
+  previewCursor: { x: number; y: number } | null,
+  mousePos: { x: number; y: number },
+): { mx: number; my: number } {
+  if (hoveredTarget) {
+    const targetNode = nodes.find((n) => n.id === hoveredTarget.nodeId);
+    if (targetNode) {
+      return {
+        mx: targetNode.x + (hoveredTarget.port === 'right' ? NODE_WIDTH : 0),
+        my: targetNode.y + portRowCenterY(targetNode, hoveredTarget.variantIndex),
+      };
+    }
+  }
+  return {
+    mx: previewCursor?.x ?? mousePos.x,
+    my: previewCursor?.y ?? mousePos.y,
+  };
+}
+
+type NodeTelemetry = { badge: string; status: 'online' | 'warning' | 'offline' } | null;
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function warehouseTelemetry(node: TopologyNodeData): NodeTelemetry {
+  // Per-node diagram metadata drives the badge (round 70+): once the
+  // user enters a Current Stock, show stock / capacity and flip to the
+  // warning state when stock is at or below the low-stock threshold.
+  // Without stock the badge stays hidden — a placeholder chip would
+  // read as "unfinished". Live inventory telemetry (settings.inventory)
+  // can supersede the metadata numbers when that scope lands.
+  const meta = node.metadata;
+  const stock = typeof meta?.['stock'] === 'number' ? (meta['stock'] as number) : undefined;
+  const capacity = typeof meta?.['capacity'] === 'number' ? (meta['capacity'] as number) : undefined;
+  const threshold = typeof meta?.['lowStockThreshold'] === 'number' ? (meta['lowStockThreshold'] as number) : undefined;
+  if (stock === undefined) return null;
+  const low = threshold !== undefined && stock <= threshold;
+  const badge = capacity !== undefined
+    ? `${stock} / ${capacity} items`
+    : `${stock} items`;
+  return { badge, status: low ? 'warning' : 'online' };
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function nodeTelemetry(
+  node: TopologyNodeData,
+  settings: NonNullable<ReturnType<typeof useOptionalSettings>>['settings'] | null,
+): NodeTelemetry {
+  if (node.type === 'store') {
+    // The node's own name is the Branch Location display name — if it has
+    // one, the location is active regardless of whether the backend store
+    // profile settings have been loaded yet.
+    return { badge: node.name ? 'Active' : 'Unconfigured', status: node.name ? 'online' : 'warning' };
+  }
+  if (node.type === 'workspace') {
+    const typeKey = (node.metadata?.['typeKey'] as string) ?? 'store-pos';
+    if (typeKey === 'kds') {
+      return { badge: 'KDS Ready', status: 'online' };
+    }
+    return {
+      badge: (settings?.receipt.paperWidth ?? 'standard') === 'standard' ? 'Receipt ✓' : 'Receipt 58mm',
+      status: 'online',
+    };
+  }
+  if (node.type === 'warehouse') {
+    return warehouseTelemetry(node);
+  }
+  return node.telemetryBadge
+    ? { badge: node.telemetryBadge, status: node.telemetryStatus ?? 'online' }
+    : null;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function TopologyCanvasOverlays({
+  validation,
+  marquee,
+  nodesLength,
+  align,
+  context,
+  picker,
+  migration,
+}: {
+  validation: ComponentProps<typeof TopologyValidationWidget>;
+  marquee: { x0: number; y0: number; x1: number; y1: number } | null;
+  nodesLength: number;
+  align: ComponentProps<typeof TopologyAlignBar> | null;
+  context: ComponentProps<typeof TopologyContextMenu> | null;
+  picker: ComponentProps<typeof TopologyRelationshipPicker> | null;
+  migration: ComponentProps<typeof TopologyMigrationDialog> & { open: boolean };
+}) {
+  return (
+    <>
+      {validation.totalIssues > 0 && <TopologyValidationWidget {...validation} />}
+      {marquee && (
+        <div
+          className="topology-marquee"
+          aria-hidden="true"
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{
+            left: Math.min(marquee.x0, marquee.x1),
+            top: Math.min(marquee.y0, marquee.y1),
+            width: Math.abs(marquee.x1 - marquee.x0),
+            height: Math.abs(marquee.y1 - marquee.y0),
+          }}
+        />
+      )}
+      <TopologyEmptyState isEmpty={nodesLength === 0} />
+      {align && <TopologyAlignBar {...align} />}
+      {context && <TopologyContextMenu {...context} />}
+      {picker && <TopologyRelationshipPicker {...picker} />}
+      {migration.open && migration.entries.length > 0 && (
+        <TopologyMigrationDialog
+          entries={migration.entries}
+          selectionFor={migration.selectionFor}
+          setMigrationSelections={migration.setMigrationSelections}
+          onLater={migration.onLater}
+          onResolve={migration.onResolve}
+          l10n={migration.l10n}
+        />
+      )}
+    </>
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function TopologyEditorHeaderMount({
+  canSave,
+  onSave,
+  webAuthoringManaged,
+  ...rest
+}: Omit<ComponentProps<typeof TopologyHeader>, 'canSave' | 'onSaveAvailable' | 'webAuthoringManaged'> & {
+  canSave: boolean;
+  onSave: unknown;
+  webAuthoringManaged: boolean;
+}) {
+  return (
+    <TopologyHeader
+      {...rest}
+      canSave={canSave && !webAuthoringManaged}
+      onSaveAvailable={!!onSave && !webAuthoringManaged}
+      webAuthoringManaged={webAuthoringManaged}
+    />
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function TopologyToolRackMount({
+  webAuthoringManaged,
+  selectedCount,
+  hasSelectedWire,
+  historyLength,
+  redoLength,
+  ...rest
+}: Omit<
+  ComponentProps<typeof TopologyToolRack>,
+  'hasSelection' | 'canDelete' | 'canUndo' | 'canRedo'
+> & {
+  webAuthoringManaged: boolean;
+  selectedCount: number;
+  hasSelectedWire: boolean;
+  historyLength: number;
+  redoLength: number;
+}) {
+  if (webAuthoringManaged) return null;
+  return (
+    <TopologyToolRack
+      {...rest}
+      hasSelection={selectedCount > 0 || hasSelectedWire || historyLength > 0 || redoLength > 0}
+      canDelete={selectedCount > 0 || hasSelectedWire}
+      canUndo={historyLength > 0}
+      canRedo={redoLength > 0}
+    />
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function TopologyMinimapMount({
+  visible,
+  canvasRef,
+  ...rest
+}: Omit<ComponentProps<typeof TopologyMinimap>, 'canvasWidth' | 'canvasHeight'> & {
+  visible: boolean;
+  canvasRef: React.RefObject<HTMLDivElement | null>;
+}) {
+  if (!visible) return null;
+  return (
+    <TopologyMinimap
+      {...rest}
+      canvasWidth={canvasRef.current?.clientWidth ?? 0}
+      canvasHeight={canvasRef.current?.clientHeight ?? 0}
+    />
+  );
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function TopologyInspectorMount({
+  selectedNode,
+  ...rest
+}: Omit<ComponentProps<typeof TopologyInspectorDrawer>, 'selectedNode'> & {
+  selectedNode: ComponentProps<typeof TopologyInspectorDrawer>['selectedNode'] | undefined;
+}) {
+  if (!selectedNode) return null;
+  return <TopologyInspectorDrawer selectedNode={selectedNode} {...rest} />;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function topologyCanvasClassName(spacePanArmed: boolean, panToolActive: boolean): string {
+  return `node-canvas-container${spacePanArmed || panToolActive ? ' canvas-space-pan' : ''}`;
+}
 
 export default function NodeTopologyEditor({
   currentTier = 'free',
@@ -2011,21 +2222,12 @@ export default function NodeTopologyEditor({
 
     // Snap the preview to a hovered target port; otherwise follow the
     // live cursor (previewCursor tracks every mousemove while connecting).
-    let mx: number;
-    let my: number;
-    if (hoveredTarget) {
-      const targetNode = nodes.find((n) => n.id === hoveredTarget.nodeId);
-      if (targetNode) {
-        mx = targetNode.x + (hoveredTarget.port === 'right' ? NODE_WIDTH : 0);
-        my = targetNode.y + portRowCenterY(targetNode, hoveredTarget.variantIndex);
-      } else {
-        mx = previewCursor?.x ?? mousePosRef.current.x;
-        my = previewCursor?.y ?? mousePosRef.current.y;
-      }
-    } else {
-      mx = previewCursor?.x ?? mousePosRef.current.x;
-      my = previewCursor?.y ?? mousePosRef.current.y;
-    }
+    const { mx, my } = wirePreviewTargetPoint(
+      hoveredTarget,
+      nodes,
+      previewCursor,
+      mousePosRef.current,
+    );
 
     if (wireRouting === 'elbow') {
       return { d: polylineD(elbowPoints(x1, y1, mx, my)) };
@@ -2039,45 +2241,10 @@ export default function NodeTopologyEditor({
   // ── Live telemetry (ADR #22 Phase 2) ─────────────────────────
 
   /** Compute live telemetry for a node from SettingsContext. */
-  const getTelemetry = useCallback((node: TopologyNodeData): { badge: string; status: 'online' | 'warning' | 'offline' } | null => {
-    if (node.type === 'store') {
-      // The node's own name is the Branch Location display name — if it has
-      // one, the location is active regardless of whether the backend store
-      // profile settings have been loaded yet.
-      return { badge: node.name ? 'Active' : 'Unconfigured', status: node.name ? 'online' : 'warning' };
-    }
-    if (node.type === 'workspace') {
-      const typeKey = (node.metadata?.['typeKey'] as string) ?? 'store-pos';
-      if (typeKey === 'kds') {
-        return { badge: 'KDS Ready', status: 'online' };
-      }
-      return {
-        badge: (settings?.receipt.paperWidth ?? 'standard') === 'standard' ? 'Receipt ✓' : 'Receipt 58mm',
-        status: 'online',
-      };
-    }
-    if (node.type === 'warehouse') {
-      // Per-node diagram metadata drives the badge (round 70+): once the
-      // user enters a Current Stock, show stock / capacity and flip to the
-      // warning state when stock is at or below the low-stock threshold.
-      // Without stock the badge stays hidden — a placeholder chip would
-      // read as "unfinished". Live inventory telemetry (settings.inventory)
-      // can supersede the metadata numbers when that scope lands.
-      const meta = node.metadata;
-      const stock = typeof meta?.['stock'] === 'number' ? (meta['stock'] as number) : undefined;
-      const capacity = typeof meta?.['capacity'] === 'number' ? (meta['capacity'] as number) : undefined;
-      const threshold = typeof meta?.['lowStockThreshold'] === 'number' ? (meta['lowStockThreshold'] as number) : undefined;
-      if (stock === undefined) return null;
-      const low = threshold !== undefined && stock <= threshold;
-      const badge = capacity !== undefined
-        ? `${stock} / ${capacity} items`
-        : `${stock} items`;
-      return { badge, status: low ? 'warning' : 'online' };
-    }
-    return node.telemetryBadge
-      ? { badge: node.telemetryBadge, status: node.telemetryStatus ?? 'online' }
-      : null;
-  }, [settings]);
+  const getTelemetry = useCallback(
+    (node: TopologyNodeData): NodeTelemetry => nodeTelemetry(node, settings),
+    [settings],
+  );
 
   /* eslint-disable jsx-a11y/no-noninteractive-tabindex, jsx-a11y/no-noninteractive-element-interactions -- interactive drag/pan canvas requires these */
   // Anchor the relationship picker at the target node's left edge so the
@@ -2146,11 +2313,11 @@ export default function NodeTopologyEditor({
         l10n={l10n}
       />
 
-      <TopologyHeader
+      <TopologyEditorHeaderMount
         l10n={l10n}
         branchToolbar={branchToolbar}
-        canSave={canSave && !webAuthoringManaged}
-        onSaveAvailable={!!onSave && !webAuthoringManaged}
+        canSave={canSave}
+        onSave={onSave}
         currentTier={currentTier}
         saving={saving}
         onApply={() => void handleApplyClick()}
@@ -2168,16 +2335,16 @@ export default function NodeTopologyEditor({
         <h2 className="sr-only">Editor sections</h2>
       </Localized>
       <div className="node-topology-main">
-        {!webAuthoringManaged && (
-          <TopologyToolRack
+        <TopologyToolRackMount
+            webAuthoringManaged={webAuthoringManaged}
+            selectedCount={selectedNodeIds.size}
+            hasSelectedWire={!!selectedWireId}
+            historyLength={history.length}
+            redoLength={redo.length}
             l10n={l10n}
             rackPanel={rackPanel}
             onTogglePanel={toggleRackPanel}
             onClosePanel={() => setRackPanel(null)}
-            hasSelection={selectedNodeIds.size > 0 || !!selectedWireId || history.length > 0 || redo.length > 0}
-            canDelete={selectedNodeIds.size > 0 || !!selectedWireId}
-            canUndo={history.length > 0}
-            canRedo={redo.length > 0}
             onDeleteSelected={handleDeleteRequest}
             onUndo={popUndo}
             onRedo={popRedo}
@@ -2206,12 +2373,11 @@ export default function NodeTopologyEditor({
             savedTemplates={savedTemplates}
             onLoadTemplate={handleLoadTemplate}
             onDeleteTemplate={handleDeleteTemplate}
-          />
-        )}
+        />
 
         <div
           ref={canvasRef}
-          className={`node-canvas-container${spacePanArmed || panToolActive ? ' canvas-space-pan' : ''}`}
+          className={topologyCanvasClassName(spacePanArmed, panToolActive)}
           tabIndex={0}
           role="application"
           aria-label={l10n.getString('topology-canvas-aria-label')}
@@ -2232,92 +2398,73 @@ export default function NodeTopologyEditor({
             topologyRevision={topologyRevision}
             l10n={l10n}
           />
-          {totalIssues > 0 && (
-            <TopologyValidationWidget
-              totalIssues={totalIssues}
-              open={validationPanelOpen}
-              onToggle={toggleValidationPanel}
-              nodeIssues={visibleNodeIssues}
-              graphIssues={visibleGraphLevel}
-              onSelectNode={selectIssueNode}
-              onAddStockWire={handleAddStockWireHint}
-              onJumpToWire={handleJumpToWire}
-              onDismissNodeIssue={handleDismissNodeIssue}
-              onDismissGraphIssue={handleDismissGraphIssue}
-            />
-          )}
-          {marquee && (
-            <div
-              className="topology-marquee"
-              aria-hidden="true"
-              onMouseDown={(e) => e.stopPropagation()}
-              style={{
-                left: Math.min(marquee.x0, marquee.x1),
-                top: Math.min(marquee.y0, marquee.y1),
-                width: Math.abs(marquee.x1 - marquee.x0),
-                height: Math.abs(marquee.y1 - marquee.y0),
-              }}
-            />
-          )}
-          <TopologyEmptyState isEmpty={nodes.length === 0} />
-          {selectionBounds && (
-            <TopologyAlignBar
-              selectionBounds={selectionBounds}
-              applyAlign={applyAlign}
-              pan={pan}
-              zoom={zoom}
-              l10n={l10n}
-            />
-          )}
-          {contextMenu && (
-            <TopologyContextMenu
-              l10n={l10n}
-              menu={contextMenu}
-              onClose={() => setContextMenu(null)}
-              nodeMap={nodeMap}
-              wires={wires}
-              wireDisplayLabel={wireDisplayLabel}
-              onCycleWireDirection={handleCycleWireDirection}
-              onStartWireRename={startWireRename}
-              onStartNodeRename={startNodeRename}
-              onDuplicateSelection={duplicateSelection}
-              onDeleteRequest={handleDeleteRequest}
-              onZoomToSelection={zoomToSelection}
-              selectedCount={selectedNodeIds.size}
-              onClearSelection={clearSelection}
-              allowLegacyApply={allowLegacyApply}
-              onAddNode={handleAddNode}
-              pan={pan}
-              zoom={zoom}
-              onSelectAll={selectAllNodes}
-              onZoomToFit={zoomToFit}
-              onResetView={resetView}
-              canRenameBranch={!!onRenameBranch}
-              canRenameWorkspace={!!onRenameWorkspace}
-              onConfirmDeleteWire={() => setConfirmDelete('')}
-            />
-          )}
-          {relationshipPicker && pickerAnchor && (
-            <TopologyRelationshipPicker
-              picker={relationshipPicker}
-              toNode={pickerAnchor}
-              getCanvas={getCanvas}
-              pan={pan}
-              zoom={zoom}
-              onCommit={commitPickerOption}
-              onCancel={cancelRelationshipPicker}
-            />
-          )}
-          {migrationOpen && migrationEntries.length > 0 && (
-            <TopologyMigrationDialog
-              entries={migrationEntries}
-              selectionFor={migrationSelectionFor}
-              setMigrationSelections={setMigrationSelections}
-              onLater={handleLaterMigration}
-              onResolve={handleResolveMigration}
-              l10n={l10n}
-            />
-          )}
+          <TopologyCanvasOverlays
+            validation={{
+              totalIssues,
+              open: validationPanelOpen,
+              onToggle: toggleValidationPanel,
+              nodeIssues: visibleNodeIssues,
+              graphIssues: visibleGraphLevel,
+              onSelectNode: selectIssueNode,
+              onAddStockWire: handleAddStockWireHint,
+              onJumpToWire: handleJumpToWire,
+              onDismissNodeIssue: handleDismissNodeIssue,
+              onDismissGraphIssue: handleDismissGraphIssue,
+            }}
+            marquee={marquee}
+            nodesLength={nodes.length}
+            align={selectionBounds ? {
+              selectionBounds,
+              applyAlign,
+              pan,
+              zoom,
+              l10n,
+            } : null}
+            context={contextMenu ? {
+              l10n,
+              menu: contextMenu,
+              onClose: () => setContextMenu(null),
+              nodeMap,
+              wires,
+              wireDisplayLabel,
+              onCycleWireDirection: handleCycleWireDirection,
+              onStartWireRename: startWireRename,
+              onStartNodeRename: startNodeRename,
+              onDuplicateSelection: duplicateSelection,
+              onDeleteRequest: handleDeleteRequest,
+              onZoomToSelection: zoomToSelection,
+              selectedCount: selectedNodeIds.size,
+              onClearSelection: clearSelection,
+              allowLegacyApply,
+              onAddNode: handleAddNode,
+              pan,
+              zoom,
+              onSelectAll: selectAllNodes,
+              onZoomToFit: zoomToFit,
+              onResetView: resetView,
+              canRenameBranch: !!onRenameBranch,
+              canRenameWorkspace: !!onRenameWorkspace,
+              onConfirmDeleteWire: () => setConfirmDelete(''),
+            } : null}
+            picker={relationshipPicker && pickerAnchor ? {
+              picker: relationshipPicker,
+              toNode: pickerAnchor,
+              getCanvas,
+              pan,
+              zoom,
+              onCommit: commitPickerOption,
+              onCancel: cancelRelationshipPicker,
+            } : null}
+            migration={{
+              open: migrationOpen,
+              entries: migrationEntries,
+              selectionFor: migrationSelectionFor,
+              setMigrationSelections,
+              onLater: handleLaterMigration,
+              onResolve: handleResolveMigration,
+              l10n,
+            }}
+          />
           <div
             className="node-canvas-viewport"
             style={{
@@ -2467,26 +2614,23 @@ export default function NodeTopologyEditor({
           {/* ── Canvas minimap — bottom-left overview; click/drag to
                  recenter, arrows nudge the view, Enter centers on the
                  content box ────────────────────────────────────── */}
-          {minimapVisible && (
-            <TopologyMinimap
-              nodes={nodes}
-              wires={wires}
-              nodeMap={nodeMap}
-              pan={pan}
-              zoom={zoom}
-              canvasWidth={canvasRef.current?.clientWidth ?? 0}
-              canvasHeight={canvasRef.current?.clientHeight ?? 0}
-              onCenter={centerViewportOn}
-              onNudge={nudgeViewport}
-            />
-          )}
+          <TopologyMinimapMount
+            visible={minimapVisible}
+            canvasRef={canvasRef}
+            nodes={nodes}
+            wires={wires}
+            nodeMap={nodeMap}
+            pan={pan}
+            zoom={zoom}
+            onCenter={centerViewportOn}
+            onNudge={nudgeViewport}
+          />
         </div>
 
         {/* ── Inspector drawer (slice G7-b) ────────────────────────────────
             Extracted verbatim to TopologyInspectorDrawer; the mount condition
             stays here so the JSX contract is unchanged. */}
-        {selectedNode && (
-          <TopologyInspectorDrawer
+        <TopologyInspectorMount
             selectedNode={selectedNode}
             l10n={l10n}
             beginInspectorEdit={beginInspectorEdit}
@@ -2499,8 +2643,7 @@ export default function NodeTopologyEditor({
             warehouseTierAllowed={warehouseTierAllowed}
             sessionToken={sessionToken}
             clearSelection={clearSelection}
-          />
-        )}
+        />
       </div>
 
       {/* ── Apply confirmation popup ──────────────────────────────── */}

@@ -80,7 +80,11 @@ function badRequest(status: number) {
   return { ok: false, status, json: async () => ({}) };
 }
 
-const STUB_LICENSE = { key: 'OZ-TEST-0001', tierKey: 'pro', status: 'active', expiresAt: '2027-01-01' };
+// Far-future expiry: an active licence fixture must not become an
+// expired one as the calendar advances (2027-01-01 detonated on
+// 2027-01-02, dropping the effective tier to free). Date-format tests
+// below construct their own fixed dates and are unaffected.
+const STUB_LICENSE = { key: 'OZ-TEST-0001', tierKey: 'pro', status: 'active', expiresAt: '2999-01-01' };
 
 function stubMe(
   subscription?: Record<string, unknown> | null,
@@ -1210,7 +1214,7 @@ describe('AccountView — status pill colors', () => {
     signIn();
     mockFetch(() => okJson({
       tenant: { email: 'test@example.com', emailVerified: true, status: 'active' },
-      license: { key: 'OZ-TEST-0001', tierKey: 'pro', status: 'active', expiresAt: '2027-01-01' },
+      license: { key: 'OZ-TEST-0001', tierKey: 'pro', status: 'active', expiresAt: '2999-01-01' },
       subscription: null,
     }));
     const { container, root } = await renderAccount('en');
@@ -1937,9 +1941,7 @@ describe('AccountView — post-checkout poll timeout', () => {
 describe('AccountView — malformed API responses', () => {
   it('shows the error state when /me returns a non-object body', async () => {
     signIn();
-    mockFetch((url) => {
-      return okJson('not-an-object');
-    });
+    mockFetch(() => okJson('not-an-object'));
     const { container, root } = await renderAccount('en');
     try {
       assertNoText(container, 'test@example.com');

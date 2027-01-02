@@ -40,10 +40,12 @@ const SRC = readFileSync(resolve(__dirname, '../features/sales/PaymentModal.tsx'
 
 describe('PaymentModal open-bill gate', () => {
   it('does not accept a table number as the tab identity for a non-dine-in order', () => {
-    // Find the open_bill arm of canComplete.
-    const idx = SRC.indexOf("if (method === 'open_bill') {");
+    // Find the open_bill arm of canComplete — extracted to
+    // openBillCanComplete (CodeFactor complexity), dispatched from
+    // canCompletePayment's `method === 'open_bill'` arm.
+    const idx = SRC.indexOf('function openBillCanComplete(');
     expect(idx, 'the open_bill arm must exist').toBeGreaterThan(-1);
-    const arm = SRC.slice(idx, idx + 800);
+    const arm = SRC.slice(idx, SRC.indexOf('\n}\n', idx));
 
     expect(
       /orderType === 'dine_in'/.test(arm),
@@ -58,8 +60,8 @@ describe('PaymentModal open-bill gate', () => {
     // The name arm is order-type independent — a takeaway still has a customer —
     // so the tightening must not remove it. Asserted so a future edit cannot
     // "fix" this by requiring dine-in outright.
-    const idx = SRC.indexOf("if (method === 'open_bill') {");
-    const arm = SRC.slice(idx, idx + 800);
+    const idx = SRC.indexOf('function openBillCanComplete(');
+    const arm = SRC.slice(idx, SRC.indexOf('\n}\n', idx));
     expect(
       /customerName\.trim\(\)\.length > 0/.test(arm),
       'the customer-name arm must survive — a takeaway tab is identified by name',

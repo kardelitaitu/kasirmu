@@ -74,6 +74,58 @@ interface ShortfallResolutionState {
   allowNegative: boolean;
 }
 
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function applyOptionalSaleArgs(
+  args: CompleteSaleWithResolvedShortfallsArgs,
+  opts: {
+    customerId: string | null | undefined;
+    customerName: string | null | undefined;
+    paymentSplits: PaymentSplitArg[] | null | undefined;
+    serialNumbers: SerialNumberArg[] | null | undefined;
+    attemptId: string | undefined;
+    promotionIds: string[] | null | undefined;
+    discountLabel: string | null | undefined;
+  },
+) {
+  if (opts.customerId != null) args.customerId = opts.customerId;
+  if (opts.customerName) args.customerName = opts.customerName;
+  if (opts.paymentSplits) args.paymentSplits = opts.paymentSplits;
+  if (opts.serialNumbers) args.serialNumbers = opts.serialNumbers;
+  if (opts.attemptId) args.attemptId = opts.attemptId;
+  // PROMO-3: the same promotion list the first submission carried, in
+  // the same order — the backend re-applies them against the sale
+  // built from `totalMinor`, so the retry matches the first attempt.
+  if (opts.promotionIds && opts.promotionIds.length > 0) {
+    args.promotionIds = opts.promotionIds;
+  }
+  if (opts.discountLabel) args.discountLabel = opts.discountLabel;
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function applyTenderArgs(
+  args: CompleteSaleWithResolvedShortfallsArgs,
+  opts: {
+    tipMinor: number | null | undefined;
+    serviceChargeMinor: number | null | undefined;
+    baseCurrency: string | null | undefined;
+    baseTotalMinor: number | null | undefined;
+    tenderRateMillionths: number | null | undefined;
+  },
+) {
+  // FRONTEND-04: forward the CUR-02 tender snapshot collected at
+  // checkout. Without these the backend records tip/service as 0 and
+  // loses the base-currency audit trail on the retry sale.
+  if (opts.tipMinor !== undefined) args.tipMinor = opts.tipMinor;
+  if (opts.serviceChargeMinor !== undefined) {
+    args.serviceChargeMinor = opts.serviceChargeMinor;
+  }
+  if (opts.baseCurrency !== undefined) args.baseCurrency = opts.baseCurrency;
+  if (opts.baseTotalMinor !== undefined) args.baseTotalMinor = opts.baseTotalMinor;
+  if (opts.tenderRateMillionths !== undefined) {
+    args.tenderRateMillionths = opts.tenderRateMillionths;
+  }
+}
+
 /**
  * Stock Shortfall Dialog — shown when a sale cannot be completed due to
  * insufficient stock at the primary inventory location. The cashier can:
@@ -362,30 +414,28 @@ export default function StockShortfallDialog({
         cartId: `resolved-${Date.now()}`,
         paymentMethod,
         tenderedMinor,
-        ...(customerId != null ? { customerId } : {}),
-        ...(customerName ? { customerName } : {}),
-        ...(paymentSplits ? { paymentSplits } : {}),
-        ...(serialNumbers ? { serialNumbers } : {}),
-        ...(attemptId ? { attemptId } : {}),
-        // PROMO-3: the same promotion list the first submission carried, in
-        // the same order — the backend re-applies them against the sale
-        // built from `totalMinor`, so the retry matches the first attempt.
-        ...(promotionIds && promotionIds.length > 0 ? { promotionIds } : {}),
         lines: cartLines,
         totalMinor,
         currency,
         discountPercent,
-        ...(discountLabel ? { discountLabel } : {}),
-        // FRONTEND-04: forward the CUR-02 tender snapshot collected at
-        // checkout. Without these the backend records tip/service as 0 and
-        // loses the base-currency audit trail on the retry sale.
-        ...(tipMinor !== undefined ? { tipMinor } : {}),
-        ...(serviceChargeMinor !== undefined ? { serviceChargeMinor } : {}),
-        ...(baseCurrency !== undefined ? { baseCurrency } : {}),
-        ...(baseTotalMinor !== undefined ? { baseTotalMinor } : {}),
-        ...(tenderRateMillionths !== undefined ? { tenderRateMillionths } : {}),
         resolutions: resolvedShortfalls,
       };
+      applyOptionalSaleArgs(args, {
+        customerId,
+        customerName,
+        paymentSplits,
+        serialNumbers,
+        attemptId,
+        promotionIds,
+        discountLabel,
+      });
+      applyTenderArgs(args, {
+        tipMinor,
+        serviceChargeMinor,
+        baseCurrency,
+        baseTotalMinor,
+        tenderRateMillionths,
+      });
 
       const result = await completeSaleWithResolvedShortfalls(sessionToken, args);
       onComplete(result);

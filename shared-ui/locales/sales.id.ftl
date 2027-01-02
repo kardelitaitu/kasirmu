@@ -266,6 +266,15 @@ sales-history-nsfp-stamped = NSFP e-Faktur berhasil dicap
 sales-history-pengganti-created = Faktur Pengganti dibuat ({ $number })
 sales-history-statutory-issued = Faktur pajak statutori diterbitkan: { $number }
 sales-history-statutory-issue-failed = Gagal menerbitkan faktur pajak statutori
+# Bagian e-Faktur / statutori di panel detail: lihat sales.ftl.
+sales-history-efaktur-meta = NSFP: { $nsfp } | Kode: { $kode }
+sales-history-efaktur-empty = Belum ada e-Faktur (belum dicap)
+sales-history-efaktur-create-pengganti = Buat Faktur Pengganti
+sales-history-efaktur-input-nsfp = Masukkan NSFP e-Faktur
+sales-history-statutory-title = Faktur Pajak Statutori
+sales-history-statutory-issued-badge = Diterbitkan
+sales-history-statutory-empty = Belum ada faktur pajak statutori diterbitkan
+sales-history-statutory-issue = Terbitkan Faktur Pajak
 sales-history-lines-title = Item Baris
 sales-history-line-sku = SKU
 sales-history-line-name = Nama

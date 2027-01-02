@@ -432,7 +432,33 @@ pub fn router_with_options(state: AppState, options: RouterOptions) -> Router {
     // revoke through this process lands once and the very next authenticated
     // request in this process already sees it (no snapshot TTL wait).
     revocation::install_backend(&state.api_secret, revocation::state_backend(&state));
+    let (public, lan_openapi) = public_router(surface, openapi_json);
+    let admin = admin_router(surface, state.admin_key.clone());
+    let protected = protected_routes(surface, lan_openapi);
+    let protected = protected_layers(
+        protected,
+        surface,
+        lan_tier,
+        audit,
+        auth_state,
+        api_keys,
+        lan_rate_limiter,
+    );
+    finish_app(
+        public,
+        admin,
+        protected,
+        surface,
+        host_allowlist,
+        state,
+        cors,
+    )
+}
 
+fn public_router(
+    surface: mount::MountSurface,
+    openapi_json: Option<serde_json::Value>,
+) -> (Router<AppState>, Option<serde_json::Value>) {
     // Truly public: health, and the mint (which authenticates from its
     // body — admin key OR terminal client-credentials — so it cannot be
     // gated before extraction; the cloud mount rate-limits it per IP).
@@ -445,6 +471,27 @@ pub fn router_with_options(state: AppState, options: RouterOptions) -> Router {
     } else {
         Router::new()
     };
+    // The OpenAPI document is public only where the public surface
+    // exists; on LAN it is registered on the protected surface
+    // (key-gated, ADR-88 D5) further down.
+    let (public, lan_openapi) = match (surface.registers_public_surface(), openapi_json) {
+        (true, Some(spec)) => (
+            public.route(
+                "/api/openapi.json",
+                get(move || {
+                    let spec = spec.clone();
+                    async move { Json(spec) }
+                }),
+            ),
+            None,
+        ),
+        (false, spec) => (public, spec),
+        (true, None) => (public, None),
+    };
+    (public, lan_openapi)
+}
+
+fn admin_router(surface: mount::MountSurface, admin_key: Option<String>) -> Router<AppState> {
     // Admin-only routes sit behind the admin middleware so the credential
     // is checked BEFORE any body extractor runs. The handlers keep their
     // own check as defence in depth; before this split that in-handler
@@ -452,7 +499,7 @@ pub fn router_with_options(state: AppState, options: RouterOptions) -> Router {
     // JSON body of an unauthenticated request first.
     // Admin sub-router: absent by construction on LAN (ADR-88 D5),
     // so the admin-key dev-open trap is unreachable there.
-    let admin = if surface.registers_admin_router() {
+    if surface.registers_admin_router() {
         Router::new()
             .route(
                 "/api/v1/terminals",
@@ -480,30 +527,18 @@ pub fn router_with_options(state: AppState, options: RouterOptions) -> Router {
                     .put(routes::settings::put_settings_handler),
             )
             .layer(middleware::from_fn_with_state(
-                (surface, state.admin_key.clone()),
+                (surface, admin_key),
                 door::require_admin_middleware,
             ))
     } else {
         Router::new()
-    };
-    // The OpenAPI document is public only where the public surface
-    // exists; on LAN it is registered on the protected surface
-    // (key-gated, ADR-88 D5) further down.
-    let (public, lan_openapi) = match (surface.registers_public_surface(), openapi_json) {
-        (true, Some(spec)) => (
-            public.route(
-                "/api/openapi.json",
-                get(move || {
-                    let spec = spec.clone();
-                    async move { Json(spec) }
-                }),
-            ),
-            None,
-        ),
-        (false, spec) => (public, spec),
-        (true, None) => (public, None),
-    };
+    }
+}
 
+fn protected_routes(
+    surface: mount::MountSurface,
+    lan_openapi: Option<serde_json::Value>,
+) -> Router<AppState> {
     let protected = Router::new()
         .route(
             "/api/v1/products",
@@ -597,6 +632,14 @@ pub fn router_with_options(state: AppState, options: RouterOptions) -> Router {
             "/api/v1/topology/revisions/pull",
             get(routes::topology::topology_pull_handler),
         );
+    add_local_and_lan_routes(protected, surface, lan_openapi)
+}
+
+fn add_local_and_lan_routes(
+    protected: Router<AppState>,
+    surface: mount::MountSurface,
+    lan_openapi: Option<serde_json::Value>,
+) -> Router<AppState> {
     // SCOPE_LOCAL (ADR-87 D3): local-only operations register ONLY
     // on a single-tenant surface (loopback and LAN, ADR-88 D4).
     // The discriminator is the mount's own declaration, read once
@@ -617,7 +660,7 @@ pub fn router_with_options(state: AppState, options: RouterOptions) -> Router {
     // document sits on the protected surface where the keys-only
     // auth door and the scope gate (unmapped GET: any valid key)
     // decide. Absent entirely when the embedder supplied none.
-    let protected = match lan_openapi {
+    match lan_openapi {
         Some(spec) => protected.route(
             "/api/openapi.json",
             get(move || {
@@ -626,7 +669,18 @@ pub fn router_with_options(state: AppState, options: RouterOptions) -> Router {
             }),
         ),
         None => protected,
-    };
+    }
+}
+
+fn protected_layers(
+    protected: Router<AppState>,
+    surface: mount::MountSurface,
+    lan_tier: Option<std::sync::Arc<dyn lan_tier::LanTierProvider>>,
+    audit: Option<std::sync::Arc<dyn api_audit::AuditSink>>,
+    auth_state: auth::AuthState,
+    api_keys: Option<api_key_auth::ApiKeyAuth>,
+    lan_rate_limiter: Option<std::sync::Arc<lan_rate_limit::LanRateLimiter>>,
+) -> Router<AppState> {
     let protected = protected
         // Read-tier gate runs INSIDE auth (auth inserts claims first, then
         // this gates GETs against them) — spec 0047 F3.
@@ -686,7 +740,7 @@ pub fn router_with_options(state: AppState, options: RouterOptions) -> Router {
     // stricter bucket and the aggregated security events (D7).
     // Other surfaces are untouched: loopback keeps door limits
     // only, cloud keeps its own limiters.
-    let protected = if surface == mount::MountSurface::Lan {
+    if surface == mount::MountSurface::Lan {
         protected.layer(middleware::from_fn_with_state(
             lan_rate_limit::LanRateLimitState {
                 limiter: lan_rate_limiter
@@ -697,8 +751,18 @@ pub fn router_with_options(state: AppState, options: RouterOptions) -> Router {
         ))
     } else {
         protected
-    };
+    }
+}
 
+fn finish_app(
+    public: Router<AppState>,
+    admin: Router<AppState>,
+    protected: Router<AppState>,
+    surface: mount::MountSurface,
+    host_allowlist: Option<Vec<String>>,
+    state: AppState,
+    cors: CorsLayer,
+) -> Router {
     let app = Router::new().merge(public).merge(admin).merge(protected);
     // Tenancy posture from the surface declaration (ADR-88 D4): a
     // single-tenant surface marks every request, so the tenant

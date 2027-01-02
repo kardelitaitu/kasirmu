@@ -95,8 +95,8 @@ fn display_content_not_eq_when_lines_differ() {
 #[test]
 fn display_content_empty_strings() {
     let content = DisplayContent {
-        line1: String::new(),
-        line2: String::new(),
+        line1: String::default(),
+        line2: String::default(),
     };
     assert_eq!(content.line1, "");
     assert_eq!(content.line2, "");

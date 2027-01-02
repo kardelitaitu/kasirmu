@@ -109,7 +109,7 @@ pub struct Money {
 /// worth recording: `minor_units` is ZERO, so the stand-in is zero money, and
 /// `Money`'s arithmetic refuses to combine currencies. `checked_add` returns
 /// `None` on a mismatch, which is how the refund path rejects a mixed-currency
-/// line (`crates/kasirmu-bridge/src/refunds.rs:146`). A defaulted
+/// line (`crates/kasirmu-bridge/src/refunds.rs:142`). A defaulted
 /// `tax_amount` therefore cannot silently corrupt a total; it can only be
 /// compared, and the comparison fails closed.
 ///

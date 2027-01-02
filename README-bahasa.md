@@ -55,6 +55,8 @@ arm64 tanpa tanda tangan — tidak ada build Windows, Android, atau Linux,
 dan Gatekeeper akan memberi peringatan saat pertama dibuka. v0.0.44
 masih dalam pengembangan.
 
+**Versi saat ini** | **v0.0.44** (masih dalam pengembangan; v0.0.43 adalah rilis terbit terakhir)
+
 
 ## Harga
 

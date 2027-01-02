@@ -61,7 +61,7 @@ impl MerchantAccountInfo {
             if matches!(t.tag, 0x01 | 0x03) && t.value.trim().is_empty() {
                 return Err(QrisError::InvalidTagValue {
                     tag,
-                    value: String::new(),
+                    value: String::default(),
                     reason: "optional field must not be empty or whitespace-only when set",
                 });
             }
@@ -198,7 +198,7 @@ impl AdditionalData {
         if value.is_empty() {
             return Err(QrisError::InvalidTagValue {
                 tag: TAG_ADDITIONAL_DATA,
-                value: String::new(),
+                value: String::default(),
                 reason: "additional data template must not be empty when present",
             });
         }
@@ -222,7 +222,7 @@ impl AdditionalData {
                 if t.value.trim().is_empty() {
                     return Err(QrisError::InvalidTagValue {
                         tag: TAG_ADDITIONAL_DATA,
-                        value: String::new(),
+                        value: String::default(),
                         reason: "optional field must not be empty or whitespace-only when set",
                     });
                 }

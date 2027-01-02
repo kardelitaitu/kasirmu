@@ -306,7 +306,7 @@ fn keyboard_mode_offers_no_scanner_at_all() {
 fn a_disabled_scanner_offers_nothing() {
     // "none" is the explicit off switch added alongside the mode select.
     let got = crate::hardware::ids_for_mode(ids_of(&["scanner:usb:1"]), "none");
-    assert!(got.is_empty());
+    assert_eq!(got, [] as [std::string::String; 0]);
 }
 
 #[test]
@@ -661,7 +661,7 @@ fn an_explicit_grouping_setting_is_honoured() {
 }
 
 /// The trap this deliberately avoids: the setting's OWN default is `"comma"`
-/// (`platform/core/src/settings/typed.rs:743`), which is English. Trusting it
+/// (`platform/core/src/settings/typed.rs:992`), which is English. Trusting it
 /// for an unset key would print `Rp15,000` beside a preview reading
 /// `Rp 15.000` — trading one divergence for another.
 #[test]
@@ -2114,7 +2114,7 @@ async fn stopping_a_scanner_during_connect_backoff_cancels_the_retry() {
         1,
         "a stopped scanner must not retry its connect"
     );
-    assert!(sink.events("barcode:scanned").is_empty());
+    assert_eq!(sink.events("barcode:scanned"), [] as [serde_json::Value; 0]);
 }
 
 #[tokio::test]
@@ -2362,7 +2362,7 @@ async fn run_print_receipt_inner_credit_terms_overrides_and_money_refusals() {
     let config = || receipt::ReceiptConfig::default();
     let store_info = || receipt::StoreInfo {
         name: "Kopi Senja".into(),
-        address: String::new(),
+        address: String::default(),
         tax_id: Some("stored-tax-id".into()),
         tax_id_label: Some("NPWP".into()),
     };
@@ -2409,9 +2409,9 @@ async fn run_print_receipt_inner_credit_terms_overrides_and_money_refusals() {
     // empty overrides leave the stored store identity alone.
     let mut args = cash_sales_receipt_args();
     args.customer_name = Some("Bu Sari".into());
-    args.store_name = Some(String::new());
-    args.tax_id = Some(String::new());
-    args.tax_id_label = Some(String::new());
+    args.store_name = Some(String::default());
+    args.tax_id = Some(String::default());
+    args.tax_id_label = Some(String::default());
     run_print_receipt_inner(&ctx, args, config(), store_info())
         .await
         .unwrap();
@@ -2502,7 +2502,7 @@ async fn run_print_receipt_inner_kot_explicit_target_and_low_paper() {
     let config = || receipt::ReceiptConfig::default();
     let store_info = || receipt::StoreInfo {
         name: "Kopi Senja".into(),
-        address: String::new(),
+        address: String::default(),
         tax_id: None,
         tax_id_label: None,
     };
@@ -2587,7 +2587,7 @@ async fn raw_receipt_doors_emit_and_scoped_twin_refuses_fault() {
     let ok = print_receipt(
         &ctx,
         PrintReceiptArgs {
-            body: String::new(),
+            body: String::default(),
         },
     )
     .await
@@ -2790,7 +2790,7 @@ async fn s28a_line_item_total_and_tax_money_refuse_independently() {
     let config = || receipt::ReceiptConfig::default();
     let store_info = || receipt::StoreInfo {
         name: "Kopi Senja".into(),
-        address: String::new(),
+        address: String::default(),
         tax_id: None,
         tax_id_label: None,
     };

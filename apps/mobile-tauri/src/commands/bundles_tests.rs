@@ -154,7 +154,7 @@ mod doors {
                 id: "bundle-x".into(),
                 bundle_sku: "TEA-SET".into(),
                 name: "Tea Set".into(),
-                description: String::new(),
+                description: String::default(),
                 bundle_price_minor: Some(2500),
                 currency: "IDR".into(),
                 active: true,

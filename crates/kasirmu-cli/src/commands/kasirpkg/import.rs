@@ -211,8 +211,10 @@ fn require_no_owner_mint(conn: &Connection, users: &Option<Vec<serde_json::Value
 /// the caller's stat blocks forever waiting for a writer, before
 /// the handle re-stat could refuse it. With `O_NONBLOCK` that open
 /// returns immediately and the re-stat refuses it by name; a
-/// directory or device swapped in refuses the same way, and regular
-/// files ignore the flag, so the normal read is unchanged.
+/// directory or device swapped in refuses the same way. The flag
+/// stays set for the read that follows, so [`read_package_bytes`]
+/// tolerates `WouldBlock` and verifies completeness instead of
+/// assuming a regular file reads in one go.
 pub(super) fn open_package_file(input: &str) -> Result<(std::fs::File, std::fs::Metadata)> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
@@ -255,19 +257,67 @@ pub(super) fn open_package_file(input: &str) -> Result<(std::fs::File, std::fs::
     Ok((file, metadata))
 }
 
+/// Read a package body completely, tolerating a non-blocking
+/// handle, and refuse a short read by name.
+///
+/// The handle arrives `O_NONBLOCK` (see [`open_package_file`]) and
+/// nothing clears that flag, so `read_to_end` is the wrong tool:
+/// it retries `Interrupted` but not `WouldBlock`, and it accepts
+/// however many bytes arrived before EOF. A truncated buffer then
+/// reached the decryptor and surfaced as "wrong password or
+/// corrupt data" — indistinguishable from an operator typo, for a
+/// package the export side had just reported writing successfully.
+/// Loop until EOF, pausing briefly on `WouldBlock`, enforce the
+/// package cap as bytes arrive (a file that grows between the stat
+/// and the read still cannot pull more than a chunk past the cap
+/// into memory), and require at least `expected_len` bytes — the
+/// opened handle's own metadata length. Fewer means the file was
+/// truncated or changed while reading, and the refusal says so.
+pub(super) fn read_package_bytes<R: std::io::Read>(
+    mut reader: R,
+    expected_len: u64,
+    input: &str,
+) -> Result<Vec<u8>> {
+    let cap = kasirmu_core::kasirpkg::MAX_COMPRESSED_PACKAGE_BYTES;
+    let mut data = Vec::with_capacity(expected_len.min(cap) as usize);
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => {
+                data.extend_from_slice(&chunk[..read]);
+                kasirmu_core::kasirpkg::check_package_size(data.len() as u64)
+                    .with_context(|| format!("reading {input}"))?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("reading {input}"));
+            }
+        }
+    }
+    if (data.len() as u64) < expected_len {
+        anyhow::bail!(
+            "reading {input}: package file is {expected_len} byte(s) but only {} byte(s) could be read; the file was truncated or changed while reading, so nothing was imported",
+            data.len()
+        );
+    }
+    Ok(data)
+}
+
 /// Read a `.kasirpkg` file through a bounded reader.
 ///
 /// The package cap is enforced BEFORE the body is materialised: the
 /// input must be a regular file (a directory, FIFO or device is
-/// refused by name instead of being read), its metadata size is
-/// checked against [`kasirmu_core::kasirpkg::MAX_COMPRESSED_PACKAGE_BYTES`],
-/// and the read itself is `take(cap + 1)` so a file that grows between
-/// the stat and the read still cannot pull more than one byte past
-/// the cap into memory. The parser's own size check then only ever
-/// sees a buffer this reader already bounded.
+/// refused by name instead of being read) and its metadata size is
+/// checked against [`kasirmu_core::kasirpkg::MAX_COMPRESSED_PACKAGE_BYTES`].
+/// The body then goes through [`read_package_bytes`], which keeps
+/// enforcing the cap as bytes arrive and refuses a short read, so
+/// the parser's own size check only ever sees a complete buffer
+/// this reader already bounded.
 fn read_package_file(input: &str) -> Result<Vec<u8>> {
-    use std::io::Read;
-
     let metadata = std::fs::metadata(input).with_context(|| format!("reading {input}"))?;
     if !metadata.is_file() {
         anyhow::bail!("reading {input}: not a regular file");
@@ -276,14 +326,7 @@ fn read_package_file(input: &str) -> Result<Vec<u8>> {
         .with_context(|| format!("reading {input}"))?;
 
     let (file, metadata) = open_package_file(input)?;
-    let cap = kasirmu_core::kasirpkg::MAX_COMPRESSED_PACKAGE_BYTES;
-    let mut data = Vec::with_capacity(metadata.len().min(cap) as usize);
-    file.take(cap + 1)
-        .read_to_end(&mut data)
-        .with_context(|| format!("reading {input}"))?;
-    kasirmu_core::kasirpkg::check_package_size(data.len() as u64)
-        .with_context(|| format!("reading {input}"))?;
-    Ok(data)
+    read_package_bytes(file, metadata.len(), input)
 }
 
 /// Import data from an encrypted .kasirpkg file (test/default door:

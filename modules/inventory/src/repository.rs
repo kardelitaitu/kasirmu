@@ -31,6 +31,322 @@ pub struct InventoryRepository<'a> {
     ns: NamespacedStore<'a>,
 }
 
+/// Read and parse the stored currency code (column 4).
+fn stored_product_currency(row: &rusqlite::Row<'_>) -> Result<Currency, InventoryError> {
+    let currency_str: String = row.get(4)?;
+    let currency: Currency = currency_str
+        .parse()
+        .map_err(|_| InventoryError::validation("currency", "invalid currency code"))?;
+    Ok(currency)
+}
+
+/// Read and bound-check the stored price (column 3).
+fn stored_price_minor(row: &rusqlite::Row<'_>) -> Result<i64, InventoryError> {
+    // A stored negative price is corrupt data: every write door
+    // refuses one and the column carries `CHECK (price_minor
+    // >= 0)`, but a restored/imported table rebuilt without
+    // the CHECK can still carry it — the same reason the
+    // boolean flags below are guarded despite their own
+    // CHECKs. Forwarding it would hand the caller a sellable
+    // product priced below zero; the DTO mapper in this crate
+    // already refuses this shape by field name. Zero (free
+    // item) stays legitimate.
+    match row.get::<_, i64>(3)? {
+        price if price < 0 => Err(InventoryError::validation(
+            "price_minor",
+            format!("price must be non-negative, got {price}"),
+        )),
+        // Ceiling twin of the sign guard above: every write door
+        // (create, update, snapshot sync-apply) refuses a price
+        // above `MAX_MINOR_UNITS` (MONEY-BOUNDS) because a
+        // crafted catalog price at i64::MAX poisons every later
+        // qty multiplication and report, but the column CHECK
+        // is only `price_minor >= 0`, so a restored/imported
+        // row can still carry one. The boundary stays legitimate.
+        price if price > foundation::money::MAX_MINOR_UNITS => Err(InventoryError::validation(
+            "price_minor",
+            format!(
+                "price {price} exceeds the maximum of {} minor units",
+                foundation::money::MAX_MINOR_UNITS
+            ),
+        )),
+        price => Ok(price),
+    }
+}
+
+/// Read and validate the stored SKU (column 1).
+fn stored_sku(row: &rusqlite::Row<'_>) -> Result<Sku, InventoryError> {
+    let sku_str: String = row.get(1)?;
+    let sku =
+        Sku::try_new(sku_str).ok_or_else(|| InventoryError::validation("sku", "invalid SKU"))?;
+    // Stored-SKU guard, twin of the stored-name guard below:
+    // every producer door caps the SKU at 50 chars (core
+    // create, PG create, snapshot sync-apply in both
+    // engines), but `products.sku` is unconstrained TEXT
+    // with no CHECK and the `Sku` newtype carries no length
+    // cap, so a restored or imported row can still carry a
+    // longer identity. Forwarding it hands back a sellable
+    // product whose sales and stock deductions can never
+    // propagate: the snapshot door on every other terminal
+    // refuses the same SKU, so money and stock diverge
+    // between terminals. The 50-char boundary (chars, not
+    // bytes, like the write doors) stays legitimate.
+    if sku.as_str().chars().count() > 50 {
+        return Err(InventoryError::validation(
+            "sku",
+            format!(
+                "SKU must not exceed 50 characters, got {}",
+                sku.as_str().chars().count()
+            ),
+        ));
+    }
+    Ok(sku)
+}
+
+/// Read and validate the stored product name (column 2).
+fn stored_product_name(row: &rusqlite::Row<'_>) -> Result<String, InventoryError> {
+    // Stored-name guard, same fail-closed shape as the price
+    // arms above: every producer door (create, update,
+    // snapshot sync-apply, PG create) refuses a blank name
+    // and caps it at 255 chars, but `products.name` is
+    // unconstrained TEXT with no CHECK, so a restored or
+    // imported row can still carry either shape. Forwarding
+    // a blank name hands the operator a sellable but
+    // unidentifiable tile/receipt line — the wrong item,
+    // price, and stock can be rung up under it — and an
+    // overlong name breaks the receipt/grid layout every
+    // producer already bounds. The 255-char boundary (chars,
+    // not bytes, like the write doors) stays legitimate.
+    let name: String = row.get(2)?;
+    if name.trim().is_empty() {
+        return Err(InventoryError::validation(
+            "name",
+            "product name must not be empty",
+        ));
+    }
+    if name.chars().count() > 255 {
+        return Err(InventoryError::validation(
+            "name",
+            format!(
+                "product name must not exceed 255 characters, got {}",
+                name.chars().count()
+            ),
+        ));
+    }
+    // Control-bearing-name guard, twin of the stored-barcode
+    // guard below: the name is printed verbatim on receipts
+    // and rendered on the POS grid, so an ESC byte in it is a
+    // printer command (ESC p kicks the cash drawer) and a
+    // newline forges an extra receipt line. No legitimate
+    // catalog name carries a control character -- every
+    // producer door trims the name it stores -- but
+    // `products.name` is unconstrained TEXT, so a restored or
+    // imported row can. Refuse by field name without echoing
+    // the stored value; non-ASCII letters and interior plain
+    // space stay legitimate.
+    if name.chars().any(char::is_control) {
+        return Err(InventoryError::validation(
+            "name",
+            "stored product name must not contain control characters; refusing to forward a name receipts print verbatim",
+        ));
+    }
+    Ok(name)
+}
+
+/// Read and validate the stored barcode (column 6).
+fn stored_barcode(row: &rusqlite::Row<'_>) -> Result<Option<Barcode>, InventoryError> {
+    // A stored barcode `Barcode::new` rejects for control
+    // characters must refuse, not read as absent
+    // (AGENT3-2138-INVENTORY-BARCODE-LOSS-01): the barcode is
+    // the scanner identity, so silently dropping it reports the
+    // product as barcode-less while the row claims an identity
+    // no scanner can match -- it can then be re-assigned to
+    // another product and a scan rings up the wrong item,
+    // price, and stock. Whitespace-only is the one rejection
+    // that stays absent: the write path normalises it to
+    // absent, so reader and writer keep one meaning for that
+    // stored shape (pinned in repository_tests.rs). Padded
+    // spellings trim through the same constructor.
+    let barcode_str: Option<String> = row.get(6)?;
+    Ok(match barcode_str {
+        None => None,
+        Some(raw) if raw.trim().is_empty() => None,
+        Some(raw) => Some(Barcode::new(raw).map_err(|_| {
+            InventoryError::validation(
+                "barcode",
+                "stored barcode must not contain control characters",
+            )
+        })?),
+    })
+}
+
+/// Read the stored product type (column 11), defaulting as before.
+fn stored_product_type(row: &rusqlite::Row<'_>, sku: &Sku) -> ProductType {
+    // Two swallows were stacked on this column: `row.get(11)
+    // .unwrap_or_else(|_| "retail")` turned a missing or unreadable column
+    // into the literal string `retail`, which parses cleanly — the helper
+    // would then faithfully report nothing wrong. Read it as Option<String>
+    // and warn at the get, so a missing column, a NULL and a real 'retail'
+    // stay three different outcomes.
+    let ptype_stored: Option<String> = match row.get::<_, Option<String>>(11) {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!(
+                sku = %sku.as_str(),
+                error = %e,
+                operation = "InventoryRepository::get_product",
+                "products row has no readable product_type column; treating it as NULL"
+            );
+            None
+        }
+    };
+    ProductType::parse_stored_or_default(
+        ptype_stored.as_deref(),
+        sku.as_str(),
+        "InventoryRepository::get_product",
+    )
+}
+
+/// Read and validate the stored image hash (column 21).
+fn stored_image_hash(row: &rusqlite::Row<'_>) -> Result<Option<String>, InventoryError> {
+    // Stored image-hash guard, twin of the DTO door's slot-hash
+    // guard in `product_dto`: the only writer parses every hash
+    // through `Hash16` (exactly 16 lowercase hex) before
+    // mirroring it into `products.image_hash`, because consumers
+    // interpolate the hash into `{hash}.webp` filesystem paths
+    // and image URLs. The column is unconstrained TEXT with no
+    // CHECK, so a restored or imported row can carry a
+    // traversal-shaped, uppercase, truncated, or blank hash;
+    // forwarding it hands the caller a product whose image path
+    // escapes the image cache. An absent (NULL) hash stays
+    // legitimate. The hash itself is not echoed: it is
+    // caller-controlled and may carry control characters into
+    // logs. `image_hash` is index 21 (see the note in the
+    // struct literal below).
+    let image_hash: Option<String> = row.get(21)?;
+    if let Some(hash) = &image_hash
+        && !kasirmu_core::db::Hash16::is_valid(hash)
+    {
+        return Err(InventoryError::validation(
+            "image_hash",
+            "stored image hash must be 16 lowercase hex characters; refusing to forward a hash consumers interpolate into image paths",
+        ));
+    }
+    Ok(image_hash)
+}
+
+// Stored reference-identity guard: `category_id` and
+// `default_supplier_id` are matched exactly downstream --
+// the category join and the category-tax resolver key on
+// `category_id` verbatim (a miss silently falls through
+// to the default tax rate and drops KDS category
+// routing), and supplier lookup keys on
+// `default_supplier_id` verbatim. Both columns are FKs,
+// so a blank, padded, or control-bearing spelling can
+// only arrive via a restored/imported row written with
+// FKs off; forwarding it hands back a sellable product
+// whose category tax and supplier silently resolve to
+// nothing. Refuse by field name without echoing the
+// stored value; absent (NULL) and canonical references
+// (including a legacy interior-space spelling) stay
+// legitimate.
+fn stored_reference_id(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+    field: &'static str,
+    message: &'static str,
+) -> Result<Option<String>, InventoryError> {
+    let value: Option<String> = row.get(index)?;
+    if foundation::validate_optional_identity_exact(field, value.as_deref()).is_err() {
+        return Err(InventoryError::validation(field, message));
+    }
+    Ok(value)
+}
+
+/// Read a stored 0/1 boolean flag column, refusing any other integer.
+fn stored_bool_flag(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+    field: &'static str,
+) -> Result<bool, InventoryError> {
+    match row.get::<_, i64>(index)? {
+        0 => Ok(false),
+        1 => Ok(true),
+        bad => Err(InventoryError::validation(
+            field,
+            format!("0 or 1, got {bad}"),
+        )),
+    }
+}
+
+/// Read and bound-check the stored version token (column 12).
+fn stored_product_version(row: &rusqlite::Row<'_>) -> Result<i64, InventoryError> {
+    // `version` is the optimistic-concurrency token, minted
+    // at 1 (schema DEFAULT 1) and only incremented by write
+    // doors; the column has no CHECK, so a stored 0 or
+    // negative is corrupt (restored/imported row). Forwarding
+    // a rewound token lets a stale writer CAS-match and
+    // overwrite a newer price, and the next increment lands
+    // back on a version another holder may already carry.
+    // Refuse by field name like `cost_minor` below.
+    match row.get::<_, i64>(12)? {
+        version if version < 1 => Err(InventoryError::validation(
+            "version",
+            format!("version must be positive, got {version}"),
+        )),
+        // Ceiling twin of the sign guard above: at
+        // `i64::MAX` the token can never advance, because
+        // every write door computes `version + 1` (the SQL
+        // increment on update/image doors overflows as a
+        // storage fault; the delete door's tombstone
+        // version, computed in Rust, wraps in release and
+        // loses conflict resolution to the last update,
+        // resurrecting a deleted product at its old price
+        // and stock). No producer mints the ceiling -- the
+        // token only increments from 1 -- so a stored
+        // `i64::MAX` is a restored/imported row.
+        // `i64::MAX - 1` still has one representable
+        // increment and stays legitimate.
+        version if version == i64::MAX => Err(InventoryError::validation(
+            "version",
+            "version must leave room for the next increment, got i64::MAX".to_string(),
+        )),
+        version => Ok(version),
+    }
+}
+
+/// Read and bound-check the stored cost (column 13).
+fn stored_cost_minor(row: &rusqlite::Row<'_>) -> Result<i64, InventoryError> {
+    // `cost_minor` has no schema CHECK and every write door
+    // refuses a negative cost (COST-SIGN-01), so a stored
+    // negative is corrupt data; forwarding it would read as
+    // inflated margin downstream. Refuse by field name like
+    // the currency/SKU arms above. Zero (unknown cost) is
+    // legitimate.
+    match row.get::<_, i64>(13)? {
+        cost if cost < 0 => Err(InventoryError::validation(
+            "cost_minor",
+            format!("cost must be non-negative, got {cost}"),
+        )),
+        // Ceiling twin of the sign guard, mirroring the
+        // `price_minor` ceiling above: no write door applies
+        // `MAX_MINOR_UNITS` to cost and the column has no
+        // CHECK, so a crafted/restored row can carry a cost
+        // at i64::MAX. Checkout freezes cost into
+        // `sale_lines.cost_minor`, where COGS/margin
+        // `SUM(cost * qty)` overflows. The boundary stays
+        // legitimate.
+        cost if cost > foundation::money::MAX_MINOR_UNITS => Err(InventoryError::validation(
+            "cost_minor",
+            format!(
+                "cost {cost} exceeds the maximum of {} minor units",
+                foundation::money::MAX_MINOR_UNITS
+            ),
+        )),
+        cost => Ok(cost),
+    }
+}
+
 impl<'a> InventoryRepository<'a> {
     /// Create a new `InventoryRepository` borrowing a SQLite connection.
     pub fn new(conn: &'a Connection) -> Self {
@@ -100,225 +416,31 @@ impl<'a> InventoryRepository<'a> {
     /// Map a `products` row into a [`Product`].
     ///
     /// Kept as a named helper so the namespace-checked `query` closure stays a
-    /// one-liner while the fail-closed parsing (currency/SKU validation, the
-    /// `product_type` swallow the comment below explains) stays readable.
+    /// one-liner. The fail-closed per-column parsing lives in the
+    /// `stored_*` helpers above (RS-R1000 complexity extraction); the
+    /// call order here, and the helper calls inside the struct literal,
+    /// preserve the original read/validation order exactly, so which
+    /// stored corruption refuses first is unchanged.
     fn map_product_row(row: &rusqlite::Row<'_>) -> Result<Product, InventoryError> {
-        let currency_str: String = row.get(4)?;
-        let currency: Currency = currency_str
-            .parse()
-            .map_err(|_| InventoryError::validation("currency", "invalid currency code"))?;
-        // A stored negative price is corrupt data: every write door
-        // refuses one and the column carries `CHECK (price_minor
-        // >= 0)`, but a restored/imported table rebuilt without
-        // the CHECK can still carry it — the same reason the
-        // boolean flags below are guarded despite their own
-        // CHECKs. Forwarding it would hand the caller a sellable
-        // product priced below zero; the DTO mapper in this crate
-        // already refuses this shape by field name. Zero (free
-        // item) stays legitimate.
-        let price_minor: i64 = match row.get::<_, i64>(3)? {
-            price if price < 0 => {
-                return Err(InventoryError::validation(
-                    "price_minor",
-                    format!("price must be non-negative, got {price}"),
-                ));
-            }
-            // Ceiling twin of the sign guard above: every write door
-            // (create, update, snapshot sync-apply) refuses a price
-            // above `MAX_MINOR_UNITS` (MONEY-BOUNDS) because a
-            // crafted catalog price at i64::MAX poisons every later
-            // qty multiplication and report, but the column CHECK
-            // is only `price_minor >= 0`, so a restored/imported
-            // row can still carry one. The boundary stays legitimate.
-            price if price > foundation::money::MAX_MINOR_UNITS => {
-                return Err(InventoryError::validation(
-                    "price_minor",
-                    format!(
-                        "price {price} exceeds the maximum of {} minor units",
-                        foundation::money::MAX_MINOR_UNITS
-                    ),
-                ));
-            }
-            price => price,
-        };
-        let sku_str: String = row.get(1)?;
-        let sku = Sku::try_new(sku_str)
-            .ok_or_else(|| InventoryError::validation("sku", "invalid SKU"))?;
-        // Stored-SKU guard, twin of the stored-name guard below:
-        // every producer door caps the SKU at 50 chars (core
-        // create, PG create, snapshot sync-apply in both
-        // engines), but `products.sku` is unconstrained TEXT
-        // with no CHECK and the `Sku` newtype carries no length
-        // cap, so a restored or imported row can still carry a
-        // longer identity. Forwarding it hands back a sellable
-        // product whose sales and stock deductions can never
-        // propagate: the snapshot door on every other terminal
-        // refuses the same SKU, so money and stock diverge
-        // between terminals. The 50-char boundary (chars, not
-        // bytes, like the write doors) stays legitimate.
-        if sku.as_str().chars().count() > 50 {
-            return Err(InventoryError::validation(
-                "sku",
-                format!(
-                    "SKU must not exceed 50 characters, got {}",
-                    sku.as_str().chars().count()
-                ),
-            ));
-        }
-        // Stored-name guard, same fail-closed shape as the price
-        // arms above: every producer door (create, update,
-        // snapshot sync-apply, PG create) refuses a blank name
-        // and caps it at 255 chars, but `products.name` is
-        // unconstrained TEXT with no CHECK, so a restored or
-        // imported row can still carry either shape. Forwarding
-        // a blank name hands the operator a sellable but
-        // unidentifiable tile/receipt line — the wrong item,
-        // price, and stock can be rung up under it — and an
-        // overlong name breaks the receipt/grid layout every
-        // producer already bounds. The 255-char boundary (chars,
-        // not bytes, like the write doors) stays legitimate.
-        let name: String = row.get(2)?;
-        if name.trim().is_empty() {
-            return Err(InventoryError::validation(
-                "name",
-                "product name must not be empty",
-            ));
-        }
-        if name.chars().count() > 255 {
-            return Err(InventoryError::validation(
-                "name",
-                format!(
-                    "product name must not exceed 255 characters, got {}",
-                    name.chars().count()
-                ),
-            ));
-        }
-        // Control-bearing-name guard, twin of the stored-barcode
-        // guard below: the name is printed verbatim on receipts
-        // and rendered on the POS grid, so an ESC byte in it is a
-        // printer command (ESC p kicks the cash drawer) and a
-        // newline forges an extra receipt line. No legitimate
-        // catalog name carries a control character -- every
-        // producer door trims the name it stores -- but
-        // `products.name` is unconstrained TEXT, so a restored or
-        // imported row can. Refuse by field name without echoing
-        // the stored value; non-ASCII letters and interior plain
-        // space stay legitimate.
-        if name.chars().any(char::is_control) {
-            return Err(InventoryError::validation(
-                "name",
-                "stored product name must not contain control characters; refusing to forward a name receipts print verbatim",
-            ));
-        }
-
-        // A stored barcode `Barcode::new` rejects for control
-        // characters must refuse, not read as absent
-        // (AGENT3-2138-INVENTORY-BARCODE-LOSS-01): the barcode is
-        // the scanner identity, so silently dropping it reports the
-        // product as barcode-less while the row claims an identity
-        // no scanner can match -- it can then be re-assigned to
-        // another product and a scan rings up the wrong item,
-        // price, and stock. Whitespace-only is the one rejection
-        // that stays absent: the write path normalises it to
-        // absent, so reader and writer keep one meaning for that
-        // stored shape (pinned in repository_tests.rs). Padded
-        // spellings trim through the same constructor.
-        let barcode_str: Option<String> = row.get(6)?;
-        let barcode = match barcode_str {
-            None => None,
-            Some(raw) if raw.trim().is_empty() => None,
-            Some(raw) => Some(Barcode::new(raw).map_err(|_| {
-                InventoryError::validation(
-                    "barcode",
-                    "stored barcode must not contain control characters",
-                )
-            })?),
-        };
-
-        // Two swallows were stacked on this column: `row.get(11)
-        // .unwrap_or_else(|_| "retail")` turned a missing or unreadable column
-        // into the literal string `retail`, which parses cleanly — the helper
-        // would then faithfully report nothing wrong. Read it as Option<String>
-        // and warn at the get, so a missing column, a NULL and a real 'retail'
-        // stay three different outcomes.
-        let ptype_stored: Option<String> = match row.get::<_, Option<String>>(11) {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::warn!(
-                    sku = %sku.as_str(),
-                    error = %e,
-                    operation = "InventoryRepository::get_product",
-                    "products row has no readable product_type column; treating it as NULL"
-                );
-                None
-            }
-        };
-        let product_type = ProductType::parse_stored_or_default(
-            ptype_stored.as_deref(),
-            sku.as_str(),
-            "InventoryRepository::get_product",
-        );
-
-        // Stored image-hash guard, twin of the DTO door's slot-hash
-        // guard in `product_dto`: the only writer parses every hash
-        // through `Hash16` (exactly 16 lowercase hex) before
-        // mirroring it into `products.image_hash`, because consumers
-        // interpolate the hash into `{hash}.webp` filesystem paths
-        // and image URLs. The column is unconstrained TEXT with no
-        // CHECK, so a restored or imported row can carry a
-        // traversal-shaped, uppercase, truncated, or blank hash;
-        // forwarding it hands the caller a product whose image path
-        // escapes the image cache. An absent (NULL) hash stays
-        // legitimate. The hash itself is not echoed: it is
-        // caller-controlled and may carry control characters into
-        // logs. `image_hash` is index 21 (see the note in the
-        // struct literal below).
-        let image_hash: Option<String> = row.get(21)?;
-        if let Some(hash) = &image_hash {
-            if !kasirmu_core::db::Hash16::is_valid(hash) {
-                return Err(InventoryError::validation(
-                    "image_hash",
-                    "stored image hash must be 16 lowercase hex characters; refusing to forward a hash consumers interpolate into image paths",
-                ));
-            }
-        }
-
-        // Stored reference-identity guard: `category_id` and
-        // `default_supplier_id` are matched exactly downstream --
-        // the category join and the category-tax resolver key on
-        // `category_id` verbatim (a miss silently falls through
-        // to the default tax rate and drops KDS category
-        // routing), and supplier lookup keys on
-        // `default_supplier_id` verbatim. Both columns are FKs,
-        // so a blank, padded, or control-bearing spelling can
-        // only arrive via a restored/imported row written with
-        // FKs off; forwarding it hands back a sellable product
-        // whose category tax and supplier silently resolve to
-        // nothing. Refuse by field name without echoing the
-        // stored value; absent (NULL) and canonical references
-        // (including a legacy interior-space spelling) stay
-        // legitimate.
-        let category_id: Option<String> = row.get(5)?;
-        if foundation::validate_optional_identity_exact("category_id", category_id.as_deref())
-            .is_err()
-        {
-            return Err(InventoryError::validation(
-                "category_id",
-                "stored category id must not be blank, padded, or contain control characters; refusing to forward a reference no exact-match lookup can resolve",
-            ));
-        }
-        let default_supplier_id: Option<String> = row.get(19)?;
-        if foundation::validate_optional_identity_exact(
+        let currency = stored_product_currency(row)?;
+        let price_minor = stored_price_minor(row)?;
+        let sku = stored_sku(row)?;
+        let name = stored_product_name(row)?;
+        let barcode = stored_barcode(row)?;
+        let product_type = stored_product_type(row, &sku);
+        let image_hash = stored_image_hash(row)?;
+        let category_id = stored_reference_id(
+            row,
+            5,
+            "category_id",
+            "stored category id must not be blank, padded, or contain control characters; refusing to forward a reference no exact-match lookup can resolve",
+        )?;
+        let default_supplier_id = stored_reference_id(
+            row,
+            19,
             "default_supplier_id",
-            default_supplier_id.as_deref(),
-        )
-        .is_err()
-        {
-            return Err(InventoryError::validation(
-                "default_supplier_id",
-                "stored default supplier id must not be blank, padded, or contain control characters; refusing to forward a reference no exact-match lookup can resolve",
-            ));
-        }
+            "stored default supplier id must not be blank, padded, or contain control characters; refusing to forward a reference no exact-match lookup can resolve",
+        )?;
 
         Ok(Product {
             id: row.get(0)?,
@@ -344,85 +466,10 @@ impl<'a> InventoryRepository<'a> {
             // tracking off, supplier/brand/rack/notes/unit dropped.
             // Same ruling as kasirmu-core's `row_to_product`; pinned
             // column-by-column in repository_tests.rs.
-            track_serial: match row.get::<_, i64>(10)? {
-                0 => false,
-                1 => true,
-                bad => {
-                    return Err(InventoryError::validation(
-                        "track_serial",
-                        format!("0 or 1, got {bad}"),
-                    ));
-                }
-            },
+            track_serial: stored_bool_flag(row, 10, "track_serial")?,
             product_type,
-            // `version` is the optimistic-concurrency token, minted
-            // at 1 (schema DEFAULT 1) and only incremented by write
-            // doors; the column has no CHECK, so a stored 0 or
-            // negative is corrupt (restored/imported row). Forwarding
-            // a rewound token lets a stale writer CAS-match and
-            // overwrite a newer price, and the next increment lands
-            // back on a version another holder may already carry.
-            // Refuse by field name like `cost_minor` below.
-            version: match row.get::<_, i64>(12)? {
-                version if version < 1 => {
-                    return Err(InventoryError::validation(
-                        "version",
-                        format!("version must be positive, got {version}"),
-                    ));
-                }
-                // Ceiling twin of the sign guard above: at
-                // `i64::MAX` the token can never advance, because
-                // every write door computes `version + 1` (the SQL
-                // increment on update/image doors overflows as a
-                // storage fault; the delete door's tombstone
-                // version, computed in Rust, wraps in release and
-                // loses conflict resolution to the last update,
-                // resurrecting a deleted product at its old price
-                // and stock). No producer mints the ceiling -- the
-                // token only increments from 1 -- so a stored
-                // `i64::MAX` is a restored/imported row.
-                // `i64::MAX - 1` still has one representable
-                // increment and stays legitimate.
-                version if version == i64::MAX => {
-                    return Err(InventoryError::validation(
-                        "version",
-                        "version must leave room for the next increment, got i64::MAX".to_string(),
-                    ));
-                }
-                version => version,
-            },
-            // `cost_minor` has no schema CHECK and every write door
-            // refuses a negative cost (COST-SIGN-01), so a stored
-            // negative is corrupt data; forwarding it would read as
-            // inflated margin downstream. Refuse by field name like
-            // the currency/SKU arms above. Zero (unknown cost) is
-            // legitimate.
-            cost_minor: match row.get::<_, i64>(13)? {
-                cost if cost < 0 => {
-                    return Err(InventoryError::validation(
-                        "cost_minor",
-                        format!("cost must be non-negative, got {cost}"),
-                    ));
-                }
-                // Ceiling twin of the sign guard, mirroring the
-                // `price_minor` ceiling above: no write door applies
-                // `MAX_MINOR_UNITS` to cost and the column has no
-                // CHECK, so a crafted/restored row can carry a cost
-                // at i64::MAX. Checkout freezes cost into
-                // `sale_lines.cost_minor`, where COGS/margin
-                // `SUM(cost * qty)` overflows. The boundary stays
-                // legitimate.
-                cost if cost > foundation::money::MAX_MINOR_UNITS => {
-                    return Err(InventoryError::validation(
-                        "cost_minor",
-                        format!(
-                            "cost {cost} exceeds the maximum of {} minor units",
-                            foundation::money::MAX_MINOR_UNITS
-                        ),
-                    ));
-                }
-                cost => cost,
-            },
+            version: stored_product_version(row)?,
+            cost_minor: stored_cost_minor(row)?,
             brand: row.get(14)?,
             rack_location: row.get(15)?,
             notes: row.get(16)?,
@@ -448,16 +495,7 @@ impl<'a> InventoryRepository<'a> {
             // mapper's own note at `image_hash` below records the general hazard: a failed
             // read here returns a silently wrong answer either way, so the only safe
             // default is one that cannot claim the product is sellable.
-            is_active: match row.get::<_, i64>(18)? {
-                0 => false,
-                1 => true,
-                bad => {
-                    return Err(InventoryError::validation(
-                        "is_active",
-                        format!("0 or 1, got {bad}"),
-                    ));
-                }
-            },
+            is_active: stored_bool_flag(row, 18, "is_active")?,
             default_supplier_id,
             image_hash,
         })

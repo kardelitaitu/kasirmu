@@ -317,23 +317,48 @@ mod debt;
 /// (useTerminalHardware loads unconfirmed defaults without a session;
 /// every consumer sits behind login). Its ledger row shed with it and
 /// the census carries no unjustified residual.
-/// The 428 -> 436 step, 2026-12-31 (ledger campaign + the scoped license
-/// read): eight net names arrived since the 428 reading, and both runs of the
-/// mobile coverage pair saw them as a red HEAD — the floor is the only leg
-/// able to notice an already-gated door. The additions are the eight ledger
-/// doors `ledger::seed_ledger_chart_scoped`, `ledger::list_ledger_accounts_scoped`,
-/// `ledger::list_ledger_mappings_scoped`, `ledger::upsert_ledger_mapping_scoped`,
-/// `ledger::set_ledger_mapping_active_scoped`, `ledger::get_ledger_trial_balance_scoped`,
+/// The 428 -> 436 step, 2026-12-31 (ledger campaign / general-ledger IPC,
+/// `37c04998f`, plus the scoped license read): eight net names arrived since
+/// the 428 reading, and both runs of the mobile coverage pair saw them as a
+/// red HEAD — the floor is the only leg able to notice an already-gated
+/// door. The additions are the eight ledger doors the desktop floor absorbed,
+/// registered on the tablet too — `ledger::list_ledger_accounts_scoped`,
+/// `ledger::list_ledger_mappings_scoped`,
+/// `ledger::get_ledger_trial_balance_scoped`,
 /// `ledger::get_ledger_income_statement_scoped` and
-/// `ledger::get_ledger_balance_sheet_scoped`, plus the rename of
+/// `ledger::get_ledger_balance_sheet_scoped` on SETTINGS_READ, and
+/// `ledger::seed_ledger_chart_scoped`,
+/// `ledger::upsert_ledger_mapping_scoped` and
+/// `ledger::set_ledger_mapping_active_scoped` on SETTINGS_EDIT, all gated in
+/// `kasirmu_bridge::ledger` behind generated shims — plus the rename of
 /// `license::check_license_status` to the session-scoped
 /// `license::check_license_status_scoped` (nine added, one retired, net
-/// eight). Raising this records what landed; it does not approve it.
-/// The 436 -> 442 step, 2027-01-01: six ledger journal and period doors
-/// arrived already gated: `list_ledger_journals_scoped`,
-/// `get_ledger_journal_scoped`, `reverse_ledger_journal_scoped`,
-/// `list_ledger_periods_scoped`, `close_ledger_period_scoped` and
-/// `reopen_ledger_period_scoped`.
+/// eight). They move no debt row; the generated ledger was regenerated in
+/// the same pass (REGISTERED_TOTAL 428 -> 436, debt rows unchanged) because
+/// this floor must equal the ledger total. Raising this records what landed;
+/// it does not approve it.
+/// The 436 -> 439 step, 2026-12-31 (journal inspection/reversal doors,
+/// `ae5de1a1c`, carried in by the PR #191 main merge): the same three
+/// already-gated ledger doors the desktop floor absorbed --
+/// `ledger::list_ledger_journals_scoped` and
+/// `ledger::get_ledger_journal_scoped` on SETTINGS_READ, and
+/// `ledger::reverse_ledger_journal_scoped` on SETTINGS_EDIT, all gated in
+/// `kasirmu_bridge::ledger` behind generated shims -- were registered on
+/// the tablet too, without raising this floor on the branch. They move no
+/// debt row; the generated ledger was regenerated in the same pass
+/// (REGISTERED_TOTAL 436 -> 439, debt rows unchanged) because this floor
+/// must equal the ledger total. Raising this records what landed; it does
+/// not approve it.
+/// The 439 -> 442 step, 2027-01-01 (accounting-period doors): three
+/// already-gated ledger doors were registered on the tablet --
+/// ledger::list_ledger_periods_scoped on SETTINGS_READ, and
+/// ledger::close_ledger_period_scoped and
+/// ledger::reopen_ledger_period_scoped on SETTINGS_EDIT, all gated in
+/// kasirmu_bridge::ledger behind generated shims. They move no debt row;
+/// the generated ledger total was raised in the same pass
+/// (REGISTERED_TOTAL 439 -> 442, debt rows unchanged) because this floor
+/// must equal the ledger total. Raising this records what landed; it does
+/// not approve it.
 const REGISTERED_FLOOR: usize = 442;
 /// How far the parsed count may rise without regenerating: names are added by ordinary
 /// feature work, so the floor is a lower bound plus slack and never an equality.
@@ -618,7 +643,7 @@ fn resolves_session(text: &str) -> bool {
 
 /// Spellings that mean "this body checked a permission".
 ///
-/// Mirrors `apps/desktop-tauri/src/commands/registration_gate_tests.rs:540`, where the
+/// Mirrors `apps/desktop-tauri/src/commands/registration_gate_tests.rs:657`, where the
 /// `GUARD_MARKERS` list carrying the bespoke half of this vocabulary begins; this shell's
 /// copy had only the first four, and that was not cosmetic. `inventory_counts.rs` and
 /// `stock_transfers.rs` route all twenty of their scoped commands through a domain helper
@@ -2508,6 +2533,40 @@ fn classifier_reads_a_domain_permission_helper_as_a_gate_and_its_absence_as_debt
     );
 }
 
+/// The bound-instance validity check is not a permission gate, pinned in both
+/// directions like the domain-helper classifier above. `set_device_binding_scoped`
+/// is gated because it checks TERMINALS_EDIT, not because it also refuses a
+/// cross-store instance; a body carrying only the validity call must still read
+/// as debt, or the exemption in `drift_pin_guard_marker_vocabulary_is_closed`
+/// could be "fixed" by promoting the name into GUARD_MARKERS and every future
+/// door that merely validates its binding arguments would count as RBAC-gated.
+#[test]
+fn classifier_does_not_read_bound_instance_validity_as_a_permission_gate() {
+    let validity_only = "pub async fn set_device_binding_scoped(\n    session_token: String,\n) {\n    let session = state.resolve_session(&session_token)?;\n    require_bound_instance_in_bound_store(&state, &args)?;\n}\n";
+    assert!(
+        resolves_session(validity_only),
+        "the fixture must resolve a session, or it proves nothing"
+    );
+    assert!(
+        !names_permission(validity_only),
+        "validating that an instance belongs to its bound store names no \
+         permission; this body is authenticate-then-assume debt"
+    );
+
+    let gated = validity_only.replace(
+        "    require_bound_instance_in_bound_store(&state, &args)?;\n",
+        "    require_permission_for_session(&state, &session, permissions::TERMINALS_EDIT).await?;\n    require_bound_instance_in_bound_store(&state, &args)?;\n",
+    );
+    assert_ne!(
+        gated, validity_only,
+        "the planted gate must find its target"
+    );
+    assert!(
+        names_permission(&gated),
+        "the real TERMINALS_EDIT gate beside the validity check must read as gated"
+    );
+}
+
 /// Guard-shaped identifiers named anywhere in a line: `require_…` / `authorize_…`.
 /// Comment lines are skipped, because a doc comment that mentions a helper is not a
 /// call to it -- the same per-line comment rule that bit the `generate_handler!`
@@ -2588,6 +2647,18 @@ fn drift_pin_guard_marker_vocabulary_is_closed() {
         (
             "require_holder_live",
             "holder-liveness re-read, not a per-user permission check",
+        ),
+        // commands/terminals.rs: require_bound_instance_in_bound_store refuses a
+        // binding pair whose instance is not the bound store's own. That is
+        // binding validity, not a per-user permission check: it inspects no
+        // session, user or role, so a command calling only it would still be
+        // ungated. Its sole caller, set_device_binding_scoped, already gates
+        // on TERMINALS_EDIT via require_permission_for_session (plus the scoped
+        // re-check), which the sweep counts; marking this as a gate would let
+        // a future door read as RBAC-gated for validating its arguments.
+        (
+            "require_bound_instance_in_bound_store",
+            "bound-store instance validity check, not a per-user permission check",
         ),
     ]);
 

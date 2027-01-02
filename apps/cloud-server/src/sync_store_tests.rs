@@ -199,11 +199,17 @@ async fn sqlite_push_batch_materializes_ledger_journal_end_to_end() {
     };
     let store = SyncStore::sqlite(conn.clone());
     assert!(matches!(
-        store.push_batch(&[item.clone()], "tenant-a").await.unwrap()[0],
+        store
+            .push_batch(std::slice::from_ref(&item), "tenant-a")
+            .await
+            .unwrap()[0],
         PushOutcome::Accepted
     ));
     assert!(matches!(
-        store.push_batch(&[item.clone()], "tenant-a").await.unwrap()[0],
+        store
+            .push_batch(std::slice::from_ref(&item), "tenant-a")
+            .await
+            .unwrap()[0],
         PushOutcome::Rejected { .. }
     ));
     {
@@ -302,7 +308,10 @@ async fn sqlite_push_batch_rejects_ledger_account_code_collision() {
         ..sample_item("ledger-account-a")
     };
     assert!(matches!(
-        store.push_batch(&[item.clone()], "tenant-a").await.unwrap()[0],
+        store
+            .push_batch(std::slice::from_ref(&item), "tenant-a")
+            .await
+            .unwrap()[0],
         PushOutcome::Accepted
     ));
     let mut collision = item;
@@ -2030,7 +2039,9 @@ async fn pg_ledger_materializer_is_idempotent_and_tenant_scoped() {
 
     let parent = crate::sync_store::materialize::LedgerAccountPayload {
         id: "parent-pg".into(),
-        code: "5000".into(),
+        // Not 1000: cash-pg already holds that code for this tenant,
+        // and a second id claiming it is refused.
+        code: "1100".into(),
         name: "Parent".into(),
         account_type: "asset".into(),
         currency: "IDR".into(),
@@ -2039,7 +2050,7 @@ async fn pg_ledger_materializer_is_idempotent_and_tenant_scoped() {
     };
     let child = crate::sync_store::materialize::LedgerAccountPayload {
         id: "child-pg".into(),
-        code: "5001".into(),
+        code: "1101".into(),
         name: "Child".into(),
         account_type: "asset".into(),
         currency: "IDR".into(),
@@ -2054,6 +2065,8 @@ async fn pg_ledger_materializer_is_idempotent_and_tenant_scoped() {
         .await
         .unwrap();
     tx.commit().await.unwrap();
+    drop(client); // skipcq: RS-E1011 -- pooled client is not Copy; early drop returns the connection before DROP DATABASE
+    drop(pool); // skipcq: RS-E1011 -- Pool is not Copy; early drop closes pooled connections before DROP DATABASE
     let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
@@ -2153,12 +2166,9 @@ async fn sqlite_concurrent_gift_card_redemption_is_flagged_end_to_end() {
     assert!(row.remote_payload.contains("7500"));
 
     // Tenant scoping survives the whole path.
-    assert!(
-        store
-            .list_conflicts("tenant-b", None, None)
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        store.list_conflicts("tenant-b", None, None).await.unwrap(),
+        []
     );
 }
 
@@ -2509,12 +2519,9 @@ async fn sqlite_stale_push_is_dropped_without_flagging() {
         .await
         .unwrap();
 
-    assert!(
-        store
-            .list_conflicts("tenant-a", None, None)
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        store.list_conflicts("tenant-a", None, None).await.unwrap(),
+        []
     );
 }
 
@@ -2619,12 +2626,9 @@ async fn sqlite_unstamped_payload_is_skipped_not_flagged() {
         .await
         .unwrap();
 
-    assert!(
-        store
-            .list_conflicts("tenant-a", None, None)
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        store.list_conflicts("tenant-a", None, None).await.unwrap(),
+        []
     );
 }
 
@@ -2704,12 +2708,12 @@ async fn pg_integration_conflict_detection_end_to_end() {
             .unwrap(),
         "resolve must reach the row under RLS"
     );
-    assert!(
+    assert_eq!(
         store
             .list_conflicts(&tenant, Some("open"), None)
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
     assert_eq!(
         store
@@ -2721,12 +2725,12 @@ async fn pg_integration_conflict_detection_end_to_end() {
     );
 
     // Another tenant sees nothing.
-    assert!(
+    assert_eq!(
         store
             .list_conflicts("pg-other-tenant", None, None)
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
 
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
@@ -2786,13 +2790,7 @@ async fn pg_integration_causally_ordered_pushes_never_flag() {
             .unwrap();
     }
 
-    assert!(
-        store
-            .list_conflicts(&tenant, None, None)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(store.list_conflicts(&tenant, None, None).await.unwrap(), []);
 
     drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
     let url = std::env::var(OZ_TEST_PG_URL_ENV)
@@ -2996,12 +2994,12 @@ async fn sqlite_resolve_conflict_records_the_decision_once() {
     );
 
     // The open list is now empty…
-    assert!(
+    assert_eq!(
         store
             .list_conflicts("tenant-a", Some("open"), None)
             .await
-            .unwrap()
-            .is_empty()
+            .unwrap(),
+        []
     );
 
     // …and a second resolve must not overwrite the first decision. The audit
@@ -4225,7 +4223,8 @@ fn sqlite_only_a_constraint_violation_is_a_row_verdict() {
         rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error {
                 code,
-                extended_code,
+                extended_code: std::num::NonZero::new(extended_code)
+                    .expect("test extended code is non-zero"),
             },
             None,
         )
@@ -4297,7 +4296,7 @@ async fn sqlite_anchor_and_high_water_decode_failures_are_errors() {
         .newest_created_at("tenant-a")
         .await
         .expect_err("a decode failure on the high-water read must not look like an empty queue");
-    assert!(!err.is_empty());
+    assert_ne!(err, "");
 }
 
 /// The same contract against Postgres: a decode failure on `newest_created_at`
@@ -4337,7 +4336,7 @@ async fn pg_integration_anchor_and_high_water_decode_failures_are_errors() {
     let err = store.newest_created_at("tenant-a").await.expect_err(
         "a Postgres decode failure on the high-water read must not look like an empty queue",
     );
-    assert!(!err.is_empty());
+    assert_ne!(err, "");
 
     // Cleanup: drop the throwaway database (same pattern as the sibling PG tests).
     drop(store); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
@@ -5095,8 +5094,8 @@ async fn pg_integration_location_materialize_quota_axis() {
 /// Drop a `throwaway_pool` database (the cleanup every PG test above
 /// inlines), factored out for the tests below.
 async fn pg_drop_throwaway_db(pool: deadpool_postgres::Pool, db_name: &str) {
-    drop(pool);
-    let url = std::env::var("OZ_TEST_PG_URL")
+    drop(pool); // skipcq: RS-E1011 -- not a Copy type; early drop is load-bearing
+    let url = std::env::var(OZ_TEST_PG_URL_ENV)
         .unwrap_or_else(|_| "postgres://postgres:postgres@localhost:15432/postgres".into());
     let config = tokio_postgres::Config::from_str(&url).unwrap();
     let mgr = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
@@ -5232,7 +5231,7 @@ async fn pg_integration_pull_unfiltered_shape_decode_failure_and_snapshot_option
             .await
             .unwrap();
     }
-    let (products, _, _) = store.snapshot_all(&tenant).await.unwrap();
+    let (products, ..) = store.snapshot_all(&tenant).await.unwrap();
     assert_eq!(products.len(), 2, "snapshot is tenant-scoped");
     let full = products
         .iter()
@@ -5261,8 +5260,11 @@ async fn pg_integration_pull_unfiltered_shape_decode_failure_and_snapshot_option
         );
     }
     assert_eq!(
-        bare["price_updated_at"], "",
-        "a null price_updated_at reads as SQLite's empty-string spelling"
+        bare["price_updated_at"],
+        serde_json::Value::Null,
+        "a null price_updated_at stays null: the shared snapshot-stamp seat \
+         serves unstamped as null on both backends (SQLite's blank spelling \
+         normalizes to the same null), never as an empty-string stamp"
     );
 
     // SYNC-10 on Postgres: an undecodable row fails the whole pull.
@@ -6029,8 +6031,10 @@ async fn sqlite_push_refuses_settings_item_with_unbelieved_envelope_stamp() {
 }
 
 /// Snapshot stamps bound at the producer: an offset spelling is
-/// served canonical, a garbage/far-future cloud row fails the
-/// snapshot instead of poisoning every recovering branch.
+/// served canonical, the blank legacy "unstamped" spelling is
+/// served as null (the same value a Postgres NULL yields), and a
+/// garbage/far-future cloud row fails the snapshot instead of
+/// poisoning every recovering branch.
 #[tokio::test]
 async fn sqlite_snapshot_bounds_and_canonicalizes_row_stamps() {
     let conn = fresh_db();
@@ -6052,6 +6056,28 @@ async fn sqlite_snapshot_bounds_and_canonicalizes_row_stamps() {
     assert_eq!(products[0]["created_at"], "2026-01-01T00:00:00.000Z");
     assert_eq!(products[0]["updated_at"], "2026-01-02T00:00:00.000Z");
     assert_eq!(products[0]["price_updated_at"], "2026-01-02T00:00:00.000Z");
+
+    // Blank is SQLite's legacy "unstamped" spelling
+    // (`price_updated_at TEXT DEFAULT ''`): it is served as null, the
+    // same value a Postgres NULL yields at the shared snapshot-stamp
+    // seat, never as an empty-string stamp. Twin of the bare-product
+    // assertion in
+    // `pg_integration_pull_unfiltered_shape_decode_failure_and_snapshot_optionals`.
+    {
+        let guard = conn.lock().await;
+        guard
+            .execute(
+                "UPDATE products SET price_updated_at = '' WHERE id = 'p1'",
+                [],
+            )
+            .unwrap();
+    }
+    let (products, ..) = store.snapshot_all("tenant-snap").await.unwrap();
+    assert_eq!(
+        products[0]["price_updated_at"],
+        serde_json::Value::Null,
+        "a blank price_updated_at is served as null, matching Postgres"
+    );
 
     {
         let guard = conn.lock().await;

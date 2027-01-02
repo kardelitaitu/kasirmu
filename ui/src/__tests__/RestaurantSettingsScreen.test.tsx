@@ -521,7 +521,7 @@ describe('RestaurantSettingsScreen', () => {
   // uses at a till and it is a DIFFERENT code path: the button calls
   // `handleRequestBack` directly, while Escape goes through a `document`-level
   // listener that competes with `PosScreen`'s own Escape cascade
-  // (`PosScreen.tsx:2003`). Measured 2026-10-18: this screen had ZERO Escape
+  // (`PosScreen.tsx:2054`). Measured 2026-10-18: this screen had ZERO Escape
   // coverage, so only a manual run asserted the race.
   it('opens the unsaved-changes dialog on Escape, not just on the back button', async () => {
     const onBack = vi.fn();

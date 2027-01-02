@@ -4,10 +4,6 @@
   "measure": "non-blank lines per production .rs file, masked and test-stripped, cfg(test)-only module files excluded (same classifier as the whole-crate ratchet)",
   "limit": 1000,
   "files": {
-    "apps/cloud-server/src/sync_store/materialize.rs": {
-      "limit": 1257,
-      "reason": "Reviewed exception 2027-01-01: foreign sync-store materialization work grew this production file beyond 1000 lines; preserve the existing implementation while its owning lane prepares a focused extraction. Re-banked after the foreign lane added 35 lines."
-    },
     "crates/kasirmu-core/src/ledger_store.rs": {
       "limit": 1017,
       "reason": "Reviewed exception 2027-01-01: foreign ledger lane expanded the single ADR-67 Store db surface; extraction remains an owned follow-up."

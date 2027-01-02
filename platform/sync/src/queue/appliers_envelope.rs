@@ -3,6 +3,7 @@
 //! the receipt is pre-checked against, split out of `appliers.rs`
 //! (2026-12-25, per-file size budget). Behaviour-preserving move only.
 
+use foundation::sync_wire::write_canonical_json;
 use kasirmu_core::error::CoreError;
 use serde_json::Value;
 
@@ -202,87 +203,23 @@ fn collect_envelope_deltas(
     Ok(())
 }
 
-/// Canonical JSON for hashing: object keys sorted recursively, so key
-/// order and whitespace — serialisation, not meaning — cannot mint a
-/// second identity for the same merged payload. Numbers are canonical
-/// too (see `write_canonical_number`): a relay that re-serialises
-/// through a float-typed layer respells `10` as `10.0`/`1e1`, and
-/// hashing the verbatim text made that redelivery miss its receipt
-/// and apply the union a second time (measured 2026-12-30).
-fn write_canonical_json(value: &Value, out: &mut String) {
-    match value {
-        Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            out.push('{');
-            for (i, key) in keys.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                out.push_str(&Value::String((*key).clone()).to_string());
-                out.push(':');
-                write_canonical_json(&map[*key], out);
-            }
-            out.push('}');
-        }
-        Value::Array(items) => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                write_canonical_json(item, out);
-            }
-            out.push(']');
-        }
-        Value::Number(number) => write_canonical_number(number, out),
-        other => out.push_str(&other.to_string()),
+/// The dedup identity of one enqueue payload: the shared canonical
+/// form (`foundation::sync_wire::write_canonical_json`), or `None` for a payload that is not a JSON object (the
+/// only shape an enqueue door accepts, so a legacy row in any other
+/// shape cannot be the same effect). The enqueue dedup fallback in
+/// `queue.rs` compares identities through here: legacy rows stored
+/// before the core door canonicalised numbers can carry a respelled
+/// payload (`10.0` for `10`), and comparing stored bytes verbatim let
+/// such a row queue the same effect twice. Both doors now share
+/// `foundation::sync_wire::write_canonical_json`.
+pub(super) fn canonical_payload_identity(payload: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(payload).ok()?;
+    if !value.is_object() {
+        return None;
     }
-}
-
-/// One canonical spelling per numeric VALUE: integers verbatim (every
-/// legitimate producer emits i64 quantities, so existing keys are
-/// byte-identical), integral floats folded to the integer they equal
-/// (`10.0`, `1e1`, `-0.0` -> `10`, `10`, `0`), and non-integral floats
-/// in serde_json shortest round-trip form, which depends only on the
-/// f64 value, never on the input spelling. The fold is exactness-
-/// checked both ways, so a large integer and the nearest float
-/// (9007199254740993 vs 9007199254740992.0) stay distinct identities —
-/// folding must never merge two different quantities into one receipt.
-fn write_canonical_number(number: &serde_json::Number, out: &mut String) {
-    if let Some(int) = number.as_i64() {
-        out.push_str(&int.to_string());
-        return;
-    }
-    if let Some(uint) = number.as_u64() {
-        out.push_str(&uint.to_string());
-        return;
-    }
-    let Some(float) = number.as_f64() else {
-        out.push_str(&number.to_string());
-        return;
-    };
-    if float == 0.0 {
-        out.push('0');
-        return;
-    }
-    if float.fract() == 0.0 {
-        if (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&float) {
-            let int = float as i64;
-            if int as f64 == float {
-                out.push_str(&int.to_string());
-                return;
-            }
-        }
-        if (0.0..18_446_744_073_709_551_616.0).contains(&float) {
-            let uint = float as u64;
-            if uint as f64 == float {
-                out.push_str(&uint.to_string());
-                return;
-            }
-        }
-    }
-    out.push_str(&number.to_string());
+    let mut identity = String::with_capacity(payload.len());
+    write_canonical_json(&value, &mut identity);
+    Some(identity)
 }
 
 /// ADR-78 / G3.4: the receipt key for a MERGED stock payload.

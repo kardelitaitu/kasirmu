@@ -10,6 +10,7 @@
 //! as the mutation it describes, which is what makes the outbox crash-safe.
 
 use foundation::identity::classify_identity;
+use foundation::sync_wire::write_canonical_json;
 use rusqlite::{OptionalExtension, params};
 
 use crate::db::Store;
@@ -137,93 +138,6 @@ pub fn validate_offline_tenant_id(tenant_id: &str) -> Result<(), CoreError> {
         field: "tenant_id",
         message: format!("not a usable tenant id: {tenant_id:?}"),
     })
-}
-
-/// Serialise `value` with object keys sorted at every depth, so two
-/// serialisations of the same JSON value produce the same bytes.
-/// Written by hand rather than trusting `serde_json::Map` ordering,
-/// which flips with the `preserve_order` feature another crate in
-/// the workspace may unify in.
-fn write_canonical_json(value: &serde_json::Value, out: &mut String) {
-    use serde_json::Value;
-    match value {
-        Value::Null => out.push_str("null"),
-        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Number(n) => write_canonical_number(n, out),
-        Value::String(s) => {
-            out.push_str(&serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_string()));
-        }
-        Value::Array(items) => {
-            out.push('[');
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                write_canonical_json(item, out);
-            }
-            out.push(']');
-        }
-        Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            out.push('{');
-            for (i, key) in keys.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                out.push_str(&serde_json::to_string(key).unwrap_or_else(|_| "\"\"".to_string()));
-                out.push(':');
-                write_canonical_json(&map[*key], out);
-            }
-            out.push('}');
-        }
-    }
-}
-
-/// One canonical spelling per numeric VALUE, mirroring the sync-side
-/// merged-stock effect key (`write_canonical_number` in
-/// platform/sync): integers verbatim (existing stored payloads stay
-/// byte-identical), integral floats folded to the integer they equal
-/// (`50.0`, `1e2`, `-0.0` -> `50`, `100`, `0`), non-integral floats in
-/// serde_json shortest round-trip form. Without the fold a respelled
-/// payload stored different bytes, the dedup probe missed, and the
-/// same effect queued (and pushed) twice. The fold is exactness-
-/// checked both ways, so a large integer and the nearest float stay
-/// distinct identities.
-fn write_canonical_number(number: &serde_json::Number, out: &mut String) {
-    if let Some(int) = number.as_i64() {
-        out.push_str(&int.to_string());
-        return;
-    }
-    if let Some(uint) = number.as_u64() {
-        out.push_str(&uint.to_string());
-        return;
-    }
-    let Some(float) = number.as_f64() else {
-        out.push_str(&number.to_string());
-        return;
-    };
-    if float == 0.0 {
-        out.push('0');
-        return;
-    }
-    if float.fract() == 0.0 {
-        if (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&float) {
-            let int = float as i64;
-            if int as f64 == float {
-                out.push_str(&int.to_string());
-                return;
-            }
-        }
-        if (0.0..18_446_744_073_709_551_616.0).contains(&float) {
-            let uint = float as u64;
-            if uint as f64 == float {
-                out.push_str(&uint.to_string());
-                return;
-            }
-        }
-    }
-    out.push_str(&number.to_string());
 }
 
 impl Store<'_> {

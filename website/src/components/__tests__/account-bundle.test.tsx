@@ -79,7 +79,7 @@ function stubMe(subscription?: Record<string, unknown>): void {
       status: 200,
       json: async () => ({
         tenant: { email: 'plus@example.com', emailVerified: true, status: 'active' },
-        license: { key: 'OZ-PLUS-0001', tierKey: 'plus', status: 'active', expiresAt: '2027-01-01' },
+        license: { key: 'OZ-PLUS-0001', tierKey: 'plus', status: 'active', expiresAt: '2999-01-01' },
         subscription: subscription ?? null,
       }),
       })),
@@ -142,7 +142,7 @@ afterEach(() => {
 
 describe('AccountView bundle upgrade', () => {
   it('shows the Restaurant Starter card to a Plus subscriber and routes it through Paddle', async () => {
-    stubMe({ tierKey: 'plus', status: 'active', startsAt: '2026-01-01', expiresAt: '2027-01-01' });
+    stubMe({ tierKey: 'plus', status: 'active', startsAt: '2026-01-01', expiresAt: '2999-01-01' });
     const { container, root } = await renderAccount('en');
     try {
       assertText(container, 'Restaurant Starter bundle');

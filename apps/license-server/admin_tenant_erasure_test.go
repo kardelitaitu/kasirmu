@@ -242,7 +242,7 @@ func seedErasureCascade(t *testing.T, app *tests.TestApp, email string) erasureC
 	// License key: kept, unlinked, identifying notes scrubbed.
 	key := seedErasureRecord(t, app, "license_keys", map[string]any{
 		"key": "OZ-PRO-ERAS-ERAS-ERAS-ERAS", "tier_key": "pro", "status": "activated",
-		"expires_at": futureSeedExpiryString(), "activated_by": tenantID,
+		"expires_at": futureTestExpiryRFC3339(), "activated_by": tenantID,
 		"notes": "Enterprise trial; tenant " + tenantID + "; contact " + email,
 	})
 	seedErasureIdentityRows(t, app, email, tenantID, otherID)

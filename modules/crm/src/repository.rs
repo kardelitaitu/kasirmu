@@ -179,6 +179,226 @@ fn is_blank_customer_identity(identity: &str) -> bool {
     foundation::identity::is_blank_identity(&stripped)
 }
 
+/// Project a stored email column: non-text or unparseable contact data
+/// reads as absent (see `map_customer_row`).
+fn stored_customer_email(row: &rusqlite::Row<'_>) -> Result<Option<Email>, CrmError> {
+    Ok(match row.get::<_, rusqlite::types::Value>(2)? {
+        rusqlite::types::Value::Text(e) => Email::new(e).ok(),
+        _ => None,
+    })
+}
+
+/// Project a stored phone column, the twin of [`stored_customer_email`].
+fn stored_customer_phone(row: &rusqlite::Row<'_>) -> Result<Option<Phone>, CrmError> {
+    Ok(match row.get::<_, rusqlite::types::Value>(3)? {
+        rusqlite::types::Value::Text(p) => Phone::new(p).ok(),
+        _ => None,
+    })
+}
+
+/// Read and validate the stored customer id (see `map_customer_row`).
+fn validated_stored_customer_id(row: &rusqlite::Row<'_>) -> Result<String, CrmError> {
+    let customer_id = stored_text(row, 0, "id")?;
+    // The id is the identity the balances below attach to,
+    // so a stored blank, padded, or control-bearing id
+    // must not resolve: the create door refuses the same
+    // value by field name, and answering it would hand
+    // every blank-id caller the same shared customer —
+    // loyalty points and lifetime spend included. A
+    // padded spelling naming no row still reads absent
+    // (exact-id lookup); only a matching stored row
+    // refuses, through the same identity seam the
+    // terminal/inventory lookups use.
+    foundation::validate_identity_exact("id", &customer_id)
+        .map_err(|err| CrmError::validation(err.field, format!("customer {}", err.message)))?;
+    if is_blank_customer_identity(&customer_id) {
+        return Err(CrmError::validation(
+            "id",
+            "customer id must not be blank or contain only invisible characters".to_owned(),
+        ));
+    }
+    Ok(customer_id)
+}
+
+/// Read and validate the stored customer name (see `map_customer_row`).
+fn validated_stored_customer_name(
+    row: &rusqlite::Row<'_>,
+    customer_id: &str,
+) -> Result<String, CrmError> {
+    // The name is the identity the balances below attach to,
+    // so a stored blank or overlong name must not project as
+    // a customer no door can plant or re-save: the create
+    // door refuses the same values by field name. A padded
+    // spelling canonicalises trimmed, exactly as create
+    // stores it, rather than reading as a second identity
+    // beside the trimmed one, and the cap counts the
+    // trimmed characters create counts.
+    let stored_name = stored_text(row, 1, "name")?;
+    let name = stored_name.trim();
+    if name.is_empty() {
+        return Err(CrmError::validation(
+            "name",
+            format!("customer {customer_id} carries a blank stored name"),
+        ));
+    }
+    // An invisible-only name is the same blank identity
+    // with a spelling the trim cannot see: it renders as
+    // nothing beside the balances below, indistinguishable
+    // from every other blank-rendering customer, exactly
+    // as an invisible-only id does above. The terminal
+    // door refuses an invisible-only stored name the same
+    // way; a visible character alongside format characters
+    // stays a real name.
+    if is_blank_customer_identity(name) {
+        return Err(CrmError::validation(
+            "name",
+            format!("customer {customer_id} carries a stored name of only invisible characters"),
+        ));
+    }
+    // A control-bearing stored name is garbled identity
+    // material the trim cannot repair (it strips only the
+    // edges): an interior ESC is a printer command when
+    // the name is forwarded to a printed customer
+    // document and an interior newline forges an extra
+    // line beside the balances below, exactly the class
+    // the inventory stored-name door refuses. Refuse by
+    // field name without echoing the stored value;
+    // interior plain space and non-ASCII letters stay
+    // legitimate.
+    if name.chars().any(char::is_control) {
+        return Err(CrmError::validation(
+            "name",
+            format!("customer {customer_id} carries a stored name containing control characters"),
+        ));
+    }
+    if name.chars().count() > 255 {
+        return Err(CrmError::validation(
+            "name",
+            format!(
+                "customer {customer_id} carries a stored name of {} characters; a customer name must not exceed 255 characters",
+                name.chars().count()
+            ),
+        ));
+    }
+    Ok(name.to_owned())
+}
+
+/// Read and canonicalise the stored currency code.
+fn stored_customer_currency(
+    row: &rusqlite::Row<'_>,
+    customer_id: &str,
+) -> Result<String, CrmError> {
+    // `currency` labels `total_spent_minor`, so a stored code
+    // that does not parse must not project verbatim beside
+    // the balance: a blank or garbage label re-denominates
+    // the spend for every reader. Refuse by field name, the
+    // classification the create door gives the same value;
+    // an unambiguous legacy spelling (lowercase, padded)
+    // canonicalises exactly as create canonicalises it.
+    let stored_currency = stored_text(row, 6, "currency")?;
+    match stored_currency.trim().parse::<foundation::Currency>() {
+        Ok(parsed) => Ok(parsed.to_string()),
+        Err(_) => Err(CrmError::validation(
+            "currency",
+            format!(
+                "customer {customer_id} carries invalid stored currency code {stored_currency:?}"
+            ),
+        )),
+    }
+}
+
+/// Read, canonicalise and coherence-check the stored stamp pair.
+fn stored_customer_stamps(
+    row: &rusqlite::Row<'_>,
+    customer_id: &str,
+) -> Result<(String, String), CrmError> {
+    // The stamps order this identity against every other
+    // record, so a stored garbage, blank, or inverted pair
+    // must not project verbatim: a non-timestamp sorts
+    // lexicographically among real stamps and parses as
+    // invalid downstream. Refuse by field name, the
+    // classification the create door gives the same value,
+    // through the same canonicaliser create uses; an
+    // unambiguous offset or non-millisecond spelling
+    // canonicalises exactly as create canonicalises it.
+    let stored_created = stored_text(row, 8, "created_at")?;
+    let stored_updated = stored_text(row, 9, "updated_at")?;
+    let (created_at, created) = match canonical_stamp("created_at", &stored_created, customer_id)? {
+        Some(stamp) => stamp,
+        None => {
+            return Err(CrmError::validation(
+                "created_at",
+                format!("customer {customer_id} carries a blank stored created_at"),
+            ));
+        }
+    };
+    let (updated_at, updated) = match canonical_stamp("updated_at", &stored_updated, customer_id)? {
+        Some(stamp) => stamp,
+        None => {
+            return Err(CrmError::validation(
+                "updated_at",
+                format!("customer {customer_id} carries a blank stored updated_at"),
+            ));
+        }
+    };
+    if updated < created {
+        return Err(CrmError::validation(
+            "updated_at",
+            format!(
+                "customer {customer_id} carries updated_at {updated_at} before created_at {created_at}"
+            ),
+        ));
+    }
+    Ok((created_at, updated_at))
+}
+
+/// Map one `customers` row to a [`Customer`], or `None` for a tombstone.
+///
+/// Extracted from `get_customer` (RS-R1000 complexity) with the read and
+/// validation order unchanged: tombstone first (its scrubbed fields are
+/// never decoded), then contacts, id, name, currency, stamps, balances
+/// and notes, so which stored corruption refuses first is identical.
+fn map_customer_row(row: &rusqlite::Row<'_>) -> Result<Option<Customer>, CrmError> {
+    // NULL is the only live spelling of `erased_at`: any
+    // non-NULL value (blank, BLOB, number) is a tombstone,
+    // judged as a raw value exactly as the create door
+    // judges it. A tombstone's scrubbed fields are never
+    // decoded — they may not satisfy the live-row
+    // projections below, and they must not turn an
+    // erased-only read from absent into an error.
+    if !matches!(
+        row.get::<_, rusqlite::types::Value>(10)?,
+        rusqlite::types::Value::Null
+    ) {
+        return Ok(None);
+    }
+    // A non-text stored contact (a BLOB in a TEXT column)
+    // is unparseable contact data, so it projects absent
+    // under the same contract as invalid text rather than
+    // failing the whole record as a database error.
+    let email = stored_customer_email(row)?;
+    let phone = stored_customer_phone(row)?;
+    let customer_id = validated_stored_customer_id(row)?;
+    let name = validated_stored_customer_name(row, &customer_id)?;
+    let currency = stored_customer_currency(row, &customer_id)?;
+    let (created_at, updated_at) = stored_customer_stamps(row, &customer_id)?;
+    let loyalty_points = stored_balance(row, 4, "loyalty_points", &customer_id)?;
+    let total_spent_minor = stored_balance(row, 5, "total_spent_minor", &customer_id)?;
+    let notes = stored_text(row, 7, "notes")?;
+    Ok(Some(Customer {
+        id: customer_id,
+        name,
+        email,
+        phone,
+        loyalty_points,
+        total_spent_minor,
+        currency,
+        notes,
+        created_at,
+        updated_at,
+    }))
+}
+
 impl<'a> CrmRepository<'a> {
     /// Create a new `CrmRepository` over the module's own namespace.
     pub fn new(conn: &'a Connection) -> Self {
@@ -232,195 +452,7 @@ impl<'a> CrmRepository<'a> {
             "SELECT id, name, email, phone, loyalty_points, total_spent_minor, currency, notes, created_at, updated_at, erased_at
              FROM customers WHERE id = ?1 COLLATE BINARY LIMIT 2",
             rusqlite::params![id],
-            |row| -> Result<Option<Customer>, CrmError> {
-                // NULL is the only live spelling of `erased_at`: any
-                // non-NULL value (blank, BLOB, number) is a tombstone,
-                // judged as a raw value exactly as the create door
-                // judges it. A tombstone's scrubbed fields are never
-                // decoded — they may not satisfy the live-row
-                // projections below, and they must not turn an
-                // erased-only read from absent into an error.
-                if !matches!(
-                    row.get::<_, rusqlite::types::Value>(10)?,
-                    rusqlite::types::Value::Null
-                ) {
-                    return Ok(None);
-                }
-                // A non-text stored contact (a BLOB in a TEXT column)
-                // is unparseable contact data, so it projects absent
-                // under the same contract as invalid text rather than
-                // failing the whole record as a database error.
-                let email = match row.get::<_, rusqlite::types::Value>(2)? {
-                    rusqlite::types::Value::Text(e) => Email::new(e).ok(),
-                    _ => None,
-                };
-                let phone = match row.get::<_, rusqlite::types::Value>(3)? {
-                    rusqlite::types::Value::Text(p) => Phone::new(p).ok(),
-                    _ => None,
-                };
-
-                // `currency` labels `total_spent_minor`, so a stored code
-                // that does not parse must not project verbatim beside
-                // the balance: a blank or garbage label re-denominates
-                // the spend for every reader. Refuse by field name, the
-                // classification the create door gives the same value;
-                // an unambiguous legacy spelling (lowercase, padded)
-                // canonicalises exactly as create canonicalises it.
-                let customer_id = stored_text(row, 0, "id")?;
-                // The id is the identity the balances below attach to,
-                // so a stored blank, padded, or control-bearing id
-                // must not resolve: the create door refuses the same
-                // value by field name, and answering it would hand
-                // every blank-id caller the same shared customer —
-                // loyalty points and lifetime spend included. A
-                // padded spelling naming no row still reads absent
-                // (exact-id lookup); only a matching stored row
-                // refuses, through the same identity seam the
-                // terminal/inventory lookups use.
-                foundation::validate_identity_exact("id", &customer_id).map_err(|err| {
-                    CrmError::validation(err.field, format!("customer {}", err.message))
-                })?;
-                if is_blank_customer_identity(&customer_id) {
-                    return Err(CrmError::validation(
-                        "id",
-                        "customer id must not be blank or contain only invisible characters"
-                            .to_owned(),
-                    ));
-                }
-                // The name is the identity the balances below attach to,
-                // so a stored blank or overlong name must not project as
-                // a customer no door can plant or re-save: the create
-                // door refuses the same values by field name. A padded
-                // spelling canonicalises trimmed, exactly as create
-                // stores it, rather than reading as a second identity
-                // beside the trimmed one, and the cap counts the
-                // trimmed characters create counts.
-                let stored_name = stored_text(row, 1, "name")?;
-                let name = stored_name.trim();
-                if name.is_empty() {
-                    return Err(CrmError::validation(
-                        "name",
-                        format!("customer {customer_id} carries a blank stored name"),
-                    ));
-                }
-                // An invisible-only name is the same blank identity
-                // with a spelling the trim cannot see: it renders as
-                // nothing beside the balances below, indistinguishable
-                // from every other blank-rendering customer, exactly
-                // as an invisible-only id does above. The terminal
-                // door refuses an invisible-only stored name the same
-                // way; a visible character alongside format characters
-                // stays a real name.
-                if is_blank_customer_identity(name) {
-                    return Err(CrmError::validation(
-                        "name",
-                        format!(
-                            "customer {customer_id} carries a stored name of only invisible characters"
-                        ),
-                    ));
-                }
-                // A control-bearing stored name is garbled identity
-                // material the trim cannot repair (it strips only the
-                // edges): an interior ESC is a printer command when
-                // the name is forwarded to a printed customer
-                // document and an interior newline forges an extra
-                // line beside the balances below, exactly the class
-                // the inventory stored-name door refuses. Refuse by
-                // field name without echoing the stored value;
-                // interior plain space and non-ASCII letters stay
-                // legitimate.
-                if name.chars().any(char::is_control) {
-                    return Err(CrmError::validation(
-                        "name",
-                        format!(
-                            "customer {customer_id} carries a stored name containing control characters"
-                        ),
-                    ));
-                }
-                if name.chars().count() > 255 {
-                    return Err(CrmError::validation(
-                        "name",
-                        format!(
-                            "customer {customer_id} carries a stored name of {} characters; a customer name must not exceed 255 characters",
-                            name.chars().count()
-                        ),
-                    ));
-                }
-                let name = name.to_owned();
-                let stored_currency = stored_text(row, 6, "currency")?;
-                let currency = match stored_currency.trim().parse::<foundation::Currency>() {
-                    Ok(parsed) => parsed.to_string(),
-                    Err(_) => {
-                        return Err(CrmError::validation(
-                            "currency",
-                            format!(
-                                "customer {customer_id} carries invalid stored currency code {stored_currency:?}"
-                            ),
-                        ));
-                    }
-                };
-
-                // The stamps order this identity against every other
-                // record, so a stored garbage, blank, or inverted pair
-                // must not project verbatim: a non-timestamp sorts
-                // lexicographically among real stamps and parses as
-                // invalid downstream. Refuse by field name, the
-                // classification the create door gives the same value,
-                // through the same canonicaliser create uses; an
-                // unambiguous offset or non-millisecond spelling
-                // canonicalises exactly as create canonicalises it.
-                let stored_created = stored_text(row, 8, "created_at")?;
-                let stored_updated = stored_text(row, 9, "updated_at")?;
-                let (created_at, created) =
-                    match canonical_stamp("created_at", &stored_created, &customer_id)? {
-                        Some(stamp) => stamp,
-                        None => {
-                            return Err(CrmError::validation(
-                                "created_at",
-                                format!(
-                                    "customer {customer_id} carries a blank stored created_at"
-                                ),
-                            ));
-                        }
-                    };
-                let (updated_at, updated) =
-                    match canonical_stamp("updated_at", &stored_updated, &customer_id)? {
-                        Some(stamp) => stamp,
-                        None => {
-                            return Err(CrmError::validation(
-                                "updated_at",
-                                format!(
-                                    "customer {customer_id} carries a blank stored updated_at"
-                                ),
-                            ));
-                        }
-                    };
-                if updated < created {
-                    return Err(CrmError::validation(
-                        "updated_at",
-                        format!(
-                            "customer {customer_id} carries updated_at {updated_at} before created_at {created_at}"
-                        ),
-                    ));
-                }
-
-                let loyalty_points = stored_balance(row, 4, "loyalty_points", &customer_id)?;
-                let total_spent_minor =
-                    stored_balance(row, 5, "total_spent_minor", &customer_id)?;
-                let notes = stored_text(row, 7, "notes")?;
-                Ok(Some(Customer {
-                    id: customer_id,
-                    name,
-                    email,
-                    phone,
-                    loyalty_points,
-                    total_spent_minor,
-                    currency,
-                    notes,
-                    created_at,
-                    updated_at,
-                }))
-            },
+            map_customer_row,
         )?;
         let erased_twin = rows.iter().any(Option::is_none);
         let mut live = rows.into_iter().flatten();

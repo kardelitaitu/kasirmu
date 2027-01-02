@@ -71,7 +71,7 @@ test('a rail toggle survives a reload through the mock slice', async ({ page }) 
   // THE POINT: reload the page, re-open the screen, and read the SAME rail.
   //
   // Wait for the slice to be on disk BEFORE reloading. `handleSave` guards on
-  // `!locationId` and RETURNS SILENTLY (`RestaurantPaymentsScreen.tsx:740`) — the location
+  // `!locationId` and RETURNS SILENTLY (`RestaurantPaymentsScreen.tsx:793`) — the location
   // is fetched by an async effect, so a save issued before it resolves does nothing and
   // leaves the UI looking saved. The poll makes that race observable here rather than
   // silently passing.

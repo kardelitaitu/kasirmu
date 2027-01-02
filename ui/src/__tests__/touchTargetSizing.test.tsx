@@ -274,6 +274,93 @@ function walkFiles(dir: string, exts: string[], out: string[]): string[] {
 
 const IS_QUOTE = (c: string): boolean => c === '"' || c === "'" || c === BACKTICK;
 
+interface TagScan {
+  j: number;
+  depth: number;
+  quote: string | null;
+  // Brace depth to restore when a TEMPLATE LITERAL's ${ } closes.
+  //
+  // ⚠️ Bug fixed here (round 49). A backtick opened at depth 1 (inside
+  // `className={``) and its ${...} was scanned as ordinary text: the inner `}`
+  // decremented `depth`, the closing backtick never matched because the scan was
+  // inside the "quote", and every remaining character of the tag was swallowed.
+  // `>` was never found at depth 0, so the whole element was DROPPED.
+  //
+  // Concretely: `KdsHeaderRight.tsx`'s shift button has a template-literal
+  // className, so `collectTags` found ZERO tags in that file, `kds-btn--shift` got
+  // no element evidence, and the sizing scanner exempted its 34px rule as a DEAD
+  // SELECTOR. That made the real violation invisible and reported the ratchet
+  // entry for it as stale — the guard telling us to delete a true finding.
+  templateBrace: number | null;
+}
+
+/** Skip a comment inside a JSX tag starting at `j`; null when none starts
+ *  there. Comments are read BEFORE quote handling: prose contains apostrophes
+ *  and quotes, and treating them as delimiters desynced the scan.
+ *
+ *  ⚠️ Second bug fixed here (round 49): a `//` comment INSIDE a JSX tag.
+ *
+ *  `KdsHeaderRight.tsx`'s shift button carries a four-line `//` comment between
+ *  its attributes (it documents why the button's accessible name reads
+ *  "Start Shift End Shift"). Prose contains apostrophes and quotes, and the
+ *  scanner treated them as string delimiters — an odd number of `"` in the comment
+ *  left it "inside a string" for the rest of the tag, so the terminating `>` was
+ *  never seen at depth 0 and the WHOLE ELEMENT was dropped.
+ *
+ *  Effect: `kds-btn--shift` had no element evidence, so the sizing scanner
+ *  exempted its 34px rule as a DEAD SELECTOR — the violation became invisible and
+ *  the ratchet entry for it was reported as stale, i.e. the guard asked for a true
+ *  finding to be deleted. */
+function skipTagComment(text: string, j: number): number | null {
+  const n = text.length;
+  if (text[j] === '/' && text[j + 1] === '/') {
+    const eol = text.indexOf('\n', j);
+    return eol === -1 ? n : eol + 1;
+  }
+  if (text[j] === '/' && text[j + 1] === '*') {
+    const end = text.indexOf('*/', j + 2);
+    return end === -1 ? n : end + 2;
+  }
+  return null;
+}
+
+/** Advance the scan over one character inside a template literal; false when
+ *  the scan is not inside one. */
+function advanceTagTemplate(text: string, scan: TagScan): boolean {
+  if (scan.quote !== '`') return false;
+  const c = text[scan.j] ?? '';
+  if (c === '\\') { scan.j += 2; return true; }
+  if (c === '${') { scan.templateBrace = scan.depth; scan.depth++; scan.j += 2; return true; }
+  if (c === '}' && scan.templateBrace !== null && scan.depth === scan.templateBrace + 1) {
+    scan.depth = scan.templateBrace;
+    scan.templateBrace = null;
+    scan.j++;
+    return true;
+  }
+  if (c === '`') { scan.quote = null; scan.j++; return true; }
+  scan.j++;
+  return true;
+}
+
+/** Index of the `>` closing the tag whose interior starts at `start`, or -1. */
+function scanTagEnd(text: string, start: number): number {
+  const n = text.length;
+  const scan: TagScan = { j: start, depth: 0, quote: null, templateBrace: null };
+  while (scan.j < n) {
+    const commentEnd = skipTagComment(text, scan.j);
+    if (commentEnd !== null) { scan.j = commentEnd; continue; }
+    if (advanceTagTemplate(text, scan)) continue;
+    const c = text[scan.j] ?? '';
+    if (scan.quote) { if (c === scan.quote) scan.quote = null; scan.j++; continue; }
+    if (IS_QUOTE(c)) { scan.quote = c; scan.j++; continue; }
+    if (c === '{') scan.depth++;
+    else if (c === '}') scan.depth--;
+    else if (c === '>' && scan.depth === 0) return scan.j;
+    scan.j++;
+  }
+  return -1;
+}
+
 /**
  * Collect opening tags from JSX source. Prose is skipped (an apostrophe in a
  * comment must not open a string), and a tag's interior is scanned again so
@@ -291,71 +378,7 @@ function collectTags(
     if (!nm) { i++; continue; }
     const tagName = nm[1]!;
 
-    let j = i + 1 + tagName.length;
-    let depth = 0;
-    let quote: string | null = null;
-    let gt = -1;
-    // ⚠️ Second bug fixed here (round 49): a `//` comment INSIDE a JSX tag.
-    //
-    // `KdsHeaderRight.tsx`'s shift button carries a four-line `//` comment between
-    // its attributes (it documents why the button's accessible name reads
-    // "Start Shift End Shift"). Prose contains apostrophes and quotes, and the
-    // scanner treated them as string delimiters — an odd number of `"` in the comment
-    // left it "inside a string" for the rest of the tag, so the terminating `>` was
-    // never seen at depth 0 and the WHOLE ELEMENT was dropped.
-    //
-    // Effect: `kds-btn--shift` had no element evidence, so the sizing scanner
-    // exempted its 34px rule as a DEAD SELECTOR — the violation became invisible and
-    // the ratchet entry for it was reported as stale, i.e. the guard asked for a true
-    // finding to be deleted.
-    // Brace depth to restore when a TEMPLATE LITERAL's ${ } closes.
-    //
-    // ⚠️ Bug fixed here (round 49). A backtick opened at depth 1 (inside
-    // `className={``) and its ${...} was scanned as ordinary text: the inner `}`
-    // decremented `depth`, the closing backtick never matched because the scan was
-    // inside the "quote", and every remaining character of the tag was swallowed.
-    // `>` was never found at depth 0, so the whole element was DROPPED.
-    //
-    // Concretely: `KdsHeaderRight.tsx`'s shift button has a template-literal
-    // className, so `collectTags` found ZERO tags in that file, `kds-btn--shift` got
-    // no element evidence, and the sizing scanner exempted its 34px rule as a DEAD
-    // SELECTOR. That made the real violation invisible and reported the ratchet
-    // entry for it as stale — the guard telling us to delete a true finding.
-    let templateBrace: number | null = null;
-    while (j < n) {
-      const c = text[j] ?? '';
-      // Comments inside a JSX tag, BEFORE quote handling: prose contains apostrophes
-      // and quotes, and treating them as delimiters desynced the scan (see below).
-      if (c === '/' && text[j + 1] === '/') {
-        const eol = text.indexOf('\n', j);
-        j = eol === -1 ? n : eol + 1;
-        continue;
-      }
-      if (c === '/' && text[j + 1] === '*') {
-        const end = text.indexOf('*/', j + 2);
-        j = end === -1 ? n : end + 2;
-        continue;
-      }
-      if (quote === '`') {
-        if (c === '\\') { j += 2; continue; }
-        if (c === '${') { templateBrace = depth; depth++; j += 2; continue; }
-        if (c === '}' && templateBrace !== null && depth === templateBrace + 1) {
-          depth = templateBrace;
-          templateBrace = null;
-          j++;
-          continue;
-        }
-        if (c === '`') { quote = null; j++; continue; }
-        j++;
-        continue;
-      }
-      if (quote) { if (c === quote) quote = null; j++; continue; }
-      if (IS_QUOTE(c)) { quote = c; j++; continue; }
-      if (c === '{') depth++;
-      else if (c === '}') depth--;
-      else if (c === '>' && depth === 0) { gt = j; break; }
-      j++;
-    }
+    const gt = scanTagEnd(text, i + 1 + tagName.length);
     if (gt === -1) break;
 
     const tag = text.slice(i, gt + 1);
@@ -658,6 +681,171 @@ function loadCoarseOverrides(tokens: Map<string, string>): Set<string> {
   return raised;
 }
 
+/** What element(s) a rule actually styles, and how the catch-all covers it. */
+interface TouchRuleContext {
+  selector: string;
+  subject: string;
+  noElementAtAll: boolean;
+  decorative: boolean;
+  coveredByCatchAll: boolean;
+  selectorOutranksCatchAll: boolean;
+  explicit: { re: RegExp; why: string; matched: boolean } | undefined;
+  hasCoarseOverride: boolean;
+}
+
+/** The element evidence behind a rule's subject classes. A bare type selector
+ *  names its own tag; a class selector names classes whose element evidence we
+ *  harvested from the component sources. */
+function touchEvidenceSummary(
+  subject: string,
+  classes: string[],
+  evidence: Map<string, ElementEvidence>,
+): { bareTag: boolean; evidenceFor: ElementEvidence[]; elementTags: string[] } {
+  const bareTag = classes.length === 0;
+  const evidenceFor = classes
+    .map((c) => evidence.get(c))
+    .filter((e): e is ElementEvidence => Boolean(e));
+  const elementTags = bareTag
+    ? [subject.toLowerCase()]
+    : [...new Set(evidenceFor.flatMap((ev) => [...ev.tags]))];
+  return { bareTag, evidenceFor, elementTags };
+}
+
+/** Whether the @media (pointer: coarse) catch-all floors this rule's element. */
+function isCoveredByCatchAll(
+  classes: string[],
+  elementTags: string[],
+  evidenceFor: ElementEvidence[],
+): boolean {
+  const hasCatchAllClass = classes.some((c) => CATCH_ALL_CLASSES.has(c));
+  return (
+    hasCatchAllClass ||
+    (elementTags.length > 0 && elementTags.every((t) => CATCH_ALL_TAGS.has(t))) ||
+    evidenceFor.some((ev) => [...ev.roles].some((r) => CATCH_ALL_ROLES.has(r)))
+  );
+}
+
+/** The grading context for one interactive rule. */
+function touchRuleContext(
+  rule: ParsedRule,
+  evidence: Map<string, ElementEvidence>,
+  rel: string,
+  coarseOverrides: Set<string>,
+): TouchRuleContext {
+  const selector = rule.selectors.replace(/\s+/g, ' ').trim();
+  const subject = subjectOfSelector(rule.selectors);
+  const classes = subjectClasses(subject);
+  const { bareTag, evidenceFor, elementTags } = touchEvidenceSummary(subject, classes, evidence);
+
+  return {
+    selector,
+    subject,
+    noElementAtAll: !bareTag && evidenceFor.length === 0,
+    // Every element carrying this class is aria-hidden: decorative fill, not a
+    // tap target, so its size is set by its parent.
+    decorative: !bareTag && evidenceFor.length > 0 && evidenceFor.every((ev) => ev.allAriaHidden),
+    coveredByCatchAll: isCoveredByCatchAll(classes, elementTags, evidenceFor),
+    // A bare type selector ties the catch-all's own type selector; anything
+    // carrying a class, id or attribute beats it, so a competing min-* survives.
+    selectorOutranksCatchAll: /[.#[]/.test(rule.selectors),
+    explicit: EXPLICIT_EXEMPTIONS.find((e) => e.re.test(subject)),
+    hasCoarseOverride: coarseOverrides.has(rel + '::' + subject),
+  };
+}
+
+/** The catch-all/decorative exemption for an undersized declaration, if any. */
+function touchExemptionWhy(ctx: TouchRuleContext, isMin: boolean): string | null {
+  // 'height'/'width' on a covered element is floored by the catch-all's
+  // min-* whatever the specificity; a min-* declaration is a different story.
+  if (ctx.decorative) {
+    return 'DECORATIVE: every element with this class is aria-hidden, so it is not a tap target';
+  }
+  if (!isMin && ctx.coveredByCatchAll) {
+    return 'height/width floored by the @media (pointer: coarse) catch-all in theme/components.css';
+  }
+  // A min-* that ties the catch-all (both plain type selectors) is exempt
+  // only because source order currently favours the catch-all.
+  if (isMin && ctx.coveredByCatchAll && !ctx.selectorOutranksCatchAll) {
+    return 'min-* ties the coarse-pointer catch-all (both are plain type selectors); source order decides';
+  }
+  // A min-* the sheet itself raises under coarse is the touch behaviour.
+  if (isMin && ctx.hasCoarseOverride) {
+    return 'raised to >=44px by this sheet own @media (pointer: coarse) override';
+  }
+  return null;
+}
+
+/** Record an undersized declaration as exempt or as a violation. */
+function recordUndersizedTouchDecl(
+  ctx: TouchRuleContext,
+  isMin: boolean,
+  px: number,
+  prop: string,
+  value: string,
+  rule: ParsedRule,
+  content: string,
+  rel: string,
+  result: ScanResult,
+): void {
+  const why = touchExemptionWhy(ctx, isMin);
+  if (why !== null) {
+    result.exemptions.push({ file: rel, selector: ctx.selector, why });
+    return;
+  }
+  if (ctx.explicit) {
+    ctx.explicit.matched = true;
+    result.exemptions.push({ file: rel, selector: ctx.selector, why: ctx.explicit.why });
+    return;
+  }
+  if (ctx.noElementAtAll) {
+    result.exemptions.push({
+      file: rel, selector: ctx.selector,
+      why: 'DEAD SELECTOR: no element in the sources carries this class',
+    });
+    return;
+  }
+
+  const idx = content.indexOf(rule.selectors.split(',')[0]!.trim());
+  result.violations.push({
+    file: rel,
+    line: idx !== -1 ? content.slice(0, idx).split('\n').length : 0,
+    selector: ctx.selector,
+    declaration: prop + ': ' + value,
+    reason: Math.round(px * 100) / 100 + 'px < ' + MIN_TARGET_PX + 'px minimum touch target (' + prop + ')',
+  });
+}
+
+/** Grade one declaration of an interactive rule. */
+function gradeTouchDeclaration(
+  decl: string,
+  ctx: TouchRuleContext,
+  rule: ParsedRule,
+  content: string,
+  rel: string,
+  tokens: Map<string, string>,
+  result: ScanResult,
+): void {
+  const match = SIZING_PROP_RE.exec(decl.trim());
+  if (!match) return;
+
+  const isMin = Boolean(match[1]);
+  const prop = (match[1] ?? '') + (match[2] ?? '');
+  const value = (match[3] ?? '').trim();
+  if (AUTO_VALUE_RE.test(value)) return;
+  if (referencesTouchTarget(value)) return;
+
+  const px = parsePxValue(value, tokens);
+  if (px === null) {
+    // Not silently dropped: an uncomputable size is reported as such, and
+    // the suite bounds how many there may be.
+    result.uncomputable.push(rel + ' ' + ctx.selector + ' -- ' + prop + ': ' + value);
+    return;
+  }
+  if (px >= MIN_TARGET_PX) return;
+
+  recordUndersizedTouchDecl(ctx, isMin, px, prop, value, rule, content, rel, result);
+}
+
 function scanCSS(
   filePath: string,
   evidence: Map<string, ElementEvidence>,
@@ -678,111 +866,9 @@ function scanCSS(
     if (!isInteractiveSelector(rule.selectors)) continue;
     result.gradedRules++;
 
-    const selector = rule.selectors.replace(/\s+/g, ' ').trim();
-    const subject = subjectOfSelector(rule.selectors);
-    const classes = subjectClasses(subject);
-
-    // What element(s) does this rule actually style? A bare type selector names
-    // its own tag; a class selector names classes whose element evidence we
-    // harvested from the component sources.
-    const bareTag = classes.length === 0;
-    const evidenceFor = classes
-      .map((c) => evidence.get(c))
-      .filter((e): e is ElementEvidence => Boolean(e));
-    const noElementAtAll = !bareTag && evidenceFor.length === 0;
-    const hasCatchAllClass = classes.some((c) => CATCH_ALL_CLASSES.has(c));
-    // Every element carrying this class is aria-hidden: decorative fill, not a
-    // tap target, so its size is set by its parent.
-    const decorative = !bareTag && evidenceFor.length > 0 && evidenceFor.every((ev) => ev.allAriaHidden);
-    const elementTags = bareTag
-      ? [subject.toLowerCase()]
-      : [...new Set(evidenceFor.flatMap((ev) => [...ev.tags]))];
-    const coveredByCatchAll =
-      hasCatchAllClass ||
-      (elementTags.length > 0 && elementTags.every((t) => CATCH_ALL_TAGS.has(t))) ||
-      evidenceFor.some((ev) => [...ev.roles].some((r) => CATCH_ALL_ROLES.has(r)));
-
-    // A bare type selector ties the catch-all's own type selector; anything
-    // carrying a class, id or attribute beats it, so a competing min-* survives.
-    const selectorOutranksCatchAll = /[.#[]/.test(rule.selectors);
-
-    const explicit = EXPLICIT_EXEMPTIONS.find((e) => e.re.test(subject));
-    const hasCoarseOverride = coarseOverrides.has(rel + '::' + subject);
-
+    const ctx = touchRuleContext(rule, evidence, rel, coarseOverrides);
     for (const decl of rule.body.split(';')) {
-      const trimmedDecl = decl.trim();
-      const match = SIZING_PROP_RE.exec(trimmedDecl);
-      if (!match) continue;
-
-      const isMin = Boolean(match[1]);
-      const prop = (match[1] ?? '') + (match[2] ?? '');
-      const value = (match[3] ?? '').trim();
-      if (AUTO_VALUE_RE.test(value)) continue;
-      if (referencesTouchTarget(value)) continue;
-
-      const px = parsePxValue(value, tokens);
-      if (px === null) {
-        // Not silently dropped: an uncomputable size is reported as such, and
-        // the suite bounds how many there may be.
-        result.uncomputable.push(rel + ' ' + selector + ' -- ' + prop + ': ' + value);
-        continue;
-      }
-      if (px >= MIN_TARGET_PX) continue;
-
-      // 'height'/'width' on a covered element is floored by the catch-all's
-      // min-* whatever the specificity; a min-* declaration is a different story.
-      if (decorative) {
-        result.exemptions.push({
-          file: rel, selector,
-          why: 'DECORATIVE: every element with this class is aria-hidden, so it is not a tap target',
-        });
-        continue;
-      }
-      if (!isMin && coveredByCatchAll) {
-        result.exemptions.push({
-          file: rel, selector,
-          why: 'height/width floored by the @media (pointer: coarse) catch-all in theme/components.css',
-        });
-        continue;
-      }
-      // A min-* that ties the catch-all (both plain type selectors) is exempt
-      // only because source order currently favours the catch-all.
-      if (isMin && coveredByCatchAll && !selectorOutranksCatchAll) {
-        result.exemptions.push({
-          file: rel, selector,
-          why: 'min-* ties the coarse-pointer catch-all (both are plain type selectors); source order decides',
-        });
-        continue;
-      }
-      // A min-* the sheet itself raises under coarse is the touch behaviour.
-      if (isMin && hasCoarseOverride) {
-        result.exemptions.push({
-          file: rel, selector,
-          why: 'raised to >=44px by this sheet own @media (pointer: coarse) override',
-        });
-        continue;
-      }
-      if (explicit) {
-        explicit.matched = true;
-        result.exemptions.push({ file: rel, selector, why: explicit.why });
-        continue;
-      }
-      if (noElementAtAll) {
-        result.exemptions.push({
-          file: rel, selector,
-          why: 'DEAD SELECTOR: no element in the sources carries this class',
-        });
-        continue;
-      }
-
-      const idx = content.indexOf(rule.selectors.split(',')[0]!.trim());
-      result.violations.push({
-        file: rel,
-        line: idx !== -1 ? content.slice(0, idx).split('\n').length : 0,
-        selector,
-        declaration: prop + ': ' + value,
-        reason: Math.round(px * 100) / 100 + 'px < ' + MIN_TARGET_PX + 'px minimum touch target (' + prop + ')',
-      });
+      gradeTouchDeclaration(decl, ctx, rule, content, rel, tokens, result);
     }
   }
 

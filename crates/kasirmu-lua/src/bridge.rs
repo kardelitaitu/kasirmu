@@ -315,7 +315,7 @@ impl LuaEventBridge {
         let omitted_note = if omitted > 0 {
             format!("; ... and {omitted} more error(s) omitted")
         } else {
-            String::new()
+            String::default()
         };
         Err(crate::LuaError::Script(format!(
             "all {failed_count} callbacks for '{event}' failed: {}{omitted_note}",

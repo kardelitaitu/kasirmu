@@ -141,11 +141,24 @@ func TestTrialFraudCovRetainExactShapeAndBlockedVariants(t *testing.T) {
 		t.Errorf("kind counts = %v, want %v", got, want)
 	}
 
+	const email = "mixed.case@example.com"
+	tfCovAssertRetainedHashes(t, rows, tfCovExpectedRetainedHashes(t, app, email))
+
+	tfCovAssertBlocked(t, app, " MIXED.CASE@EXAMPLE.COM ", "unrelated-device", true, "email variant on new device")
+	tfCovAssertBlocked(t, app, "fresh@example.com", " AAAAAAAAAAAAAAA ", true, "device variant under new email")
+	tfCovAssertBlocked(t, app, " Mixed.Case@example.com", " BBBBBBBBBBBBBBB ", true, "email and device variants together")
+	tfCovAssertBlocked(t, app, "unrelated@example.com", "unrelated-device", false, "unrelated email and device")
+}
+
+// tfCovExpectedRetainedHashes is the exact hash set retaining the
+// normalized email with the two retained devices must write:
+// one email, two device, and two pair hashes under the app's salt.
+func tfCovExpectedRetainedHashes(t *testing.T, app *tests.TestApp, email string) map[string]string {
+	t.Helper()
 	salt := trialFraudSalt(app)
 	if salt == "" {
 		t.Fatal("trial fraud salt missing after test app setup")
 	}
-	const email = "mixed.case@example.com"
 	wantHashes := map[string]string{}
 	for _, e := range []trialFraudEntry{
 		{kind: "email", value: email},
@@ -156,36 +169,52 @@ func TestTrialFraudCovRetainExactShapeAndBlockedVariants(t *testing.T) {
 	} {
 		wantHashes[trialFraudHash(salt, e.kind, e.value)] = e.kind
 	}
+	return wantHashes
+}
+
+// tfCovAssertRetainedHashes pins the retained rows to exactly the
+// expected hash set, each hash well-formed and no row leaking PII.
+func tfCovAssertRetainedHashes(t *testing.T, rows []*core.Record, wantHashes map[string]string) {
+	t.Helper()
 	gotHashes := map[string]string{}
 	for _, row := range rows {
 		hash := row.GetString("hash")
 		gotHashes[hash] = row.GetString("kind")
-		if len(hash) != 64 {
-			t.Errorf("retained hash %q is %d chars, want 64", hash, len(hash))
-		}
-		for _, c := range hash {
-			if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f') {
-				t.Errorf("retained hash %q is not lowercase hex", hash)
-				break
-			}
-		}
-		for _, field := range []string{"hash", "kind"} {
-			v := strings.ToLower(row.GetString(field))
-			for _, pii := range []string{"mixed.case", "example.com", "aaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbb"} {
-				if strings.Contains(v, pii) {
-					t.Errorf("retained %s leaks PII %q: %q", field, pii, v)
-				}
-			}
-		}
+		tfCovAssertRetainedHashShape(t, hash)
+		tfCovAssertRetainedRowNoPII(t, row)
 	}
 	if !reflect.DeepEqual(gotHashes, wantHashes) {
 		t.Errorf("retained hashes = %v, want %v", gotHashes, wantHashes)
 	}
+}
 
-	tfCovAssertBlocked(t, app, " MIXED.CASE@EXAMPLE.COM ", "unrelated-device", true, "email variant on new device")
-	tfCovAssertBlocked(t, app, "fresh@example.com", " AAAAAAAAAAAAAAA ", true, "device variant under new email")
-	tfCovAssertBlocked(t, app, " Mixed.Case@example.com", "device-BETA ", true, "email and device variants together")
-	tfCovAssertBlocked(t, app, "unrelated@example.com", "unrelated-device", false, "unrelated email and device")
+// tfCovAssertRetainedHashShape pins a retained hash to 64 chars of
+// lowercase hex.
+func tfCovAssertRetainedHashShape(t *testing.T, hash string) {
+	t.Helper()
+	if len(hash) != 64 {
+		t.Errorf("retained hash %q is %d chars, want 64", hash, len(hash))
+	}
+	for _, c := range hash {
+		if !('0' <= c && c <= '9' || 'a' <= c && c <= 'f') {
+			t.Errorf("retained hash %q is not lowercase hex", hash)
+			break
+		}
+	}
+}
+
+// tfCovAssertRetainedRowNoPII pins that no retained field carries a
+// readable fragment of the email or either device.
+func tfCovAssertRetainedRowNoPII(t *testing.T, row *core.Record) {
+	t.Helper()
+	for _, field := range []string{"hash", "kind"} {
+		v := strings.ToLower(row.GetString(field))
+		for _, pii := range []string{"mixed.case", "example.com", "device-alpha", "device-beta", "aaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbb"} {
+			if strings.Contains(v, pii) {
+				t.Errorf("retained %s leaks PII %q: %q", field, pii, v)
+			}
+		}
+	}
 }
 
 // Re-retaining the same email/devices (even reordered and re-cased) is a

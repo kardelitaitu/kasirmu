@@ -220,10 +220,10 @@ fn lww_different_actions() {
 fn lww_empty_payload() {
     let mut local = make_item("2025-06-01T12:00:00.000Z", "test");
     let mut remote = make_item("2025-06-01T10:00:00.000Z", "test");
-    local.payload = String::new();
-    remote.payload = String::new();
+    local.payload = String::default();
+    remote.payload = String::default();
     let resolved = resolve_lww(&local, &remote);
-    assert!(resolved.winner.payload.is_empty());
+    assert_eq!(resolved.winner.payload, "");
 }
 
 // ── Version LWW tests ─────────────────────────────────────────
@@ -436,7 +436,7 @@ fn stock_crdt_winner_has_new_id() {
 
     assert_ne!(resolved.winner.id, local.id);
     assert_ne!(resolved.winner.id, remote.id);
-    assert!(!resolved.winner.id.is_empty());
+    assert_ne!(resolved.winner.id, "");
 }
 
 #[test]

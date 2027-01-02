@@ -81,6 +81,36 @@ impl wiremock::Respond for EchoCharge {
     }
 }
 
+/// Answers a Midtrans status query for whichever order id the URL names,
+/// still `pending` and — like the real status body — carrying no QR field.
+/// Used by the duplicate-resolved charge test, where the driver proves the
+/// landed charge through this query instead of a fresh charge response.
+struct EchoPendingStatus;
+
+impl wiremock::Respond for EchoPendingStatus {
+    fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+        // `/v2/<order_id>/status`: mirror the order id the driver asked
+        // about, or the duplicate resolver (rightly) refuses to link the
+        // landed transaction to this sale.
+        let order_id = request
+            .url
+            .path_segments()
+            .and_then(|mut segments| segments.nth(1))
+            .unwrap_or_default()
+            .to_owned();
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "status_code": "200",
+            "status_message": "Success",
+            "transaction_id": "txn-duplicate-1",
+            "order_id": order_id,
+            "gross_amount": "15000.00",
+            "currency": "IDR",
+            "payment_type": "qris",
+            "transaction_status": "pending",
+        }))
+    }
+}
+
 /// A wiremock server answering the Midtrans QRIS charge with the REAL live
 /// field name (`qr_string`, not the struct's internal `qr_code_url`) and the
 /// order id the request asked for.
@@ -788,49 +818,108 @@ async fn blank_idempotency_key_still_dedupes_to_one_gateway_key() {
     );
 }
 
-/// A charge with **no** `qr_string` still answers, with `qr_string: null`.
+/// A **fresh** charge with no `qr_string` is refused, not issued.
 ///
-/// **The optional half of the driver's message contract.** `qris.rs:642-646`
-/// builds `SCAN_QR|<order_id>|<qr>` when Midtrans returns a QR and
-/// `SCAN_QR|<order_id>` when it does not, and the handler extracts the QR with
-/// `message.split('|').nth(2)` (`payment_api.rs:313-317`) — which is `None` for the
-/// two-field form. That `None` path was untested: the only existing charge test
-/// uses a mock that always supplies `qr_string`, so it exercises only the
-/// three-field branch.
-///
-/// Why it is worth a test rather than a reading: if the extraction ever became
-/// `nth(1)` or if the driver dropped the separator, the three-field case would
-/// still pass (the QR string would just be wrong but non-null) while this one
-/// would either panic or answer with the ORDER ID in the QR field — and the UI
-/// renders whatever is in `qr_string` as a scannable code. A wrong-but-present QR
-/// is worse than an absent one.
+/// `qr_issued` promises a QR the customer can scan: the payload rides in
+/// the driver's result message and no later door can fetch it (the status
+/// body carries no QR field), so a fresh pending charge without one is not
+/// this sale's payable QR. The driver refuses it terminally
+/// (`InvalidResponse`, `drivers/qris.rs` `verify_charge_response`) and the
+/// handler maps that to 502 — answering 200 with `qr_string: null` here
+/// would book an unpayable QR as issued and a cashier retry would mint a
+/// second live charge. The duplicate-resolved retry below is the one
+/// deliberate null-QR answer: the first attempt already showed the QR.
 #[tokio::test]
-async fn charge_without_a_qr_string_answers_with_a_null_qr() {
+async fn fresh_charge_without_a_qr_string_is_refused() {
     let mock = MockServer::start().await;
-    // No `qr_string` key at all: Midtrans omits it for some acquirer routes. The
-    // order id still has to be the one the driver asked for, or the charge is
-    // rejected before the QR branch is reached.
-    let body = serde_json::json!({
-        "status_code": "201",
-        "status_message": "QRIS transaction is created",
-        "transaction_id": "txn-no-qr",
-        "order_id": "QRIS-NO-QR",
-        "gross_amount": "15000.00",
-        "currency": "IDR",
-        "payment_type": "qris",
-        "transaction_status": "pending"
-    });
+    // No `qr_string` key at all in the charge response. The order id and
+    // amount still echo the request (EchoCharge), so the refusal is the
+    // missing payload itself, not a linkage mismatch.
     Mock::given(method("POST"))
         .and(path("/v2/charge"))
         .respond_with(EchoCharge { no_qr: true })
         .mount(&mock)
         .await;
-    let _ = body;
+    let state = state_for(&mock.uri());
 
-    let resp = payment_router(state_for(&mock.uri()))
+    let resp = payment_router(state.clone())
         .oneshot(authed_post(
             "/api/payment/midtrans/qris",
             r#"{"sale_id":"sale-no-qr","amount_minor":15000}"#,
+            Some("tenant-A"),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+    let text = String::from_utf8(
+        resp.into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        text.contains("no QR payload"),
+        "the refusal must name the missing payload, got {text:?}"
+    );
+
+    // Terminal refusal: exactly one gateway call (no retry minting a
+    // second live charge) and nothing journaled for the refused charge.
+    let received = mock.received_requests().await.unwrap();
+    assert_eq!(received.len(), 1, "one charge attempt, no retry");
+    let charge_body: serde_json::Value =
+        serde_json::from_slice(&received[0].body).expect("charge body is JSON");
+    let order_id = charge_body["transaction_details"]["order_id"]
+        .as_str()
+        .expect("charge carries an order_id");
+    let ledger = LedgerDb {
+        db: state.db.clone(),
+        pg: None,
+    };
+    assert!(
+        ledger.lookup(order_id).await.unwrap().is_none(),
+        "a refused charge must not be journaled as issued"
+    );
+}
+
+/// A duplicate-resolved charge answers with `qr_string: null`.
+///
+/// **The optional half of the driver's message contract.** When a retry
+/// finds the first charge already landed at the gateway (406 duplicate),
+/// the driver resolves it through one status query and answers
+/// `SCAN_QR|<order_id>` — the two-field form, minus the QR string the
+/// status body does not carry; the first attempt already showed it. The
+/// handler extracts the QR with `message.split('|').nth(2)`, which is
+/// `None` for the two-field form. If that extraction ever became `nth(1)`
+/// or the driver dropped the separator, the fresh-charge test would still
+/// pass (the QR string would just be wrong but non-null) while this one
+/// would answer with the ORDER ID in the QR field — and the UI renders
+/// whatever is in `qr_string` as a scannable code. A wrong-but-present QR
+/// is worse than an absent one.
+#[tokio::test]
+async fn duplicate_resolved_charge_answers_with_a_null_qr() {
+    let mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v2/charge"))
+        .respond_with(ResponseTemplate::new(406).set_body_json(serde_json::json!({
+            "status_code": "406",
+            "status_message": "duplicate",
+            "transaction_status": "duplicate"
+        })))
+        .mount(&mock)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(EchoPendingStatus)
+        .mount(&mock)
+        .await;
+    let state = state_for(&mock.uri());
+
+    let resp = payment_router(state.clone())
+        .oneshot(authed_post(
+            "/api/payment/midtrans/qris",
+            r#"{"sale_id":"sale-duplicate","amount_minor":15000}"#,
             Some("tenant-A"),
         ))
         .await
@@ -839,12 +928,13 @@ async fn charge_without_a_qr_string_answers_with_a_null_qr() {
 
     let json = body_json(resp).await;
     assert_eq!(json["status"], "qr_issued");
+    let order_id = json["order_id"]
+        .as_str()
+        .expect("order_id string")
+        .to_owned();
     assert!(
-        json["order_id"]
-            .as_str()
-            .is_some_and(|o| o.starts_with("QRIS-")),
-        "the charge response carries the id the driver minted, got {}",
-        json["order_id"]
+        order_id.starts_with("QRIS-"),
+        "the charge response carries the id the driver minted, got {order_id}"
     );
     // `null`, NOT the order id: a two-field message has no third element, and the
     // field must be absent rather than aliased to whatever came second.
@@ -853,6 +943,20 @@ async fn charge_without_a_qr_string_answers_with_a_null_qr() {
         "an absent QR must be null, not the order id: got {}",
         json["qr_string"]
     );
+
+    // The landed charge is journaled like a fresh issuance, so its
+    // settlement webhook resolves to this sale.
+    let ledger = LedgerDb {
+        db: state.db.clone(),
+        pg: None,
+    };
+    let entry = ledger.lookup(&order_id).await.unwrap().unwrap();
+    assert_eq!(entry.tenant_id, "tenant-A");
+    assert_eq!(entry.sale_id, "sale-duplicate");
+    assert_eq!(entry.amount_minor, 15000);
+    assert_eq!(entry.status, "issued");
+    // One charge attempt plus the one status query that resolved it.
+    assert_eq!(mock.received_requests().await.unwrap().len(), 2);
 }
 
 /// Tenant-isolated circuit breaker: an outage for tenant-A trips breaker only for tenant-A,

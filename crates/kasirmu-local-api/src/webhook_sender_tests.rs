@@ -193,7 +193,7 @@ async fn sender_refuses_hostname_resolving_to_loopback_on_own_listener_port() {
 async fn receiver(status: u16, extra_headers: &'static str) -> (u16, Arc<Mutex<String>>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let captured = Arc::new(Mutex::new(String::new()));
+    let captured = Arc::new(Mutex::new(String::default()));
     let slot = captured.clone();
     tokio::spawn(async move {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -410,7 +410,7 @@ fn verify_signature_rejects_malformed_headers_and_window_edges() {
     }
     let v1 = header.split("v1=").nth(1).unwrap();
     for bad in [
-        String::new(),
+        String::default(),
         "garbage".to_string(),
         format!("v1={v1}"),                             // no timestamp
         format!("t={}", now().timestamp()),             // no signature

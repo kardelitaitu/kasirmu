@@ -159,9 +159,8 @@ pub(super) fn now_ts_at(now: SystemTime) -> Option<i64> {
 /// defeat the mask). Split out so that fallback is testable without
 /// moving the system clock.
 pub(super) fn timing_mask_nanos_at(now: SystemTime) -> u32 {
-    now.duration_since(UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or_else(|_| {
+    now.duration_since(UNIX_EPOCH).map_or_else(
+        |_| {
             tracing::warn!("system clock is before the UNIX epoch; timing mask seeded without it");
             // A CONSTANT would defeat the mask, which is this line's whole purpose,
             // so fall back to a process-local counter that still differs per attempt.
@@ -170,7 +169,9 @@ pub(super) fn timing_mask_nanos_at(now: SystemTime) -> u32 {
             FALLBACK_SEQ
                 .fetch_add(2654435761, Ordering::Relaxed)
                 .wrapping_mul(0x9E37_79B9)
-        })
+        },
+        |d| d.subsec_nanos(),
+    )
 }
 
 /// Check a username before the PIN step (STAFF-06).

@@ -150,6 +150,13 @@ def _is_copy(value: str) -> bool:
         return False
     if any(ch in text for ch in "{}=$"):
         return False
+    # A value with no letters at all -- an example IP/MAC address, a
+    # phone or tax-id shape -- is not translatable copy in any
+    # locale; the LAN bind placeholder "192.168.1.50" is the case
+    # that proved it (PR #184), joining the identical placeholders
+    # the budget had been carrying for the restaurant settings card.
+    if not any(ch.isalpha() for ch in text):
+        return False
     if text in BRAND_AND_KEY:
         return False
     words = [w for w in re.split(r"\s+", text) if w]
@@ -292,6 +299,9 @@ REGRESSION_IGNORE = [
     # Shapes a reader expects to be ignored anyway.
     "<kbd>Ctrl</kbd>",
     "<span>{qr}</span>",
+    # Letter-free example values are not copy in any locale.
+    '<input placeholder="192.168.1.50" />',
+    '<input placeholder="00:11:22:33:44:55" />',
 ]
 
 REGRESSION_CATCH = [

@@ -12,8 +12,8 @@ use super::{Settings, keys};
 fn public_api_paths_exist_after_split() {
     let conn = fresh();
     let _ = Settings::get(&conn, keys::STORE_NAME);
-    assert!(!keys::STORE_NAME.is_empty());
-    assert!(!keys::RECEIPT_FOOTER.is_empty());
+    assert_ne!(keys::STORE_NAME, "");
+    assert_ne!(keys::RECEIPT_FOOTER, "");
     // The same constants are reachable through the public `settings::keys` path.
     assert_eq!(crate::settings::keys::STORE_NAME, "store.name");
     assert_eq!(crate::settings::keys::DEFAULT_CURRENCY, "currency.default");

@@ -96,6 +96,21 @@
 //! carries the same `-text` gitattribute as `sku_parse`: a CR-bearing
 //! seed must not be silently LF-normalised on commit.
 //!
+//! Strengthened 2027-01-01: the created-at oracle compared stamp
+//! SPELLINGS (`local.created_at > remote.created_at`) after
+//! production moved to instant ordering (offset/naive producer
+//! shapes, a stamp naming no instant never beats a real one), so
+//! the nightly fuzzer crashed on a correct winner: a valid
+//! `1013-...Z` local stamp beat a garbage `2026-...00#:00Z` remote
+//! stamp in production while the oracle expected the garbage side
+//! for sorting later as text. The oracle now parses each stamp to
+//! the instant it names -- RFC 3339 in any offset, or the legacy
+//! SQLite naive shape read as UTC; anything else names no instant
+//! and loses to a real stamp, ties (equal instants, two unnameable
+//! stamps) going remote -- encoded here from the documented
+//! contract in `conflict.rs`. Seeds pin the exact crash pair and
+//! an offset-spelled older instant.
+//!
 //! Input grammar (structure-aware, so mutations stay inside the
 //! payload JSON instead of dying on an outer envelope):
 //!
@@ -310,17 +325,43 @@ fn item(action: &str, payload: &[u8], created_at: &str, retry_count: i64) -> Off
 
 // ── Exact reference winners ──────────────────────────────────────────
 
-/// Created-at LWW: local iff strictly later, remote on tie.
+/// The instant a `created_at` stamp names, in the producer shapes
+/// the documented contract accepts: RFC 3339 with any offset or
+/// fractional precision, or the legacy SQLite space-separated
+/// naive form read as UTC. `None` is a shape no legitimate
+/// producer emits -- garbage, a bare date, a zone-less `T` form.
+#[cfg(feature = "platform-sync-fuzz")]
+fn expected_created_at_instant(created_at: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    let trimmed = created_at.trim();
+    if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        return Some(parsed.with_timezone(&chrono::Utc));
+    }
+    ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M:%S"]
+        .iter()
+        .find_map(|fmt| chrono::NaiveDateTime::parse_from_str(trimmed, fmt).ok())
+        .map(|parsed| parsed.and_utc())
+}
+
+/// Created-at LWW by instant, never by spelling: local iff its
+/// stamp names a strictly later instant than the remote one, or
+/// the remote stamp names no instant while the local one does. A
+/// stamp naming no instant never beats a real one, whichever side
+/// carries it; equal instants and two unnameable stamps are ties,
+/// and remote wins ties (server-authoritative).
 #[cfg(feature = "platform-sync-fuzz")]
 fn expected_lww<'a>(
     local: &'a OfflineQueueItem,
     remote: &'a OfflineQueueItem,
 ) -> &'a OfflineQueueItem {
-    if local.created_at > remote.created_at {
-        local
-    } else {
-        remote
-    }
+    let local_wins = match (
+        expected_created_at_instant(&local.created_at),
+        expected_created_at_instant(&remote.created_at),
+    ) {
+        (Some(local), Some(remote)) => local > remote,
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+    if local_wins { local } else { remote }
 }
 
 #[cfg(feature = "platform-sync-fuzz")]
@@ -557,7 +598,7 @@ fn canonical_delta_key(delta: &serde_json::Value) -> String {
         }
         out.push_str(&number.to_string());
     }
-    let mut key = String::new();
+    let mut key = String::default();
     write(delta, &mut key);
     key
 }

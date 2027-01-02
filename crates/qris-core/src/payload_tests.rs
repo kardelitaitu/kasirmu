@@ -1335,7 +1335,7 @@ fn serializer_refuses_typed_fields_the_parser_refuses() {
         Err(QrisError::NoMerchantAccount)
     ));
     let mut p = base();
-    p.merchant_accounts[0].nmid = String::new();
+    p.merchant_accounts[0].nmid = String::default();
     assert!(matches!(p.to_qris_string(), Err(QrisError::MissingNmid)));
     let mut p = base();
     let mut second = p.merchant_accounts[0].clone();
@@ -1379,7 +1379,7 @@ fn serializer_refuses_typed_fields_the_parser_refuses() {
         Err(QrisError::InvalidTagValue { tag: TAG_MCC, .. })
     ));
     let mut p = base();
-    p.merchant_category_code = String::new();
+    p.merchant_category_code = String::default();
     assert!(matches!(
         p.to_qris_string(),
         Err(QrisError::MissingTag(TAG_MCC))
@@ -1399,7 +1399,7 @@ fn serializer_refuses_typed_fields_the_parser_refuses() {
         );
     }
     let mut p = base();
-    p.currency = String::new();
+    p.currency = String::default();
     assert!(matches!(
         p.to_qris_string(),
         Err(QrisError::MissingTag(TAG_CURRENCY))
@@ -1419,7 +1419,7 @@ fn serializer_refuses_typed_fields_the_parser_refuses() {
         );
     }
     let mut p = base();
-    p.country_code = String::new();
+    p.country_code = String::default();
     assert!(matches!(
         p.to_qris_string(),
         Err(QrisError::MissingTag(TAG_COUNTRY))
@@ -1436,7 +1436,7 @@ fn serializer_refuses_typed_fields_the_parser_refuses() {
         ));
     }
     let mut p = base();
-    p.merchant_name = String::new();
+    p.merchant_name = String::default();
     assert!(matches!(
         p.to_qris_string(),
         Err(QrisError::MissingTag(TAG_MERCHANT_NAME))
@@ -1453,7 +1453,7 @@ fn serializer_refuses_typed_fields_the_parser_refuses() {
         ));
     }
     let mut p = base();
-    p.merchant_city = String::new();
+    p.merchant_city = String::default();
     assert!(matches!(
         p.to_qris_string(),
         Err(QrisError::MissingTag(TAG_MERCHANT_CITY))

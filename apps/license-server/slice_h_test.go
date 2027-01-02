@@ -102,7 +102,7 @@ func TestSliceH_RenewRefusesTrialKey(t *testing.T) {
 	defer app.Cleanup()
 	seedTenant(t, app, "slicehrenew0001", "slicehrenewkey1", "active")
 	seedSubscription(t, app, "slicehrenew0001", "pro", "active")
-	seedTrialKey(t, app, "OZ-SLICEH-TRIAL-RENEW", "enterprise", "unused", "2099-12-31 23:59:59.000Z")
+	seedTrialKey(t, app, "OZ-SLICEH-TRIAL-RENEW", "enterprise", "unused", futureTestExpiryRFC3339())
 
 	rec := servePost(t, se, "/api/v1/license/renew", "Bearer slicehrenewkey1", nil,
 		`{"tenant_id":"slicehrenew0001","key":"OZ-SLICEH-TRIAL-RENEW"}`)
@@ -696,22 +696,22 @@ func TestSliceH_ActivateRefusalBranches(t *testing.T) {
 	}
 	// Suspended existing tenant.
 	seedTenant(t, app, "slicehact000001", "slicehactkey001", "suspended")
-	seedLicenseKey(t, app, "OZ-SLICEH-SUSP", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-SLICEH-SUSP", "pro", "unused", futureTestExpiryRFC3339())
 	rec = servePost(t, se, "/api/v1/license/activate", "", nil,
-		`{"key":"OZ-SLICEH-SUSP","email":"slicehact000001@example.com","machine_id":"slicehmach0001"}`)
+		`{"key":"OZ-SLICEH-SUSP","email":"slicehact000001@example.com","machine_id":"slicehmach00001"}`)
 	if rec.Code != http.StatusForbidden {
 		t.Errorf("suspended tenant: got %d, want 403: %s", rec.Code, rec.Body.String())
 	}
 	// Existing tenant + key in an unexpected (expired) status.
 	seedTenant(t, app, "slicehact000002", "slicehactkey002", "active")
-	seedLicenseKey(t, app, "OZ-SLICEH-EXPSTATUS", "pro", "expired", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-SLICEH-EXPSTATUS", "pro", "expired", futureTestExpiryRFC3339())
 	rec = servePost(t, se, "/api/v1/license/activate", "Bearer slicehactkey002", nil,
-		`{"key":"OZ-SLICEH-EXPSTATUS","email":"slicehact000002@example.com","machine_id":"slicehmach0002"}`)
+		`{"key":"OZ-SLICEH-EXPSTATUS","email":"slicehact000002@example.com","machine_id":"slicehmach00002"}`)
 	if rec.Code != http.StatusUnauthorized {
 		t.Errorf("expired-status key: got %d, want 401: %s", rec.Code, rec.Body.String())
 	}
 	// Machine already registered to a different tenant -> 409.
-	seedLicenseKey(t, app, "OZ-SLICEH-CONFLICT", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-SLICEH-CONFLICT", "pro", "unused", futureTestExpiryRFC3339())
 	machColl, _ := app.FindCollectionByNameOrId("tenant_machines")
 	mach := core.NewRecord(machColl)
 	mach.Set("id", "slicehmachine03")
@@ -731,9 +731,9 @@ func TestSliceH_ActivateInvalidAllowedTypesStillMints(t *testing.T) {
 	app, se := setupDirectApp(t)
 	defer app.Cleanup()
 	seedLicenseKeyWithLimits(t, app, "OZ-SLICEH-BADTYPES", "pro", "unused",
-		"2099-12-31 23:59:59.000Z", 5, 3, "not-json{")
+		futureTestExpiryRFC3339(), 5, 3, "not-json{")
 	rec := servePost(t, se, "/api/v1/license/activate", "", nil,
-		`{"key":"OZ-SLICEH-BADTYPES","email":"badtypes@example.com","machine_id":"slicehmach0010"}`)
+		`{"key":"OZ-SLICEH-BADTYPES","email":"badtypes@example.com","machine_id":"slicehmach00010"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("invalid allowed_types: got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -747,12 +747,12 @@ func TestSliceH_ActivateSaveFailures(t *testing.T) {
 	// Tenant create failure -> 500, key untouched.
 	resetRateLimiters()
 	app, se := setupDirectApp(t)
-	seedLicenseKey(t, app, "OZ-SLICEH-TENFAIL", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-SLICEH-TENFAIL", "pro", "unused", futureTestExpiryRFC3339())
 	app.OnRecordCreateExecute("tenants").BindFunc(func(e *core.RecordEvent) error {
 		return errors.New("forced tenant failure")
 	})
 	rec := servePost(t, se, "/api/v1/license/activate", "", nil,
-		`{"key":"OZ-SLICEH-TENFAIL","email":"tenfail@example.com","machine_id":"slicehmach0020"}`)
+		`{"key":"OZ-SLICEH-TENFAIL","email":"tenfail@example.com","machine_id":"slicehmach00020"}`)
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("tenant save failure: got %d, want 500", rec.Code)
 	}
@@ -762,12 +762,12 @@ func TestSliceH_ActivateSaveFailures(t *testing.T) {
 	resetRateLimiters()
 	app, se = setupDirectApp(t)
 	defer app.Cleanup()
-	seedLicenseKey(t, app, "OZ-SLICEH-SUBFAIL", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-SLICEH-SUBFAIL", "pro", "unused", futureTestExpiryRFC3339())
 	app.OnRecordCreateExecute("subscriptions").BindFunc(func(e *core.RecordEvent) error {
 		return errors.New("forced subscription failure")
 	})
 	rec = servePost(t, se, "/api/v1/license/activate", "", nil,
-		`{"key":"OZ-SLICEH-SUBFAIL","email":"subfail@example.com","machine_id":"slicehmach0021"}`)
+		`{"key":"OZ-SLICEH-SUBFAIL","email":"subfail@example.com","machine_id":"slicehmach00021"}`)
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("subscription save failure: got %d, want 500: %s", rec.Code, rec.Body.String())
 	}
@@ -779,15 +779,19 @@ func TestSliceH_ActivateSaveFailures(t *testing.T) {
 // second term, so activation must 500, grant no payload, and roll
 // the subscription back, leaving the key unused for one retry.
 func TestSliceH_ActivateKeyMarkFailureFailsClosed(t *testing.T) {
+	// Fail-closed contract (activate_key_save_failclosed_test.go): granting
+	// the payload while the key row stays "unused" leaves the purchased key
+	// replayable for a second term, so a key-mark failure must refuse the
+	// activation and roll the subscription back with it.
 	resetRateLimiters()
 	app, se := setupDirectApp(t)
 	defer app.Cleanup()
-	seedLicenseKey(t, app, "OZ-SLICEH-KEYFAIL", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-SLICEH-KEYFAIL", "pro", "unused", futureTestExpiryRFC3339())
 	app.OnRecordUpdateExecute("license_keys").BindFunc(func(e *core.RecordEvent) error {
 		return errors.New("forced key update failure")
 	})
 	rec := servePost(t, se, "/api/v1/license/activate", "", nil,
-		`{"key":"OZ-SLICEH-KEYFAIL","email":"keyfail@example.com","machine_id":"slicehmach0030"}`)
+		`{"key":"OZ-SLICEH-KEYFAIL","email":"keyfail@example.com","machine_id":"slicehmach00030"}`)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("key-mark failure must fail closed: got %d, want 500: %s", rec.Code, rec.Body.String())
 	}
@@ -813,16 +817,16 @@ func TestSliceH_ReactivationBranches(t *testing.T) {
 	seedTenant(t, app, "slicehreact0001", "slicehreactkey1", "active")
 	// Activated key but NO active subscription -> 500.
 	seedActivatedLicenseKey(t, app, "OZ-SLICEH-REACT1", "pro", "activated",
-		"2099-12-31 23:59:59.000Z", "slicehreact0001")
+		futureTestExpiryRFC3339(), "slicehreact0001")
 	rec := servePost(t, se, "/api/v1/license/activate", "", nil,
-		`{"key":"OZ-SLICEH-REACT1","email":"slicehreact0001@example.com","machine_id":"slicehmach0040"}`)
+		`{"key":"OZ-SLICEH-REACT1","email":"slicehreact0001@example.com","machine_id":"slicehmach00040"}`)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("reactivation without sub: got %d, want 500: %s", rec.Code, rec.Body.String())
 	}
 	// With a sub, a wrong recovery code -> 401 and no rotation.
 	seedSubscription(t, app, "slicehreact0001", "pro", "active")
 	rec = servePost(t, se, "/api/v1/license/activate", "", nil,
-		`{"key":"OZ-SLICEH-REACT1","email":"slicehreact0001@example.com","machine_id":"slicehmach0040","recovery_code":"000000"}`)
+		`{"key":"OZ-SLICEH-REACT1","email":"slicehreact0001@example.com","machine_id":"slicehmach00040","recovery_code":"000000"}`)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong recovery code: got %d, want 401: %s", rec.Code, rec.Body.String())
 	}
@@ -832,7 +836,7 @@ func TestSliceH_ReactivationBranches(t *testing.T) {
 	defer func() { sendAPIKeyRotationNotice = origNotice }()
 	webOtpStore.storeCode("slicehreact0001@example.com", hashOtpCode("123456"))
 	rec = servePost(t, se, "/api/v1/license/activate", "", nil,
-		`{"key":"OZ-SLICEH-REACT1","email":"slicehreact0001@example.com","machine_id":"slicehmach0040","recovery_code":"123456"}`)
+		`{"key":"OZ-SLICEH-REACT1","email":"slicehreact0001@example.com","machine_id":"slicehmach00040","recovery_code":"123456"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("rotation with failing notice: got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -850,7 +854,7 @@ func TestSliceH_ReactivationBranches(t *testing.T) {
 	})
 	webOtpStore.storeCode("slicehreact0001@example.com", hashOtpCode("654321"))
 	rec = servePost(t, se, "/api/v1/license/activate", "", nil,
-		`{"key":"OZ-SLICEH-REACT1","email":"slicehreact0001@example.com","machine_id":"slicehmach0040","recovery_code":"654321"}`)
+		`{"key":"OZ-SLICEH-REACT1","email":"slicehreact0001@example.com","machine_id":"slicehmach00040","recovery_code":"654321"}`)
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("rotation save failure: got %d, want 500: %s", rec.Code, rec.Body.String())
 	}
@@ -861,7 +865,7 @@ func TestSliceH_WebhookKeyExistingTenantSaveFailure(t *testing.T) {
 	app, se := setupDirectApp(t)
 	defer app.Cleanup()
 	seedTenant(t, app, "slicehhook00001", "slicehhookkey01", "active")
-	seedLicenseKey(t, app, "OZ-SLICEH-HOOK1", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-SLICEH-HOOK1", "pro", "unused", futureTestExpiryRFC3339())
 	key, err := app.FindFirstRecordByData("license_keys", "key", "OZ-SLICEH-HOOK1")
 	if err != nil {
 		t.Fatal(err)
@@ -874,7 +878,7 @@ func TestSliceH_WebhookKeyExistingTenantSaveFailure(t *testing.T) {
 		return errors.New("forced tenant update failure")
 	})
 	rec := servePost(t, se, "/api/v1/license/activate", "", nil,
-		`{"key":"OZ-SLICEH-HOOK1","email":"slicehhook00001@example.com","machine_id":"slicehmach0050"}`)
+		`{"key":"OZ-SLICEH-HOOK1","email":"slicehhook00001@example.com","machine_id":"slicehmach00050"}`)
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("webhook-key mint save failure: got %d, want 500: %s", rec.Code, rec.Body.String())
 	}
@@ -889,7 +893,7 @@ func TestSliceH_PaddleReuseKeyMarkFailureFailsClosed(t *testing.T) {
 	defer app.Cleanup()
 	seedTenant(t, app, "slicehpaddle001", "slicehpaddlekey", "active")
 	seedSubscription(t, app, "slicehpaddle001", "pro", "active")
-	seedLicenseKey(t, app, "OZ-SLICEH-PADDLE1", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-SLICEH-PADDLE1", "pro", "unused", futureTestExpiryRFC3339())
 	key, _ := app.FindFirstRecordByData("license_keys", "key", "OZ-SLICEH-PADDLE1")
 	key.Set("paddle_sub_id", "sub_sliceh_2")
 	if err := app.Save(key); err != nil {
@@ -899,7 +903,9 @@ func TestSliceH_PaddleReuseKeyMarkFailureFailsClosed(t *testing.T) {
 		return errors.New("forced key update failure")
 	})
 	rec := servePost(t, se, "/api/v1/license/activate", "", nil,
-		`{"key":"OZ-SLICEH-PADDLE1","email":"slicehpaddle001@example.com","machine_id":"slicehmach0060"}`)
+		`{"key":"OZ-SLICEH-PADDLE1","email":"slicehpaddle001@example.com","machine_id":"slicehmach00060"}`)
+	// Same fail-closed contract on the webhook-reuse branch: no payload and
+	// no minted api_key while the key row stays "unused" and replayable.
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("paddle reuse key-mark failure must fail closed: got %d, want 500: %s", rec.Code, rec.Body.String())
 	}
@@ -926,7 +932,7 @@ func TestSliceH_RenewRateAndKeyBlock(t *testing.T) {
 	defer app.Cleanup()
 	seedTenant(t, app, "slicehrnw000001", "slicehrnwkey001", "active")
 	seedSubscription(t, app, "slicehrnw000001", "pro", "active")
-	seedLicenseKey(t, app, "OZ-SLICEH-RNW1", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-SLICEH-RNW1", "pro", "unused", futureTestExpiryRFC3339())
 
 	// Per-key brute-force cooldown.
 	for i := 0; i < 10; i++ {
@@ -990,7 +996,7 @@ func TestSliceH_RenewTierDurationsAndExpiredBase(t *testing.T) {
 			}
 			key := "OZ-SLICEH-RNW-" + strings.ToUpper(tc.tier)
 			seedLicenseKeyWithLimits(t, app, key, tc.tier, "unused",
-				"2099-12-31 23:59:59.000Z", 5, 3, "not-json{")
+				futureTestExpiryRFC3339(), 5, 3, "not-json{")
 			rec := servePost(t, se, "/api/v1/license/renew", "Bearer slicehrnwkey-"+tc.tier, nil,
 				fmt.Sprintf(`{"tenant_id":%q,"key":%q}`, tenantID, key))
 			if rec.Code != http.StatusOK {
@@ -1018,7 +1024,7 @@ func TestSliceH_RenewSaveFailures(t *testing.T) {
 	app, se := setupDirectApp(t)
 	seedTenant(t, app, "slicehrnwfail01", "slicehrnwfailk1", "active")
 	seedSubscription(t, app, "slicehrnwfail01", "pro", "active")
-	seedLicenseKey(t, app, "OZ-SLICEH-RNWFAIL", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-SLICEH-RNWFAIL", "pro", "unused", futureTestExpiryRFC3339())
 	app.OnRecordCreateExecute("subscriptions").BindFunc(func(e *core.RecordEvent) error {
 		return errors.New("forced subscription failure")
 	})
@@ -1041,7 +1047,7 @@ func TestSliceH_RenewSaveFailures(t *testing.T) {
 	defer app.Cleanup()
 	seedTenant(t, app, "slicehrnwfail02", "slicehrnwfailk2", "active")
 	seedSubscription(t, app, "slicehrnwfail02", "pro", "active")
-	seedLicenseKey(t, app, "OZ-SLICEH-RNWWARN", "pro", "unused", "2099-12-31 23:59:59.000Z")
+	seedLicenseKey(t, app, "OZ-SLICEH-RNWWARN", "pro", "unused", futureTestExpiryRFC3339())
 	app.OnRecordUpdateExecute("subscriptions").BindFunc(func(e *core.RecordEvent) error {
 		if e.Record.GetString("status") == "expired" {
 			return errors.New("forced expire failure")

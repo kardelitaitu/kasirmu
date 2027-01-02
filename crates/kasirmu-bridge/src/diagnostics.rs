@@ -92,7 +92,7 @@ type ArchiveZip = zip::ZipWriter<Box<dyn ArchiveSink>>;
 /// payload that one day can.
 fn write_json_entry(
     zip: &mut ArchiveZip,
-    options: zip::write::FileOptions<'_, ()>,
+    options: zip::write::FileOptions<'_, '_, ()>,
     name: &str,
     encoded: Result<Vec<u8>, serde_json::Error>,
     files_included: &mut Vec<String>,
@@ -190,7 +190,7 @@ fn read_sync_audit_reports(
 /// telemetry log when present.
 fn add_log_entries(
     zip: &mut ArchiveZip,
-    options: zip::write::FileOptions<'_, ()>,
+    options: zip::write::FileOptions<'_, '_, ()>,
     dir: &Path,
     files_included: &mut Vec<String>,
 ) -> Result<(), BridgeError> {
@@ -254,7 +254,7 @@ fn add_log_entries(
 /// order and names are the wire contract support tooling reads.
 fn write_archive_entries(
     mut zip: ArchiveZip,
-    options: zip::write::FileOptions<'_, ()>,
+    options: zip::write::FileOptions<'_, '_, ()>,
     sys_info: &SystemInfoDiagnostic,
     sync_rep: &SyncDiagnosticReport,
     audit_rep: &AuditDiagnosticReport,

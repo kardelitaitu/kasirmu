@@ -57,7 +57,7 @@ fn android_keyring_is_durable_so_install_key_generates_once() {
 fn android_backend_failure_is_error_not_absence() {
     let keyring = AndroidKeyring::with_backend(Box::new(FakeBackend {
         fail: true,
-        ..Default::default()
+        ..FakeBackend::default()
     }));
     assert!(resolve_install_key(&keyring).is_err());
 }

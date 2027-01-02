@@ -13,7 +13,9 @@
 //! "out of scope", "does not exist" and "wider than you hold", so the error
 //! cannot be used as an oracle for whether an out-of-scope account exists.
 use super::*;
-use crate::testing::TestBridge;
+use crate::testing::{
+    TestBridge, assert_refused_by_the_seeded_row, seeded_row_reaches_a_paid_tier,
+};
 use kasirmu_core::session::SessionContext;
 
 // The staff commands take `(&ctx, token, &args)`; these same-named adapters
@@ -312,7 +314,7 @@ async fn branch_manager_cannot_create_a_user_with_the_default_global_assignment(
 async fn branch_manager_can_create_and_update_inside_their_own_branch() {
     let bridge = manager_bridge();
     let ctx = bridge.ctx();
-    let created = create_staff_scoped(
+    let result = create_staff_scoped(
         MANAGER_TOKEN,
         create_args(
             "newmember",
@@ -321,8 +323,20 @@ async fn branch_manager_can_create_and_update_inside_their_own_branch() {
         ),
         &ctx,
     )
-    .await
-    .expect("a subset assignment inside the manager branch must be allowed");
+    .await;
+    // The fixture stamps `pro` on the seeded sentinel row for headroom,
+    // and a sentinel on a paid tier verifies only in debug (see
+    // `crate::testing::seeded_row_reaches_a_paid_tier`): in release the
+    // create is refused by the signature gate before the H3 subset
+    // check or any write, so there is no created account to edit. Pin
+    // that refusal -- the same fork `staff_tests::
+    // scoped_create_staff_allowed_with_headroom_tier` takes -- rather
+    // than asserting the debug outcome in both profiles.
+    if !seeded_row_reaches_a_paid_tier() {
+        assert_refused_by_the_seeded_row(&bridge, result, "pro").await;
+        return;
+    }
+    let created = result.expect("a subset assignment inside the manager branch must be allowed");
     assert_eq!(created.username, "newmember");
 
     // The written scope is the requested subset, not the schema default.
@@ -440,7 +454,7 @@ async fn pin_reset_outside_the_callers_reach_is_refused_and_inside_it_succeeds()
         .unwrap()
         .unwrap()
         .pin_hash;
-    assert!(!after.is_empty());
+    assert_ne!(after, "");
     assert_ne!(after, "hash", "the PIN must have been re-hashed");
 }
 

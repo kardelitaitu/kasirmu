@@ -46,7 +46,7 @@ fn transfer_with_lines_debug() {
         source_terminal_id: None,
         destination_terminal_id: None,
         status: "draft".into(),
-        notes: String::new(),
+        notes: String::default(),
         created_by: "admin".into(),
         received_by: None,
         sent_at: None,
@@ -478,8 +478,8 @@ fn stk15_seed_store(tb: &TestBridge) {
 
 fn stk15_line(sku: &str, qty: i64) -> StockTransferLine {
     StockTransferLine {
-        id: String::new(),
-        transfer_id: String::new(),
+        id: String::default(),
+        transfer_id: String::default(),
         sku: sku.into(),
         product_name: "Stk15 Widget".into(),
         qty,
@@ -1243,8 +1243,8 @@ fn stk18d_seed_store(tb: &TestBridge) {
 
 fn stk18d_line(sku: &str, qty: i64) -> StockTransferLine {
     StockTransferLine {
-        id: String::new(),
-        transfer_id: String::new(),
+        id: String::default(),
+        transfer_id: String::default(),
         sku: sku.into(),
         product_name: format!("Stk18d {sku}"),
         qty,

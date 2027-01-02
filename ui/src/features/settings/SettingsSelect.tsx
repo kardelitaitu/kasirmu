@@ -28,6 +28,67 @@ export interface SettingsSelectProps {
   'data-testid'?: string;
 }
 
+interface SelectKeyContext {
+  open: boolean;
+  activeIndex: number;
+  options: SettingsSelectOption[];
+  selectedIndex: number;
+  setOpen: (open: boolean) => void;
+  setActiveIndex: (update: number | ((prev: number) => number)) => void;
+  selectOption: (value: string) => void;
+  closeByMouseRef: { current: boolean };
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function openSelect(ctx: SelectKeyContext) {
+  // Opening — set active to selected or first.
+  ctx.setActiveIndex(ctx.selectedIndex >= 0 ? ctx.selectedIndex : 0);
+  ctx.setOpen(true);
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function handleSelectConfirm(ctx: SelectKeyContext, e: React.KeyboardEvent) {
+  e.preventDefault();
+  if (!ctx.open) {
+    openSelect(ctx);
+  } else {
+    // Confirm current active option.
+    const opt = ctx.options[ctx.activeIndex];
+    if (opt) ctx.selectOption(opt.value);
+  }
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function handleSelectArrow(ctx: SelectKeyContext, e: React.KeyboardEvent, down: boolean) {
+  e.preventDefault();
+  if (!ctx.open) {
+    openSelect(ctx);
+  } else if (down) {
+    ctx.setActiveIndex((prev) =>
+      prev < ctx.options.length - 1 ? prev + 1 : 0,
+    );
+  } else {
+    ctx.setActiveIndex((prev) =>
+      prev > 0 ? prev - 1 : ctx.options.length - 1,
+    );
+  }
+}
+
+// skipcq: JS-0067 -- ES module scope, not the global scope
+function handleSelectCloseKey(ctx: SelectKeyContext, e: React.KeyboardEvent) {
+  if (!ctx.open) return;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+  } else {
+    // Tab closes the dropdown without confirming the active option.
+    // Mark as mouse-close so the refocus effect does NOT steal focus
+    // from the element that Tab moves to.
+    ctx.closeByMouseRef.current = true;
+  }
+  ctx.setOpen(false);
+  ctx.setActiveIndex(-1);
+}
+
 /**
  * Custom dropdown select that replaces the native `<select>` with a
  * fully theme-styled button + popover list. All colors use CSS custom
@@ -101,44 +162,29 @@ export default function SettingsSelect({
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
       if (disabled) return;
+      const ctx: SelectKeyContext = {
+        open,
+        activeIndex,
+        options,
+        selectedIndex,
+        setOpen,
+        setActiveIndex,
+        selectOption,
+        closeByMouseRef,
+      };
 
       switch (e.key) {
         case 'Enter':
         case ' ':
-          e.preventDefault();
-          if (!open) {
-            // Opening — set active to selected or first.
-            setActiveIndex(selectedIndex >= 0 ? selectedIndex : 0);
-            setOpen(true);
-          } else {
-            // Confirm current active option.
-            const opt = options[activeIndex];
-            if (opt) selectOption(opt.value);
-          }
+          handleSelectConfirm(ctx, e);
           break;
 
         case 'ArrowDown':
-          e.preventDefault();
-          if (!open) {
-            setActiveIndex(selectedIndex >= 0 ? selectedIndex : 0);
-            setOpen(true);
-          } else {
-            setActiveIndex((prev) =>
-              prev < options.length - 1 ? prev + 1 : 0,
-            );
-          }
+          handleSelectArrow(ctx, e, true);
           break;
 
         case 'ArrowUp':
-          e.preventDefault();
-          if (!open) {
-            setActiveIndex(selectedIndex >= 0 ? selectedIndex : 0);
-            setOpen(true);
-          } else {
-            setActiveIndex((prev) =>
-              prev > 0 ? prev - 1 : options.length - 1,
-            );
-          }
+          handleSelectArrow(ctx, e, false);
           break;
 
         case 'Home':
@@ -152,22 +198,8 @@ export default function SettingsSelect({
           break;
 
         case 'Escape':
-          if (open) {
-            e.preventDefault();
-            setOpen(false);
-            setActiveIndex(-1);
-          }
-          break;
-
         case 'Tab':
-          // Tab closes the dropdown without confirming the active option.
-          // Mark as mouse-close so the refocus effect does NOT steal focus
-          // from the element that Tab moves to.
-          if (open) {
-            closeByMouseRef.current = true;
-            setOpen(false);
-            setActiveIndex(-1);
-          }
+          handleSelectCloseKey(ctx, e);
           break;
 
         default:
